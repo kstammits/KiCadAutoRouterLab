@@ -205,6 +205,13 @@ def score_result_pieces(result, res_mm: float) -> Dict[str, float]:
     return agg
 
 
+def _xy(p) -> Tuple[float, float]:
+    """Board point (Point or tuple) -> ``(x_mm, y_mm)`` tuple."""
+    if hasattr(p, "x_mm"):
+        return (p.x_mm, p.y_mm)
+    return (tuple(p)[0], tuple(p)[1])
+
+
 def score_tracks_arcs(tracks, arcs) -> Dict[str, float]:
     """Score emitted ``Track``/``Arc`` dataclass lists (mm, board coords).
 
@@ -216,11 +223,10 @@ def score_tracks_arcs(tracks, arcs) -> Dict[str, float]:
     pieces: List[tuple] = []
     for t in tracks:
         layer = getattr(t, "layer", "F.Cu")
-        pieces.append(("seg", t.start[0], t.start[1], t.end[0], t.end[1], layer))
+        s, e = _xy(t.start), _xy(t.end)
+        pieces.append(("seg", s[0], s[1], e[0], e[1], layer))
     for a in arcs:
-        s = tuple(a.start) if not hasattr(a.start, "x_mm") else (a.start.x_mm, a.start.y_mm)
-        m = tuple(a.mid) if not hasattr(a.mid, "x_mm") else (a.mid.x_mm, a.mid.y_mm)
-        e = tuple(a.end) if not hasattr(a.end, "x_mm") else (a.end.x_mm, a.end.y_mm)
+        s, m, e = _xy(a.start), _xy(a.mid), _xy(a.end)
         layer = getattr(a, "layer", "F.Cu")
         pieces.append(("arc", s[0], s[1], m[0], m[1], e[0], e[1], layer))
     pieces = [p for p in pieces
