@@ -577,6 +577,52 @@ def smooth_grid_path(
     return smoothed
 
 
+def _relax_run(
+    run: List[Tuple[int, int, int]],
+    pin_floats: Set[Tuple[float, float]],
+    cost_layer,
+    soft_layer,
+    blocked_threshold: int,
+    corridor_radius: int,
+    blocked_layer=None,
+    hard_radius: Optional[int] = None,
+    spline_pass: bool = False,
+    spline_iters: int = 8,
+    spline_step: float = 0.5,
+    timings: Optional[Dict[str, float]] = None,
+) -> List[Tuple[int, int, int]]:
+    """Branch-B curvature relax on one int run; off returns it untouched.
+
+    Relaxes in grid-float coords (run endpoints frozen by the relaxer),
+    then rounds back to int cells for the downstream int contracts
+    (fitter, reservation paths). Consecutive rounding dupes are dropped;
+    if rounding collapses the run, the input is kept. Gate rejections and
+    the emit-gate re-verification downstream keep this DRC-safe.
+    """
+    if not spline_pass or len(run) < 3:
+        return list(run)
+    from .spline import relax_run_points  # lazy: matches the fitter import
+    layer = run[0][2]
+    t0 = time.perf_counter()
+    relaxed = relax_run_points(
+        [(float(c), float(r)) for c, r, _ in run],
+        pin_floats, cost_layer, soft_layer, blocked_threshold,
+        corridor_radius, blocked_layer, hard_radius,
+        iters=int(spline_iters), step=float(spline_step),
+    )
+    if timings is not None:
+        timings["smooth_spline_s"] = timings.get("smooth_spline_s", 0.0) + (
+            time.perf_counter() - t0)
+    out: List[Tuple[int, int, int]] = []
+    for c, r in relaxed:
+        node = (int(round(c)), int(round(r)), layer)
+        if not out or (node[0], node[1]) != (out[-1][0], out[-1][1]):
+            out.append(node)
+    if len(out) < 2:
+        return list(run)
+    return out
+
+
 def smooth_branch_pieces(
     path: List[Tuple[int, int, int]],
     cost_grid,
@@ -592,6 +638,9 @@ def smooth_branch_pieces(
     sample_spacing_cells: float = 0.5,
     keep_min_radius_cells: float = 0.0,
     timings: Optional[Dict[str, float]] = None,
+    spline_pass: bool = False,
+    spline_iters: int = 8,
+    spline_step: float = 0.5,
 ) -> Tuple[List[Tuple[int, int, int]], List[tuple]]:
     """Smooth one branch and fillet its runs: the single gate, where runs live.
 
@@ -611,8 +660,13 @@ def smooth_branch_pieces(
     shortcut-everything smoothing exactly. The broad floor reuses the same
     value, so sweeps stay visibly broad; ``0`` still gates on walkability
     and non-straight geometry only.
+
+    ``spline_pass`` runs Branch-B curvature relax on each smoothed run
+    before fitting (endpoints frozen, every move clearance-gated, wire
+    never grows). ``False`` skips it exactly.
     """
     from .biarc import fit_branch_arcs_with_sweeps  # lazy: biarc gates via this module
+    from .spline import relax_run_points  # lazy: same cycle (spline -> smooth_core only)
     if not path:
         return [], []
     if len(path) < 3:
@@ -640,33 +694,43 @@ def smooth_branch_pieces(
             cost_layer = cost_grid[layer]
             soft_layer = soft_mask[layer] if soft_mask is not None else None
             blocked_layer = blocked_mask[layer] if blocked_mask is not None else None
+            corridor_c = max(0, corridor_radius)
+            hard_c = corridor_c if hard_radius is None else max(0, hard_radius)
+            pin_floats = {(float(c), float(r)) for c, r in pinned}
             if timings is None:
-                new_run = _smooth_run(run, cost_layer, soft_layer, blocked_threshold, max(0, corridor_radius), blocked_layer,
-                                       max(0, corridor_radius) if hard_radius is None else max(0, hard_radius),
+                new_run = _smooth_run(run, cost_layer, soft_layer, blocked_threshold, corridor_c, blocked_layer,
+                                       hard_c,
                                        rank_radius_cells,
                                        keep_min_radius_cells, max_radius_cells,
                                        min_leg_cells, sample_spacing_cells)
+                new_run = _relax_run(new_run, pin_floats, cost_layer,
+                                     soft_layer, blocked_threshold, corridor_c,
+                                     blocked_layer, hard_c,
+                                     spline_pass, spline_iters, spline_step)
                 run_pieces = fit_branch_arcs_with_sweeps(
                     new_run, cost_layer, soft_layer, blocked_threshold,
-                    max(0, corridor_radius), blocked_layer,
-                    max(0, corridor_radius) if hard_radius is None else max(0, hard_radius),
+                    corridor_c, blocked_layer, hard_c,
                     pinned, max_radius_cells, min_leg_cells, sample_spacing_cells,
                     keep_min_radius_cells,
                 )
             else:
                 t0 = time.perf_counter()
-                new_run = _smooth_run(run, cost_layer, soft_layer, blocked_threshold, max(0, corridor_radius), blocked_layer,
-                                       max(0, corridor_radius) if hard_radius is None else max(0, hard_radius),
+                new_run = _smooth_run(run, cost_layer, soft_layer, blocked_threshold, corridor_c, blocked_layer,
+                                       hard_c,
                                        rank_radius_cells,
                                        keep_min_radius_cells, max_radius_cells,
                                        min_leg_cells, sample_spacing_cells)
                 timings["smooth_pull_s"] = timings.get("smooth_pull_s", 0.0) + (
                     time.perf_counter() - t0)
                 t0 = time.perf_counter()
+                new_run = _relax_run(new_run, pin_floats, cost_layer,
+                                     soft_layer, blocked_threshold, corridor_c,
+                                     blocked_layer, hard_c,
+                                     spline_pass, spline_iters, spline_step,
+                                     timings=timings)
                 run_pieces = fit_branch_arcs_with_sweeps(
                     new_run, cost_layer, soft_layer, blocked_threshold,
-                    max(0, corridor_radius), blocked_layer,
-                    max(0, corridor_radius) if hard_radius is None else max(0, hard_radius),
+                    corridor_c, blocked_layer, hard_c,
                     pinned, max_radius_cells, min_leg_cells, sample_spacing_cells,
                     keep_min_radius_cells,
                 )

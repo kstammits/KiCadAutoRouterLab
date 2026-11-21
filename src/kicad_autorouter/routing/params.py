@@ -109,6 +109,12 @@ class RoutingParams:
     # route_with_retry (refine relay, casualty repair, GND/signal shove).
     # False returns the trial-0 result untouched, so a clean board provably
     # costs one pass and recovery stays out of the UI path unless asked.
+    spline_pass: bool = False  # Branch-B curvature relax: Laplacian flow on
+    # smoothed runs before arc fitting (False = off, byte-identical). Pulls
+    # corners into broad bends through the same clearance gate; wire never
+    # grows (rejected moves keep the old point).
+    spline_iters: int = 8  # Relax passes per run (bounded, early-stops).
+    spline_step: float = 0.5  # Fraction toward the neighbors' midpoint per pass.
     allowed_layers: Optional[List[str]] = None  # Copper subset to route on (None = all stackup layers).
     # Enforced in route_nets: terminals on disallowed layers fail the net
     # with an explicit reason, and A* moves / via landings are confined to
@@ -160,6 +166,9 @@ class RoutingParams:
             "refine_seeds": self.refine_seeds,
             "refine_seed": self.refine_seed,
             "retry_stages": self.retry_stages,
+            "spline_pass": self.spline_pass,
+            "spline_iters": self.spline_iters,
+            "spline_step": self.spline_step,
             "allowed_layers": list(self.allowed_layers) if self.allowed_layers is not None else None,
         }
 
@@ -181,6 +190,7 @@ class RoutingParams:
             "arc_sample_mm", "arc_keep_min_radius_mm", "smooth_effort",
             "fanout_planes", "fanout_plane_vias_max",
             "refine_seeds", "refine_seed", "retry_stages",
+            "spline_pass", "spline_iters", "spline_step",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
         if strict and unknown:
@@ -261,10 +271,23 @@ def _validate_routing_params(params: "RoutingParams") -> None:
     for name in (
         "run_drc", "debug", "stitch_gnd_vias", "strip_gnd_blockers",
         "corridor", "refill_zones", "fanout_planes", "arc_fillets",
-        "retry_stages",
+        "retry_stages", "spline_pass",
     ):
         if not isinstance(getattr(params, name), bool):
             raise ValueError(f"{name} must be a boolean")
+    if (
+        isinstance(params.spline_iters, bool)
+        or not isinstance(params.spline_iters, int)
+        or not 0 <= params.spline_iters <= 64
+    ):
+        raise ValueError("spline_iters must be an integer in [0, 64]")
+    if (
+        isinstance(params.spline_step, bool)
+        or not isinstance(params.spline_step, (int, float))
+        or not math.isfinite(params.spline_step)
+        or not 0.0 < params.spline_step <= 1.0
+    ):
+        raise ValueError("spline_step must be a finite number in (0, 1]")
     if not isinstance(params.net_widths, dict) or any(
         not isinstance(v, (int, float)) or isinstance(v, bool)
         or not math.isfinite(v) or v < 0

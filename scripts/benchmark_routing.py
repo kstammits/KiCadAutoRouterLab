@@ -222,6 +222,8 @@ def main() -> int:
                     help="JSON path (default docs/benchmarks/routing_<date>.json)")
     ap.add_argument("--svg", action=argparse.BooleanOptionalAction, default=True,
                     help="dump representative routed-board SVGs next to the JSON")
+    ap.add_argument("--spline", action="store_true",
+                    help="enable the Branch-B spline relax pass (A/B vs default)")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
@@ -231,6 +233,9 @@ def main() -> int:
     print("warming up numba on minimal...", flush=True)
     warmup()
     params = bench_params()
+    if args.spline:
+        params.spline_pass = True
+        print("spline relax ON (Branch-B A/B)", flush=True)
 
     out = (Path(args.out) if args.out else
            REPO / "docs" / "benchmarks" / f"routing_{date.today()}.json")
