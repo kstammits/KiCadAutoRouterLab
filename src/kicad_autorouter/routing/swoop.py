@@ -12,6 +12,8 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Sequence, Tuple
 
+from ..board_model import sample_circular_arc
+
 _EPS = 1e-9
 
 
@@ -94,8 +96,9 @@ def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
         elif p[0] == "arc":
             s, m, e = (p[1], p[2]), (p[3], p[4]), (p[5], p[6])
             r = arc_radius_mm(s, m, e)
-            # Chord-chain length (matches pieces_wire_cells sampling).
-            pts = _sample_arc(s, m, e, 12)
+            # Chord-chain length (same sampler the board model uses for
+            # copper queries, so scorer wire matches obstacle wire).
+            pts = list(sample_circular_arc(s, m, e, 12))
             length = sum(
                 math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])
             )
@@ -152,35 +155,6 @@ def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
     }
 
 
-def _sample_arc(
-    s: Tuple[float, float], m: Tuple[float, float], e: Tuple[float, float], n: int
-) -> List[Tuple[float, float]]:
-    """Sample the circumcircle through s/m/e (uniform angle, s -> e)."""
-    (x1, y1), (x2, y2), (x3, y3) = s, m, e
-    d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
-    if abs(d) < 1e-12 or n < 2:
-        return [s, e]
-    q1, q2, q3 = x1 * x1 + y1 * y1, x2 * x2 + y2 * y2, x3 * x3 + y3 * y3
-    cx = (q1 * (y2 - y3) + q2 * (y3 - y1) + q3 * (y1 - y2)) / d
-    cy = (q1 * (x3 - x2) + q2 * (x1 - x3) + q3 * (x2 - x1)) / d
-    r = math.hypot(x1 - cx, y1 - cy)
-    if r < _EPS:
-        return [s, e]
-    a0 = math.atan2(y1 - cy, x1 - cx)
-    a1 = math.atan2(y3 - cy, x3 - cx)
-    am = math.atan2(y2 - cy, x2 - cx)
-    # Choose the sweep direction that passes through the mid angle.
-    two_pi = 2.0 * math.pi
-    ccw = (a1 - a0) % two_pi  # s -> e counter-clockwise span
-    mid_ccw = (am - a0) % two_pi
-    if mid_ccw <= ccw:
-        angles = [a0 + ccw * k / (n - 1) for k in range(n)]
-    else:
-        cw = two_pi - ccw
-        angles = [a0 - cw * k / (n - 1) for k in range(n)]
-    return [(cx + r * math.cos(a), cy + r * math.sin(a)) for a in angles]
-
-
 def score_result_pieces(result, res_mm: float) -> Dict[str, float]:
     """Score a ``RouteResult``'s ordered ``arc_pieces`` (grid cells -> mm).
 
@@ -207,6 +181,11 @@ def score_result_pieces(result, res_mm: float) -> Dict[str, float]:
                 scaled.append(("arc", p[1] * res_mm, p[2] * res_mm,
                                p[3] * res_mm, p[4] * res_mm,
                                p[5] * res_mm, p[6] * res_mm, p[7]))
+            else:
+                # "via" markers carry no copper but break joints: a kink
+                # scored across a layer change would be meaningless, so
+                # keep them for the joint skip in score_pieces_mm.
+                scaled.append(p)
         if not scaled:
             continue
         s = score_pieces_mm(scaled)
@@ -216,9 +195,9 @@ def score_result_pieces(result, res_mm: float) -> Dict[str, float]:
         agg["max_arc_kink_deg"] = max(agg["max_arc_kink_deg"], s["max_arc_kink_deg"])
         agg["min_radius_mm"] = min(agg["min_radius_mm"], s["min_radius_mm"] or math.inf)
         arc_wire += s["arc_fraction"] * s["wire_mm"]
-        if s["mean_radius_mm"]:
-            radii_sum += s["mean_radius_mm"]
-            radii_n += 1
+        if s["n_arc"]:
+            radii_sum += s["mean_radius_mm"] * s["n_arc"]
+            radii_n += s["n_arc"]
     if agg["min_radius_mm"] is math.inf:
         agg["min_radius_mm"] = 0.0
     agg["mean_radius_mm"] = (radii_sum / radii_n) if radii_n else 0.0
@@ -227,7 +206,13 @@ def score_result_pieces(result, res_mm: float) -> Dict[str, float]:
 
 
 def score_tracks_arcs(tracks, arcs) -> Dict[str, float]:
-    """Score emitted ``Track``/``Arc`` dataclass lists (mm, board coords)."""
+    """Score emitted ``Track``/``Arc`` dataclass lists (mm, board coords).
+
+    The two lists carry no joint order (all segs, then all arcs), so only
+    order-independent stats are reported: counts, wire, arc fraction,
+    radii. Joint/kink stats need ordered pieces — see
+    :func:`score_pieces_mm`.
+    """
     pieces: List[tuple] = []
     for t in tracks:
         layer = getattr(t, "layer", "F.Cu")
@@ -237,11 +222,16 @@ def score_tracks_arcs(tracks, arcs) -> Dict[str, float]:
         m = tuple(a.mid) if not hasattr(a.mid, "x_mm") else (a.mid.x_mm, a.mid.y_mm)
         e = tuple(a.end) if not hasattr(a.end, "x_mm") else (a.end.x_mm, a.end.y_mm)
         layer = getattr(a, "layer", "F.Cu")
-        pieces.append(("seg", 0, 0, 0, 0, layer)) if False else None
         pieces.append(("arc", s[0], s[1], m[0], m[1], e[0], e[1], layer))
-    # NOTE: tracks+arcs lose joint order across the two lists, so joint
-    # stats are only meaningful via score_pieces_mm on ordered pieces.
-    # Here report counts/wire/radii; joints come from the ordered path.
-    sub = score_pieces_mm([p for p in pieces if p[0] != "seg" or (p[1], p[2]) != (p[3], p[4])])
-    sub["note"] = "unordered: joint stats need ordered pieces"
-    return sub
+    pieces = [p for p in pieces
+              if p[0] != "seg" or (p[1], p[2]) != (p[3], p[4])]
+    sub = score_pieces_mm(pieces)
+    return {
+        "n_seg": sub["n_seg"],
+        "n_arc": sub["n_arc"],
+        "wire_mm": sub["wire_mm"],
+        "arc_fraction": sub["arc_fraction"],
+        "min_radius_mm": sub["min_radius_mm"],
+        "mean_radius_mm": sub["mean_radius_mm"],
+        "note": "unordered: joint stats need ordered pieces",
+    }
