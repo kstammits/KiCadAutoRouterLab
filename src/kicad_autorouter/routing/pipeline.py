@@ -13,7 +13,7 @@ without a circular-import problem.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Collection, Dict, List, Optional, Set, Tuple
 
 import numpy as np
@@ -27,6 +27,7 @@ from .params import (
     resolve_track_width,
 )
 from .grid import RoutingGrid, create_grid_from_model
+from .router import RoutingCancelled
 
 
 @dataclass
@@ -100,6 +101,7 @@ from .obstacles import (
     via_halo_radius_cells,
 )
 from .finish_routes import finish_routes
+from .pair import pair_and_rewrite
 from .refine import refine_routing, _tangle_groups, _refine_order
 
 
@@ -161,4 +163,24 @@ def route_nets(
     )
     if params is None:
         params = RoutingParams()
-    return finish_routes(raw, params)
+    finished, cost_grid, routing_grid = finish_routes(raw, params)
+    if (
+        int(getattr(params, "pair_join_max", 0) or 0) > 0
+        and finished.pcb_tree is not None
+        and getattr(finished, "net_routes", None)
+    ):
+        # Stage F (opt-in pair-joiner): seat sustained parallel spans at
+        # uniform pitch and splice improved copper back into the tree.
+        # Never fails the route — any error keeps the finished copper; a
+        # cancel marks the result cancelled instead.
+        try:
+            finished = pair_and_rewrite(
+                finished, routing_grid, params,
+                extra_power_nets=extra_power_nets,
+                should_cancel=should_cancel,
+            )
+        except RoutingCancelled:
+            finished = replace(finished, cancelled=True)
+        except Exception:  # noqa: BLE001 — route stands, pair join skipped
+            pass
+    return finished, cost_grid, routing_grid

@@ -507,6 +507,7 @@ def fit_branch_arcs_with_sweeps(
     min_leg_cells: float = 3.0,
     sample_spacing_cells: float = 0.5,
     broad_min_radius_cells: float = 0.0,
+    end_leg_scale: float = 1.0,
 ) -> List[tuple]:
     """Smooth-branch fitter: broad sweeps first, tangent fillets second.
 
@@ -519,6 +520,10 @@ def fit_branch_arcs_with_sweeps(
     single-corner case, so isolated elbows fillet identically to
     :func:`fit_branch_arcs` — the old pointy corners are subsumed, not
     regressed. Broad endpoints never fillet (no overlapping trims).
+
+    ``end_leg_scale`` in (0, 1] relaxes the leg floor for endpoint-adjacent
+    corners (pad entry/exit nubs) so short terminal legs still round;
+    values outside are clamped.
     """
     pts: List[Tuple[float, float]] = [(float(c), float(r)) for c, r, _ in run]
     layer = run[0][2]
@@ -542,13 +547,21 @@ def fit_branch_arcs_with_sweeps(
         broad_endpoints.add(a)
         broad_endpoints.add(b)
     # Tangent fillets on the collapsed chain (broad endpoints excluded).
+    # Endpoint-adjacent corners (pad entry/exit) may use a relaxed leg
+    # floor so short terminal nubs still round tangentially instead of
+    # keeping a sharp stub into the annulus.
     fillets: Dict[int, tuple] = {}
+    last_interior = len(collapsed) - 2
+    end_scale = max(0.0, min(1.0, float(end_leg_scale)))
     for i in range(1, len(collapsed) - 1):
         if collapsed[i] in pin_f or collapsed[i] in broad_endpoints:
             continue
         d1 = _dist(collapsed[i - 1], collapsed[i])
         d2 = _dist(collapsed[i], collapsed[i + 1])
-        if min(d1, d2) < min_leg_cells:
+        leg_floor = min_leg_cells
+        if end_scale != 1.0 and (i == 1 or i == last_interior):
+            leg_floor = min_leg_cells * end_scale
+        if min(d1, d2) < leg_floor:
             continue
         arc = _corner_arc(
             collapsed[i - 1], collapsed[i], collapsed[i + 1], max_radius_cells

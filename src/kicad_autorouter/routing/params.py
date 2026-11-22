@@ -87,6 +87,11 @@ class RoutingParams:
     # with occasional sharp regressions. 0.0 = legacy shortcut-everything.
     # Staircases still collapse; only corners with roomy legs survive, so
     # this buys broad arcs with air.
+    pad_entry_relax: bool = True  # Pad-entry leg-floor relax: endpoint-
+    # adjacent corners use half the leg floor, so short terminal nubs
+    # still round tangentially into the pad instead of keeping a sharp
+    # entry stub. Measured: +12/+9 arcs on tube111/DCCF, wire slightly
+    # down, no routability change. False restores the legacy floor.
     smooth_effort: float = 2.0  # Smoother engagement: 0 skips smoothing
     # (raw A* Manhattan), 1 is shortcut-only without arcs, 2 is the full
     # default (arcs + keep radius). Fractional values interpolate the keep
@@ -109,12 +114,26 @@ class RoutingParams:
     # route_with_retry (refine relay, casualty repair, GND/signal shove).
     # False returns the trial-0 result untouched, so a clean board provably
     # costs one pass and recovery stays out of the UI path unless asked.
+    spline_pass: bool = False  # Branch-B curvature relax: Laplacian flow on
+    # smoothed runs before arc fitting (False = off, byte-identical). Pulls
+    # corners into broad bends through the same clearance gate; wire never
+    # grows (rejected moves keep the old point).
+    spline_iters: int = 8  # Relax passes per run (bounded, early-stops).
+    spline_step: float = 0.5  # Fraction toward the neighbors' midpoint per pass.
     allowed_layers: Optional[List[str]] = None  # Copper subset to route on (None = all stackup layers).
     # Enforced in route_nets: terminals on disallowed layers fail the net
     # with an explicit reason, and A* moves / via landings are confined to
     # the allowed subset via the grid shape. The grid itself is outer-only
     # (F.Cu/B.Cu); inner-layer entries validate but do not add routable
     # layers — inner-layer routing is not supported (see board_mode_spec).
+    pair_join_max: int = 0  # Pair-join attempts per route_nets call
+    # (longest sustained parallel span first, each net in at most one
+    # pair). The joiner is re-seated at pair_spacing_mm from the
+    # reference spine, kept iff gate-clean, within wire tolerance, and
+    # truly uniform. 0 disables joining (prior behavior, byte-identical).
+    pair_spacing_mm: float = 1.0  # Target river pitch (center-to-center)
+    pair_min_length_mm: float = 5.0  # Shortest joinable shared run
+    pair_wire_tolerance: float = 1.10  # Per-net wire cap for join adoption
 
     def to_dict(self) -> dict:
         return {
@@ -160,7 +179,15 @@ class RoutingParams:
             "refine_seeds": self.refine_seeds,
             "refine_seed": self.refine_seed,
             "retry_stages": self.retry_stages,
+            "pad_entry_relax": self.pad_entry_relax,
+            "spline_pass": self.spline_pass,
+            "spline_iters": self.spline_iters,
+            "spline_step": self.spline_step,
             "allowed_layers": list(self.allowed_layers) if self.allowed_layers is not None else None,
+            "pair_join_max": self.pair_join_max,
+            "pair_spacing_mm": self.pair_spacing_mm,
+            "pair_min_length_mm": self.pair_min_length_mm,
+            "pair_wire_tolerance": self.pair_wire_tolerance,
         }
 
     @classmethod
@@ -181,6 +208,10 @@ class RoutingParams:
             "arc_sample_mm", "arc_keep_min_radius_mm", "smooth_effort",
             "fanout_planes", "fanout_plane_vias_max",
             "refine_seeds", "refine_seed", "retry_stages",
+            "pad_entry_relax",
+            "pair_join_max", "pair_spacing_mm", "pair_min_length_mm",
+            "pair_wire_tolerance",
+            "spline_pass", "spline_iters", "spline_step",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
         if strict and unknown:
@@ -227,7 +258,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "max_attempts_per_net", "max_expansions", "max_expansions_per_net", "max_terminals_per_net",
         "piecemeal_chunk_terminals", "stitch_vias_max",
         "stitch_bridges_max", "fanout_plane_vias_max", "window_margin_cells", "window_retries",
-        "refine_seeds", "refine_seed",
+        "refine_seeds", "refine_seed", "pair_join_max",
     ):
         value = getattr(params, name)
         if isinstance(value, bool) or not isinstance(value, int):
@@ -258,13 +289,39 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         or not 0.0 <= params.smooth_effort <= 3.0
     ):
         raise ValueError("smooth_effort must be a finite number in [0, 3]")
+    if (
+        isinstance(params.pair_wire_tolerance, bool)
+        or not isinstance(params.pair_wire_tolerance, (int, float))
+        or not math.isfinite(params.pair_wire_tolerance)
+        or not 1.0 <= params.pair_wire_tolerance <= 2.0
+    ):
+        raise ValueError("pair_wire_tolerance must be a finite number in [1.0, 2.0]")
+    for name, lo, hi in (("pair_spacing_mm", 0.2, 5.0),
+                         ("pair_min_length_mm", 1.0, 50.0)):
+        value = getattr(params, name)
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not lo <= value <= hi):
+            raise ValueError(f"{name} must be a finite number in [{lo}, {hi}]")
     for name in (
         "run_drc", "debug", "stitch_gnd_vias", "strip_gnd_blockers",
         "corridor", "refill_zones", "fanout_planes", "arc_fillets",
-        "retry_stages",
+        "retry_stages", "spline_pass", "pad_entry_relax",
     ):
         if not isinstance(getattr(params, name), bool):
             raise ValueError(f"{name} must be a boolean")
+    if (
+        isinstance(params.spline_iters, bool)
+        or not isinstance(params.spline_iters, int)
+        or not 0 <= params.spline_iters <= 64
+    ):
+        raise ValueError("spline_iters must be an integer in [0, 64]")
+    if (
+        isinstance(params.spline_step, bool)
+        or not isinstance(params.spline_step, (int, float))
+        or not math.isfinite(params.spline_step)
+        or not 0.0 < params.spline_step <= 1.0
+    ):
+        raise ValueError("spline_step must be a finite number in (0, 1]")
     if not isinstance(params.net_widths, dict) or any(
         not isinstance(v, (int, float)) or isinstance(v, bool)
         or not math.isfinite(v) or v < 0

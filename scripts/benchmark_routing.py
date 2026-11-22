@@ -31,8 +31,11 @@ sys.path.insert(0, str(REPO / "src"))
 
 from kicad_autorouter.board_model import board_model  # noqa: E402
 from kicad_autorouter.board_model.query import apply_deltas  # noqa: E402
+from kicad_autorouter.io import nudge_footprint_by_uuid  # noqa: E402
 from kicad_autorouter.routing.pipeline import RoutingParams, route_nets  # noqa: E402
+from kicad_autorouter.routing.swoop import score_tracks_arcs  # noqa: E402
 from kicad_autorouter.sexpr import parse_file  # noqa: E402
+from kicad_autorouter.svg_render import render_board_svg  # noqa: E402
 
 FIXTURES = REPO / "tests" / "fixtures"
 BOARDS = {
@@ -76,7 +79,30 @@ def pick_moved_footprint(model):
     return best, sorted(best_nets)
 
 
-def summarize(result, wall_s: float) -> dict:
+def shape_scores(result, net_names) -> dict:
+    """Routed-nets copper shape quality (the swoop A/B verdict).
+
+    Pooled over the emitted tracks + arcs of ``net_names`` only: the
+    fixtures carry pre-existing hand copper, so unfiltered board-wide
+    scoring would drown the autorouter's contribution. Order-independent
+    only (emitted lists carry no joint order) — joint/kink stats stay in
+    unit + seam tests. Empty when the run routed nothing (pcb_tree None).
+    """
+    try:
+        if result.pcb_tree is None:
+            return {}
+        wanted = set(net_names)
+        back = board_model(result.pcb_tree)
+        tracks = [t for t in back.tracks if t.net_name in wanted]
+        arcs = [a for a in back.arcs if a.net_name in wanted]
+        if not tracks and not arcs:
+            return {}
+        return score_tracks_arcs(tracks, arcs)
+    except Exception:
+        return {}
+
+
+def summarize(result, wall_s: float, net_names=()) -> dict:
     timings = {
         k: v for k, v in result.timings.items()
         if isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -93,7 +119,10 @@ def summarize(result, wall_s: float) -> dict:
         "expansions": result.expansions,
         "tracks_added": result.tracks_added,
         "vias_added": result.vias_added,
+        "arcs_added": result.arcs_added,
+        "total_wire_mm": round(result.total_wire_mm, 3),
         "stitch_vias_added": result.stitch_vias_added,
+        "shape": shape_scores(result, net_names),
         "timings": {k: round(float(v), 4) for k, v in timings.items()},
         "astar_ms_per_kexp": (
             round(1000.0 * result.timings.get("astar_s", 0.0)
@@ -111,33 +140,49 @@ def summarize(result, wall_s: float) -> dict:
     }
 
 
-def run_once(model, net_names, params) -> tuple[dict, object]:
+def run_once(model, net_names, params, original_pcb_tree=None) -> tuple[dict, object]:
     t0 = time.perf_counter()
-    result, _, _ = route_nets(model, list(net_names), set(), params=params)
+    result, _, _ = route_nets(model, list(net_names), set(), params=params,
+                              original_pcb_tree=original_pcb_tree)
     wall = time.perf_counter() - t0
-    return summarize(result, wall), result
+    return summarize(result, wall, net_names), result
 
 
-def median_runs(model, net_names, params, repeat: int) -> dict:
-    runs = [run_once(model, net_names, params)[0] for _ in range(repeat)]
-    walls = sorted(r["wall_s"] for r in runs)
+def median_runs(model, net_names, params, repeat: int,
+               original_pcb_tree=None) -> tuple[dict, object]:
+    runs = [run_once(model, net_names, params, original_pcb_tree)
+            for _ in range(repeat)]
+    walls = sorted(r[0]["wall_s"] for r in runs)
     med = median(walls)
-    best = min(runs, key=lambda r: abs(r["wall_s"] - med))
+    best_idx = min(range(len(runs)),
+                   key=lambda k: abs(runs[k][0]["wall_s"] - med))
     keys: set[str] = set()
-    for r in runs:
-        keys.update(r["timings"])
+    for summary, _ in runs:
+        keys.update(summary["timings"])
     med_timings = {
-        k: round(median([r["timings"].get(k, 0.0) for r in runs]), 4)
+        k: round(median([runs[k][0]["timings"].get(k, 0.0)
+                         for k in range(len(runs))]), 4)
         for k in sorted(keys)
     }
-    return {
+    record = {
         "repeat": repeat,
         "wall_s_each": walls,
         "wall_s_median": round(median(walls), 3),
-        "representative": best,
+        "representative": runs[best_idx][0],
         "timings_median": med_timings,
-        "expansions_median": median([r["expansions"] for r in runs]),
+        "expansions_median": median([r[0]["expansions"] for r in runs]),
     }
+    return record, runs[best_idx][1]
+
+
+def board_svg(result) -> str:
+    """Render the routed board for human A/B eyeballing (empty on failure)."""
+    try:
+        if result is None or result.pcb_tree is None:
+            return ""
+        return render_board_svg(board_model(result.pcb_tree))
+    except Exception:
+        return ""
 
 
 def warmup() -> None:
@@ -175,6 +220,15 @@ def main() -> int:
                     help="cProfile one move-reroute run per board")
     ap.add_argument("--out", default="",
                     help="JSON path (default docs/benchmarks/routing_<date>.json)")
+    ap.add_argument("--svg", action=argparse.BooleanOptionalAction, default=True,
+                    help="dump representative routed-board SVGs next to the JSON")
+    ap.add_argument("--pair", action="store_true",
+                    help="pair-joiner: seat the 8 longest parallel spans "
+                    "at uniform pitch (params pair_join_max=8)")
+    ap.add_argument("--spline", action="store_true",
+                    help="enable the Branch-B spline relax pass (A/B vs default)")
+    ap.add_argument("--relax", action="store_true",
+                    help="relax the pad-entry leg floor (A/B vs default)")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
@@ -184,14 +238,28 @@ def main() -> int:
     print("warming up numba on minimal...", flush=True)
     warmup()
     params = bench_params()
+    if args.pair:
+        params.pair_join_max = 8
+    if args.spline:
+        params.spline_pass = True
+        print("spline relax ON (Branch-B A/B)", flush=True)
+    if args.relax:
+        params.pad_entry_relax = True
+        print("pad-entry relax ON (Branch-A A/B)", flush=True)
+
+    out = (Path(args.out) if args.out else
+           REPO / "docs" / "benchmarks" / f"routing_{date.today()}.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
 
     results: list[dict] = []
     for board in boards:
         model = board_model(parse_file(BOARDS[board]))
+        tree = parse_file(BOARDS[board])
         all_nets = routable_nets(model)
         full_nets = (all_nets[:args.max_nets] if args.max_nets else all_nets)
         fp, affected = pick_moved_footprint(model)
         moved = apply_deltas(model, {fp.uuid: (args.move_mm, 0.0, 0.0)})
+        moved_tree = nudge_footprint_by_uuid(tree, fp.uuid, args.move_mm, 0.0)
         affected_nets = [n for n in affected
                          if n in set(routable_nets(moved))]
         print(f"{board}: {len(all_nets)} routable nets; "
@@ -200,30 +268,34 @@ def main() -> int:
               flush=True)
         if "full" in modes:
             print(f"  full route x{args.repeat} ...", flush=True)
-            full = median_runs(model, full_nets, params, args.repeat)
+            full, full_result = median_runs(model, full_nets, params,
+                                           args.repeat,
+                                           original_pcb_tree=tree)
             full.update({"board": board, "mode": "full",
                          "n_nets": len(full_nets)})
             results.append(full)
+            if args.svg:
+                dump_svg(out, board, "full", full_result)
             print(f"  full median {full['wall_s_median']}s "
                   f"exp {full['expansions_median']}", flush=True)
         if "move-reroute" in modes:
             print(f"  move-reroute x{args.repeat} ...", flush=True)
-            reroute = median_runs(moved, affected_nets, params,
-                                  args.repeat)
+            reroute, reroute_result = median_runs(moved, affected_nets,
+                                                 params, args.repeat,
+                                                 original_pcb_tree=moved_tree)
             reroute.update({"board": board, "mode": "move-reroute",
                             "n_nets": len(affected_nets),
                             "moved_ref": fp.ref,
                             "affected_nets": affected_nets})
             results.append(reroute)
+            if args.svg:
+                dump_svg(out, board, "move-reroute", reroute_result)
             print(f"  reroute median {reroute['wall_s_median']}s "
                   f"exp {reroute['expansions_median']}", flush=True)
         if args.profile:
             print(f"--- cProfile move-reroute {board} ---")
             print(profile_move_reroute(board, args.move_mm))
 
-    out = (Path(args.out) if args.out else
-           REPO / "docs" / "benchmarks" / f"routing_{date.today()}.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "meta": {
             "params": params.to_dict(),
@@ -236,6 +308,16 @@ def main() -> int:
     out.write_text(json.dumps(payload, indent=2))
     print(f"wrote {out}")
     return 0
+
+
+def dump_svg(out: Path, board: str, mode: str, result) -> None:
+    """Write the representative routed-board SVG next to the JSON report."""
+    svg = board_svg(result)
+    if not svg:
+        return
+    path = out.parent / f"{out.stem}_{board}_{mode}.svg"
+    path.write_text(svg)
+    print(f"  wrote {path}")
 
 
 if __name__ == "__main__":
