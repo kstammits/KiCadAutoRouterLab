@@ -157,4 +157,31 @@ default-off — neutral on both full boards.**
 - [x] W2 G1 sweeps (implemented + tested, parked default-off — precondition never fires on real boards)
 - [x] W3 reflow (implemented + tested, parked default-off — neutral on full boards; writeback reused by W4)
 - [x] W4 pair-joiner (SHIPS: DCCF river join dev 0.34→0.04, wire +0.007%; tube111 neutral)
-- [ ] Merge / A/B decision across branches
+- [x] Merge / A-B decision across branches (see below)
+
+## Merge (2026-11-22, `swoop-merge` -> main)
+
+Merged: metrics ruler + audit pins, W1 retry (stub-only tangent.py;
+snap stays parked — verified independent, no snap-helper use),
+Branch A pad relax (end_leg_scale hunks only; chain sweep stays
+parked — never fires on either board), Branch B spline (default-off),
+W4 pair-joiner (default-off). Parked on their branches (not merged):
+snap, chain sweep, G1, reflow.
+
+Branch A audit correction: chain sweeps (sweep_chain_span=4) are
+byte-identical on tube111 AND DCCF (no chainable elbow pairs reach the
+fitter); pad_entry_relax alone gives tube111 arcs 17→29 and DCCF
+37→46 with wire slightly down. Branch B audit: DCCF same-net-set
+spline A/B is a clean win (arcs 37→39, wire -2.57, mean R
+4.82→5.47); the tube111 +4% wire was net-set churn (spline rescues
+J1-Pad4 + grid_cv, loses J1-Pad2).
+
+Combination A/B (tube111 / DCCF full, same params): relax alone,
+spline alone, pair alone, and all-on compose (tube111 all-on: arcs
+17→37, mean R 1.62→4.40; DCCF all-on: arcs 37→45, wire -2.58).
+
+Defaults: pad_entry_relax flipped True (same-net wins both boards,
+zero routability churn, fast loop green). Spline stays opt-in (tube111
+net churn -1/+2 fails the no-regression bar for a default). Pair stays
+opt-in (2–8 s cost, board-dependent benefit). W1 retry is
+unconditional (safe-by-construction rescue-only).
