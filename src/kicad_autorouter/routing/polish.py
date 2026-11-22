@@ -307,6 +307,7 @@ def _polish_one(
             spline_pass=cfg["spline_pass"],
             spline_iters=cfg["spline_iters"],
             spline_step=cfg["spline_step"],
+            end_leg_scale=cfg["end_leg_scale"],
         )
         if fitted_pieces_violate(
             list(_branch_paths(cand)),

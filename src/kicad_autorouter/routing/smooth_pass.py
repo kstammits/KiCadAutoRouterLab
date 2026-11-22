@@ -641,6 +641,7 @@ def smooth_branch_pieces(
     spline_pass: bool = False,
     spline_iters: int = 8,
     spline_step: float = 0.5,
+    end_leg_scale: float = 1.0,
 ) -> Tuple[List[Tuple[int, int, int]], List[tuple]]:
     """Smooth one branch and fillet its runs: the single gate, where runs live.
 
@@ -711,7 +712,7 @@ def smooth_branch_pieces(
                     new_run, cost_layer, soft_layer, blocked_threshold,
                     corridor_c, blocked_layer, hard_c,
                     pinned, max_radius_cells, min_leg_cells, sample_spacing_cells,
-                    keep_min_radius_cells,
+                    keep_min_radius_cells, end_leg_scale,
                 )
             else:
                 t0 = time.perf_counter()
@@ -732,7 +733,7 @@ def smooth_branch_pieces(
                     new_run, cost_layer, soft_layer, blocked_threshold,
                     corridor_c, blocked_layer, hard_c,
                     pinned, max_radius_cells, min_leg_cells, sample_spacing_cells,
-                    keep_min_radius_cells,
+                    keep_min_radius_cells, end_leg_scale,
                 )
                 timings["smooth_fit_s"] = timings.get("smooth_fit_s", 0.0) + (
                     time.perf_counter() - t0)

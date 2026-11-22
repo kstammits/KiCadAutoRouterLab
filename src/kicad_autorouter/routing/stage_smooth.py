@@ -129,7 +129,8 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
                    min_leg_mm: float = 0.3, sample_mm: float = 0.05,
                    keep_min_radius_mm: float = 0.0,
                    spline_pass: bool = False, spline_iters: int = 8,
-                   spline_step: float = 0.5, timings=None):
+                   spline_step: float = 0.5,
+                   end_leg_scale: float = 1.0, timings=None):
     """String-pull a successful route before corridor reservation.
 
     Smoothing runs against the pre-route grid (which must NOT yet contain
@@ -202,6 +203,7 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
                 spline_pass=spline_pass,
                 spline_iters=int(spline_iters),
                 spline_step=float(spline_step),
+                end_leg_scale=float(1.0 if end_leg_scale is None else end_leg_scale),
             )
             new_branches.append(smoothed)
             new_pieces.append(tuple(pieces))

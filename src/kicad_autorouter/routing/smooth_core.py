@@ -105,6 +105,7 @@ def resolve_config(effort: float, params) -> dict:
         "spline_pass": bool(getattr(params, "spline_pass", False)),
         "spline_iters": int(getattr(params, "spline_iters", 8) or 0),
         "spline_step": float(getattr(params, "spline_step", 0.5) or 0.5),
+        "end_leg_scale": 0.5 if bool(getattr(params, "pad_entry_relax", False)) else 1.0,
     }
 
 

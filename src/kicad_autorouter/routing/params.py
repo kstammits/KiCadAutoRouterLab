@@ -87,6 +87,10 @@ class RoutingParams:
     # with occasional sharp regressions. 0.0 = legacy shortcut-everything.
     # Staircases still collapse; only corners with roomy legs survive, so
     # this buys broad arcs with air.
+    pad_entry_relax: bool = False  # Pad-entry leg-floor relax: endpoint-
+    # adjacent corners use half the leg floor, so short terminal nubs
+    # still round tangentially into the pad instead of keeping a sharp
+    # entry stub. False = legacy floor everywhere (prior behavior).
     smooth_effort: float = 2.0  # Smoother engagement: 0 skips smoothing
     # (raw A* Manhattan), 1 is shortcut-only without arcs, 2 is the full
     # default (arcs + keep radius). Fractional values interpolate the keep
@@ -174,6 +178,7 @@ class RoutingParams:
             "refine_seeds": self.refine_seeds,
             "refine_seed": self.refine_seed,
             "retry_stages": self.retry_stages,
+            "pad_entry_relax": self.pad_entry_relax,
             "spline_pass": self.spline_pass,
             "spline_iters": self.spline_iters,
             "spline_step": self.spline_step,
@@ -202,6 +207,7 @@ class RoutingParams:
             "arc_sample_mm", "arc_keep_min_radius_mm", "smooth_effort",
             "fanout_planes", "fanout_plane_vias_max",
             "refine_seeds", "refine_seed", "retry_stages",
+            "pad_entry_relax",
             "pair_join_max", "pair_spacing_mm", "pair_min_length_mm",
             "pair_wire_tolerance",
             "spline_pass", "spline_iters", "spline_step",
@@ -298,7 +304,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
     for name in (
         "run_drc", "debug", "stitch_gnd_vias", "strip_gnd_blockers",
         "corridor", "refill_zones", "fanout_planes", "arc_fillets",
-        "retry_stages", "spline_pass",
+        "retry_stages", "spline_pass", "pad_entry_relax",
     ):
         if not isinstance(getattr(params, name), bool):
             raise ValueError(f"{name} must be a boolean")

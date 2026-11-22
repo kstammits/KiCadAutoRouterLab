@@ -227,6 +227,8 @@ def main() -> int:
                     "at uniform pitch (params pair_join_max=8)")
     ap.add_argument("--spline", action="store_true",
                     help="enable the Branch-B spline relax pass (A/B vs default)")
+    ap.add_argument("--relax", action="store_true",
+                    help="relax the pad-entry leg floor (A/B vs default)")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
@@ -241,6 +243,9 @@ def main() -> int:
     if args.spline:
         params.spline_pass = True
         print("spline relax ON (Branch-B A/B)", flush=True)
+    if args.relax:
+        params.pad_entry_relax = True
+        print("pad-entry relax ON (Branch-A A/B)", flush=True)
 
     out = (Path(args.out) if args.out else
            REPO / "docs" / "benchmarks" / f"routing_{date.today()}.json")

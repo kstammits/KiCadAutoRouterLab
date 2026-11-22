@@ -21,6 +21,7 @@ from .smooth import own_net_soft_mask, smooth_branch_pieces, smooth_grid_path, s
 from .smooth import resolve_config as resolve_smooth_config
 from .biarc import pieces_wire_cells
 from .output import routes_to_tracks_vias, apply_routes_to_tree
+from .tangent import tangent_exit_stubs
 from .stage_chunks import _terminals_for_net, _group_terminals_by_region, _branch_paths, _apply_route_to_grid, _chunk_terminals, union_paths, _merge_chunk_results, _branch_cells, _flood_cover, _check_chunk_coverage, _resume_progress, _rip_up_nets_from_model, _strip_gnd_blockers_from_model
 from .stage_grid import _default_cost_map, _default_transition_masks, _resolve_grid_layers, _disallowed_terminal_layers, _supply_root_cell, _punched_search_grid, _tht_sites_by_net, _seeded_coverage, _width_cells, _inner_plane_layers_for_net, _plan_plane_stubs
 from .stage_smooth import _resolve_gate_trip, _route_escapes_board, _smooth_result
@@ -552,7 +553,9 @@ def _route_chunk(
         # still funnel into the same touch-vs-graze resolution. (Pad exit
         # stubs live in the gate-trip path below: they re-run only when
         # the adopted copper trips on endpoint-local dust, so clean nets
-        # are untouched.)
+        # are untouched. The retry uses the generalized tangent stubs —
+        # crowded-sibling plus along-axis exits — under the same adopt
+        # gate, so extra repair candidates can only rescue, never reroute.)
         effort = float(getattr(params, "smooth_effort", 2.0))
         if effort <= 0.0:
             res = raw_res
@@ -587,6 +590,7 @@ def _route_chunk(
                 spline_pass=cfg["spline_pass"],
                 spline_iters=cfg["spline_iters"],
                 spline_step=cfg["spline_step"],
+                end_leg_scale=cfg["end_leg_scale"],
                 timings=timings,
             )
             t0 = time.perf_counter()
@@ -647,7 +651,7 @@ def _route_chunk(
                 try:
                     _stub_width = resolve_track_width(
                         model, params, net_name)
-                    _stub_branches, _stub_pinned = _terminal_exit_stubs(
+                    _stub_branches, _stub_pinned = tangent_exit_stubs(
                         raw_res, model, net_name, routing_grid, cost_grid,
                         soft_mask, region_blocked_mask,
                         resolve_clearance(model, params, net_name),
@@ -681,6 +685,7 @@ def _route_chunk(
                             spline_pass=_cfg2["spline_pass"],
                             spline_iters=_cfg2["spline_iters"],
                             spline_step=_cfg2["spline_step"],
+                            end_leg_scale=_cfg2["end_leg_scale"],
                             timings=timings,
                         )
                         _v2 = fitted_pieces_violate(
