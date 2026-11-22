@@ -225,6 +225,8 @@ def main() -> int:
     ap.add_argument("--pair", action="store_true",
                     help="pair-joiner: seat the 8 longest parallel spans "
                     "at uniform pitch (params pair_join_max=8)")
+    ap.add_argument("--spline", action="store_true",
+                    help="enable the Branch-B spline relax pass (A/B vs default)")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
@@ -236,6 +238,9 @@ def main() -> int:
     params = bench_params()
     if args.pair:
         params.pair_join_max = 8
+    if args.spline:
+        params.spline_pass = True
+        print("spline relax ON (Branch-B A/B)", flush=True)
 
     out = (Path(args.out) if args.out else
            REPO / "docs" / "benchmarks" / f"routing_{date.today()}.json")

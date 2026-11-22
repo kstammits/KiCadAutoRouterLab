@@ -102,6 +102,9 @@ def resolve_config(effort: float, params) -> dict:
         "min_leg_mm": float(getattr(params, "arc_min_leg_mm", 0.3)),
         "sample_mm": sample_mm,
         "keep_min_radius_mm": keep_mm,
+        "spline_pass": bool(getattr(params, "spline_pass", False)),
+        "spline_iters": int(getattr(params, "spline_iters", 8) or 0),
+        "spline_step": float(getattr(params, "spline_step", 0.5) or 0.5),
     }
 
 
