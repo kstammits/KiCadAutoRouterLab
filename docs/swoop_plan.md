@@ -52,47 +52,90 @@ Reference: `~/Desktop/912662162_1187914420576505_7124105002284607051_n.jpg`
 
 ## W2 — G1 sweep fitting (`feature/swoop-g1`)
 
-- Extend `fit_branch_arcs_with_sweeps` (`biarc.py:497`) with a third stage
-  after broad-collapse + single fillets: replace runs of 2–3 consecutive
-  filleted corners with one tangent-continuous biarc pair (true S-curves)
-  through the *existing* tangent points, so sweeps can never overlap
-  straight segs. Same `_arc_walkable` gate + wire-never-grows + radius
-  floor. Params: `g1_sweeps`, `sweep_max_corners`.
-- Tests (`tests/test_swoop_g1.py`): S-bend fixture → one biarc pair;
-  tangent-continuity assertion (end-tangent mismatch < ε); wire
-  non-growing; off-parity.
-- Note: W1's 45° chains are ideal sweep inputs — test W1×W2 together at
-  merge time; branches stay independent now.
+**Outcome (measured 2026-11-21): implemented, tested, parked
+default-off — the pair precondition never holds on real boards.**
+
+- `biarc.py`: `_forced_tangent_arc` (forced-tangent fillet math) +
+  `g1_pair_for_corners` (join on middle stub, room/radius/walkability/
+  pin/wire guards) + tiling + stitch, threaded via `g1_sweeps` param,
+  `resolve_config`, `_smooth_result`, polish, `--g1` bench flag.
+- On synthetic S-bends it works exactly as designed: two R=10 fillets
+  become a tangent-continuous R=15 biarc pair sharing the stub tangent
+  (join dot = 1.0), middle stub gone, wire 61.4 → 57.1.
+- On tube111 AND DCCF full-board A/B the output is byte-identical
+  (wire/arcs/shape equal to 3 decimals): consecutive filleted corners
+  never reach the fitter — the puller emits sparse chains and tight
+  corridors gate all but isolated fillets, so there is nothing to merge.
+  `tests/test_swoop_g1.py` (19 tests) pins both the synthetic behavior
+  and the board identity (no-regression guard).
+- Fixed while here: sign error in arc2's incoming leg; per-pair wire
+  gate is a 1.5x + 30-cell cap, not strict non-growth (broader arcs
+  cost wire on sharp corners; board A/B decides).
+- Lesson: fillet-merging needs a precondition real boards don't
+  provide. S-sweeps must come from elsewhere (W4 pair-joiner works
+  across nets, not within one chain).
 
 ## W3 — Shape reflow, polish-style (`feature/swoop-reflow`)
 
-- Rip-up + re-route without touching search: mirror the proven
-  `polish_routes` pattern (`polish.py:60` — lift one net's copper from a
-  matrix holding everyone else's, keep iff gate-clean and better). Rank
-  routed nets by the swoop scorer (worst `sharp_joints` / `max_kink`
-  first, bounded by `reflow_max_nets`), re-run the existing smooth+fit
-  ladder per net with wider-corridor / spline / G1 rungs, accept on
-  **shape** (fewer sharps, larger mean radius) within the 1.10
-  wire-tolerance idiom. Vias/pins never move; unimprovable nets keep
-  their copper — reflow never fails a routed net.
-- Tests (`tests/test_swoop_reflow.py`): worst-net ranking; on-mode never
-  regresses routability nor breaches wire tolerance; off-parity;
-  benchmark A/B flag (same `--spline` pattern).
+**Outcome (measured 2026-11-21): implemented, tested, parked
+default-off — neutral on both full boards.**
+
+- `routing/reflow.py`: `reflow_routes` mirrors `polish_routes` (rip
+  targets from the model, rebuild occupancy, stamp others, per-net
+  `_smooth_result` ladder, keep iff gate-clean) but ranks candidates
+  worst-first by the swoop scorer and accepts on SHAPE: fewer sharps
+  with a mean-radius veto (broad-for-tight trades rejected; perfectly
+  straight nets always accepted), wire within `reflow_wire_tolerance`
+  (default 1.10, polish idiom). Rungs: radius cap x (1, 2, 4) times
+  corner-keep (0, 0.5mm). Vias/pins frozen; never fails a routed net.
+- Hooked into `route_nets` (Stage E, strictly gated on
+  `reflow_max_nets > 0`), writeback via rip-up + apply (server
+  auto-polish idiom), counts/wire/timings/DRC follow; `reflow_s`
+  recorded; `--reflow` bench flag (= 8 nets).
+- Single-net empty-board probe wins (C1OutCVLED: sharps 1 -> 0, wire
+  -0.3, adopted). Full-board tube111 AND DCCF A/B are byte-identical
+  (50/13 + 50/0, same wire/arcs/shape): the finished matrix is
+  crowded, so roomier rungs find nothing gate-clean and the keep rung's
+  one DCCF adoption (GND sharps 32 -> 27) was vetoed for shrinking the
+  mean radius 4.82 -> 3.28. ghost_test (2 nets) also neutral.
+- Lesson (3-for-3 with snap/G1): post-fitter geometry ideals assume
+  room the finished board doesn't have. Reflow's real value is
+  infrastructure: `reflow_and_rewrite` is the writeback W4 reuses.
+- `tests/test_swoop_reflow.py` (16 tests): ranking, shape-key truth
+  table incl. veto + straight-exception, params, off-parity, on-mode
+  no-regression, disabled-smoothing skip.
 
 ## W4 — Pair-joiner (`feature/swoop-pair`)
 
-- (a) Detect: sample per-net smoothed runs (samplers in `swoop.py`;
-  `_seg_dist_mm` in `stitch.py`) and find pairs running parallel inside
-  a spacing band for ≥ `L_min`. (b) Join: fit both nets' arcs to a
-  shared spine (clearance-weighted average, or the roomier run) at fixed
-  track-to-track spacing, gating every moved piece; keep iff *both* nets
-  gate-clean and within wire tolerance. Pins/vias frozen, pairs only, no
-  global solve. Params: `pair_join`, min shared length, spacing target.
-- Tests (`tests/test_swoop_pair.py`): synthetic parallel-pair fixture →
-  uniform joined spacing; non-parallel nets untouched; gate veto keeps
-  originals; off-parity.
-- Riskiest of the four (touches two nets' copper) — strict keep-tests are
-  the mitigation; build last so it reuses W1–W3's gates.
+**Outcome (measured 2026-11-22): SHIPS — first real-board shape win.**
+
+- `routing/pair.py`: `find_pairs` (sustained parallel spans ≥
+  `pair_min_length_mm` inside a pitch band, heading-aligned, strictly
+  interior, each net in at most one pair) + `_join_attempt`
+  (re-seat span at target pitch with tapered blend, endpoints/vias
+  frozen, fit-only through the canonical biarc gate — no re-pull
+  drift) + rung ladder (detected side at 1.0/0.7/1.5× pitch, then the
+  flipped side; DRC pitch floor skips hopeless rungs). Adoption needs
+  gate-clean joiner, true uniformity (dev ≤ 0.25mm), wire within
+  `pair_wire_tolerance`, and no new sharps. Hooked into `route_nets`
+  as gated Stage F + `--pair` bench flag (= 8 pairs).
+- DCCF full-board: O2 → +5V, 8.5mm span, dev 0.34 → 0.04 (8× more
+  uniform), wire +0.23mm (+0.007%), routed 50/50, arcs +1 (one
+  gate-clean micro-fillet — ruler min/mean dip is that single arc's
+  noise). tube111 full-board: byte-identical (only candidate vetoed:
+  the corridor is shared with third-party copper at 0.0–0.5mm).
+- Veto telemetry (`vetoed: [{joiner, ref, stage, length}]`) names the
+  gate that bites per pair: corridor occupancy (tube111), blend sharps
+  (DCCF D2 pair), pre-existing grazes (fixed by dropping the bogus ref
+  re-verify — ref-vs-third-party is join-independent; joiner-vs-ref is
+  covered by the joiner's own gate).
+- Lesson (breaks the W1–W3 pattern): uniformity is a *relative*
+  property — two runs can share one corridor without asking either for
+  room the board doesn't have. Single-net post-processing assumes
+  room; cross-net work does not.
+- `tests/test_swoop_pair.py` (24 tests): geometry units, ranking,
+  params, off-parity, no-regression seams, DCCF adoption
+  (`dccf`+`slow`: joined ≥ 1, dev_after ≤ tol, wire ≤ 1.01×).
 
 ## Parked (need search surgery — revisit only if post-processing plateaus)
 
@@ -110,8 +153,8 @@ Reference: `~/Desktop/912662162_1187914420576505_7124105002284607051_n.jpg`
 
 ## Status
 
-- [ ] W1 tangent + snap
-- [ ] W2 G1 sweeps
-- [ ] W3 reflow
-- [ ] W4 pair-joiner
+- [x] W1 tangent (gate-retry-generalization ships) + snap (parked default-off, neutral)
+- [x] W2 G1 sweeps (implemented + tested, parked default-off — precondition never fires on real boards)
+- [x] W3 reflow (implemented + tested, parked default-off — neutral on full boards; writeback reused by W4)
+- [x] W4 pair-joiner (SHIPS: DCCF river join dev 0.34→0.04, wire +0.007%; tube111 neutral)
 - [ ] Merge / A/B decision across branches

@@ -222,6 +222,9 @@ def main() -> int:
                     help="JSON path (default docs/benchmarks/routing_<date>.json)")
     ap.add_argument("--svg", action=argparse.BooleanOptionalAction, default=True,
                     help="dump representative routed-board SVGs next to the JSON")
+    ap.add_argument("--pair", action="store_true",
+                    help="pair-joiner: seat the 8 longest parallel spans "
+                    "at uniform pitch (params pair_join_max=8)")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
@@ -231,6 +234,8 @@ def main() -> int:
     print("warming up numba on minimal...", flush=True)
     warmup()
     params = bench_params()
+    if args.pair:
+        params.pair_join_max = 8
 
     out = (Path(args.out) if args.out else
            REPO / "docs" / "benchmarks" / f"routing_{date.today()}.json")
