@@ -115,6 +115,14 @@ class RoutingParams:
     # the allowed subset via the grid shape. The grid itself is outer-only
     # (F.Cu/B.Cu); inner-layer entries validate but do not add routable
     # layers — inner-layer routing is not supported (see board_mode_spec).
+    pair_join_max: int = 0  # Pair-join attempts per route_nets call
+    # (longest sustained parallel span first, each net in at most one
+    # pair). The joiner is re-seated at pair_spacing_mm from the
+    # reference spine, kept iff gate-clean, within wire tolerance, and
+    # truly uniform. 0 disables joining (prior behavior, byte-identical).
+    pair_spacing_mm: float = 1.0  # Target river pitch (center-to-center)
+    pair_min_length_mm: float = 5.0  # Shortest joinable shared run
+    pair_wire_tolerance: float = 1.10  # Per-net wire cap for join adoption
 
     def to_dict(self) -> dict:
         return {
@@ -161,6 +169,10 @@ class RoutingParams:
             "refine_seed": self.refine_seed,
             "retry_stages": self.retry_stages,
             "allowed_layers": list(self.allowed_layers) if self.allowed_layers is not None else None,
+            "pair_join_max": self.pair_join_max,
+            "pair_spacing_mm": self.pair_spacing_mm,
+            "pair_min_length_mm": self.pair_min_length_mm,
+            "pair_wire_tolerance": self.pair_wire_tolerance,
         }
 
     @classmethod
@@ -181,6 +193,8 @@ class RoutingParams:
             "arc_sample_mm", "arc_keep_min_radius_mm", "smooth_effort",
             "fanout_planes", "fanout_plane_vias_max",
             "refine_seeds", "refine_seed", "retry_stages",
+            "pair_join_max", "pair_spacing_mm", "pair_min_length_mm",
+            "pair_wire_tolerance",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
         if strict and unknown:
@@ -227,7 +241,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "max_attempts_per_net", "max_expansions", "max_expansions_per_net", "max_terminals_per_net",
         "piecemeal_chunk_terminals", "stitch_vias_max",
         "stitch_bridges_max", "fanout_plane_vias_max", "window_margin_cells", "window_retries",
-        "refine_seeds", "refine_seed",
+        "refine_seeds", "refine_seed", "pair_join_max",
     ):
         value = getattr(params, name)
         if isinstance(value, bool) or not isinstance(value, int):
@@ -258,6 +272,19 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         or not 0.0 <= params.smooth_effort <= 3.0
     ):
         raise ValueError("smooth_effort must be a finite number in [0, 3]")
+    if (
+        isinstance(params.pair_wire_tolerance, bool)
+        or not isinstance(params.pair_wire_tolerance, (int, float))
+        or not math.isfinite(params.pair_wire_tolerance)
+        or not 1.0 <= params.pair_wire_tolerance <= 2.0
+    ):
+        raise ValueError("pair_wire_tolerance must be a finite number in [1.0, 2.0]")
+    for name, lo, hi in (("pair_spacing_mm", 0.2, 5.0),
+                         ("pair_min_length_mm", 1.0, 50.0)):
+        value = getattr(params, name)
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not lo <= value <= hi):
+            raise ValueError(f"{name} must be a finite number in [{lo}, {hi}]")
     for name in (
         "run_drc", "debug", "stitch_gnd_vias", "strip_gnd_blockers",
         "corridor", "refill_zones", "fanout_planes", "arc_fillets",
