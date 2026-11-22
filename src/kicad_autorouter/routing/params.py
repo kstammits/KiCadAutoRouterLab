@@ -87,10 +87,11 @@ class RoutingParams:
     # with occasional sharp regressions. 0.0 = legacy shortcut-everything.
     # Staircases still collapse; only corners with roomy legs survive, so
     # this buys broad arcs with air.
-    pad_entry_relax: bool = False  # Pad-entry leg-floor relax: endpoint-
+    pad_entry_relax: bool = True  # Pad-entry leg-floor relax: endpoint-
     # adjacent corners use half the leg floor, so short terminal nubs
     # still round tangentially into the pad instead of keeping a sharp
-    # entry stub. False = legacy floor everywhere (prior behavior).
+    # entry stub. Measured: +12/+9 arcs on tube111/DCCF, wire slightly
+    # down, no routability change. False restores the legacy floor.
     smooth_effort: float = 2.0  # Smoother engagement: 0 skips smoothing
     # (raw A* Manhattan), 1 is shortcut-only without arcs, 2 is the full
     # default (arcs + keep radius). Fractional values interpolate the keep

@@ -57,7 +57,11 @@ def test_params_round_trip_pad_relax():
     assert q.pad_entry_relax is True
     d = RoutingParams.from_dict({"pad_entry_relax": True, "nope": 1})
     assert d.pad_entry_relax is True
-    assert RoutingParams().pad_entry_relax is False
+    # Relaxed floor is the default (measured win, no churn); False
+    # restores legacy behavior and round-trips too.
+    assert RoutingParams().pad_entry_relax is True
+    assert RoutingParams.from_dict(
+        {"pad_entry_relax": False}).pad_entry_relax is False
     with pytest.raises(ValueError):
         RoutingParams.from_dict({"pad_entry_relax": "yes"})
     with pytest.raises(ValueError):
