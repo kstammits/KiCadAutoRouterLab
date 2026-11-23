@@ -251,6 +251,18 @@ def main() -> int:
                     help="via-jog elimination: repair the N worst via-layer "
                     "kinks (touchback splice + 5mm window re-pull, "
                     "params viajog_max_nets=N)")
+    ap.add_argument("--rivers", type=int, default=0, metavar="N",
+                    help="regional river redraw: redraw the N most "
+                    "non-uniform shared entry/exit windows as concentric "
+                    "bundles (params river_max_windows=N)")
+    ap.add_argument("--splfit", type=int, default=0, metavar="N",
+                    help="bend-fit collapser: span clean elbow pairs with "
+                    "one broad arc (params splfit_span_edges=N, 0 disables)")
+    ap.add_argument("--gallery", action="store_true",
+                    help="gallery preset: every museum avenue on at once "
+                    "with taste gates relaxed (wire caps 1.50, sharp gains "
+                    "up) so alternative final products get seen; clearance "
+                    "and routed-count gates stay hard")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
@@ -285,6 +297,20 @@ def main() -> int:
         params.viajog_max_nets = int(args.viajog)
         print(f"via-jog elimination ON (Stage-H up to {params.viajog_max_nets} nets)",
               flush=True)
+    if args.rivers:
+        params.river_max_windows = int(args.rivers)
+        print(f"river redraw ON (Stage-R up to {params.river_max_windows} windows)",
+              flush=True)
+    if args.splfit:
+        params.splfit_span_edges = int(args.splfit)
+        print(f"bend-fit collapser ON (span {params.splfit_span_edges})",
+              flush=True)
+    if args.gallery:
+        from kicad_autorouter.routing.sweep import GALLERY_PRESET
+        for k, v in GALLERY_PRESET.items():
+            setattr(params, k, v)
+        print("gallery preset ON (all avenues, wire caps 1.50, taste gates "
+              "relaxed; clearance + routed parity stay hard)", flush=True)
     if args.hot:
         params.pair_wire_tolerance = 1.40
         params.polish_wire_tolerance = 1.30

@@ -185,3 +185,51 @@ zero routability churn, fast loop green). Spline stays opt-in (tube111
 net churn -1/+2 fails the no-regression bar for a default). Pair stays
 opt-in (2–8 s cost, board-dependent benefit). W1 retry is
 unconditional (safe-by-construction rescue-only).
+
+## Stage R — regional river redraw (2026-11-24, parked default-off)
+
+**Outcome (measured): mechanism works, precondition too rare to
+ship.** Relaxed the pair precondition (sustained parallel spans) to
+shared entry/exit windows — any bend/fanout/approach qualifies, no
+parallelism required. `routing/rivers.py`: disc-anchored window
+finder (either flow direction), most-central run holds still as the
+reference spine, joiners re-seat at k*pitch through the canonical
+Stage-F gate (fit-only, pinned matrix, uniformity on final copper,
+1.20 wire cap, per-window funnel report). 11 unit tests pin the
+window math; off-path byte-identical (`river_max_windows=0`).
+
+- tube111-10: 1 window (+12V x C1TubeOut), +20.07 (2 sharps gone,
+  wire -0.15mm). The one real river both boards ever offered.
+- tube111 full: 1 window (C1TubeOut x Net-(D3-Pad2)), vetoed at
+  `sharps` — the redraw adds a kink without halving non-uniformity,
+  so even `river_max_sharp_gain=1` (hot parity) refuses the trade.
+- DCCF (10-net and full): zero windows at every strictness up to
+  W15/E5 — split-rail point-to-point audio genuinely shares no
+  corridors. Bigger discs destroy matches rather than create them.
+
+Lesson (same as G1): the finder is specific, not noisy — when
+windows exist it finds exactly the right ones — but full boards
+offer ~1 window each and the single trade is bad. Parked with
+evidence; tests stand as the no-regression guard.
+
+## Gallery preset (2026-11-24, infrastructure banked)
+
+**Motive:** a dozen default-off mechanisms and no way to see what
+they do together. `GALLERY_PRESET` (in `routing/sweep.py`, one
+definition shared by `--gallery` and the `gallery` sweep candidate):
+every avenue on at once (spline16, effort 3.0, pair 8, reflow 8,
+G1, chain 4, snap, splfit 4, hot-retry 4, viajog 8, rivers 8) with
+taste gates relaxed (all wire caps 1.50, sharp gains 2, uniform tol
+1.0). Clearance + routed-count parity stay hard. `gallery_score`
+re-ranks shape-only (wire authorized, not charged) for every row,
+post-hoc and recomputable.
+
+**First gallery run (full-net both boards):** the combination is NOT
+compositional. tube111 gallery: +87 sharps (!), -11 jogs, wire
+*down* 34mm. DCCF: +10 sharps, -7 jogs, wire down 36mm. Reported
+stages barely fired (pair 0, rivers 0, reflow 3, viajog 5-6) — the
+sharp factory is the uninstrumented smoothing core
+(spline/effort-3/snap/chain/G1 have no per-stage funnel). And the
+1.50 wire authorization bought nothing: no mechanism is wire-hungry,
+all are wire-shy by construction. Next: minus-one gallery variants
+to attribute the core, and/or a funnel for smooth-level avenues.

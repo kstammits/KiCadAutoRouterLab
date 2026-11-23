@@ -41,8 +41,10 @@ from kicad_autorouter.io import (  # noqa: E402
 )
 from kicad_autorouter.routing.pipeline import RoutingParams, route_nets  # noqa: E402
 from kicad_autorouter.routing.sweep import (  # noqa: E402
+    GALLERY_PRESET,
     collect_features,
     default_score,
+    gallery_score,
 )
 from kicad_autorouter.sexpr import parse_file  # noqa: E402
 
@@ -294,6 +296,15 @@ def candidates() -> list[tuple[str, dict]]:
                             "snap_max_wire_growth": 1.10,
                             "snap_max_drift_cells": 4.0,
                             "viajog_max_nets": 8}),
+        ("river_4", {"river_max_windows": 4}),
+        ("river_8", {"river_max_windows": 8}),
+        ("river_win10", {"river_max_windows": 8,
+                         "river_window_mm": 10.0}),
+        ("river_tight", {"river_max_windows": 8,
+                         "river_entry_tol_mm": 1.0}),
+        ("river_sharp1", {"river_max_windows": 8,
+                          "river_max_sharp_gain": 1}),
+        ("gallery", dict(GALLERY_PRESET)),
     ]
     return C
 
@@ -606,6 +617,16 @@ def main() -> int:
                                     and v == v and abs(v) != float("inf")
                                     else v)
                                 for k, v in parts.items()}
+            # Gallery re-rank: shape-only (wire authorized, not charged).
+            # Post-hoc and recomputable like the default score.
+            gscore, gparts = gallery_score(r["representative"],
+                                           baselines[board])
+            r["score_gallery"] = (gscore
+                                  if gscore != float("-inf") else None)
+            r["score_gallery_parts"] = {
+                k: (round(v, 3) if isinstance(v, float)
+                    and v == v and abs(v) != float("inf") else v)
+                for k, v in gparts.items()}
     payload = {
         "meta": {
             "created": datetime.now().isoformat(timespec="seconds"),
@@ -639,6 +660,16 @@ def main() -> int:
         for r in rows[:5]:
             print(f"  {r['candidate']:18s} score={r['score_default']} "
                   f"parts={r['score_parts']}")
+    # Gallery leaderboard: shape-only (wire authorized, not charged).
+    for board in boards:
+        rows = sorted(
+            (r for r in results
+             if r["board"] == board and r.get("score_gallery") is not None),
+            key=lambda r: -(r["score_gallery"] or 0.0))
+        print(f"--- {board} top-5 (gallery score) ---")
+        for r in rows[:5]:
+            print(f"  {r['candidate']:18s} score={r['score_gallery']} "
+                  f"parts={r['score_gallery_parts']}")
     return 0
 
 
