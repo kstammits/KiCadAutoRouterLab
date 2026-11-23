@@ -134,6 +134,66 @@ class RoutingParams:
     pair_spacing_mm: float = 1.0  # Target river pitch (center-to-center)
     pair_min_length_mm: float = 5.0  # Shortest joinable shared run
     pair_wire_tolerance: float = 1.10  # Per-net wire cap for join adoption
+    # Hot-veto experiment (all default-off / legacy behavior):
+    # looser wire + shape gates so smoothers engage, plus a scoped
+    # room-changed retry (Stage G). 0 / legacy values = byte-identical.
+    polish_wire_tolerance: float = 1.10  # Polish rung + adoption wire cap
+    pair_uniform_tol_mm: float = 0.25  # Already-uniform bar (max |d-spacing|)
+    pair_max_sharp_gain: int = 0  # Extra sharp joints a join may buy when
+    # uniformity improves >=2x (0 = legacy no-new-sharps veto)
+    hot_retry_max: int = 0  # Stage-G rescues: vetoed + neighbor nets to
+    # re-smooth at effort 3.0 after pair (0 disables the stage entirely)
+    hot_retry_wire_tolerance: float = 1.40  # Per-net wire cap for Stage-G retry
+    # Parked-branch revival (all default-off / legacy behavior):
+    # reflow (Stage E), G1 sweep pairs, chain sweeps, octilinear snap.
+    # 0 / False = off, byte-identical.
+    reflow_max_nets: int = 0  # Shape-reflow candidates per route_nets call
+    # (worst-first by the swoop scorer). 0 disables reflow.
+    reflow_wire_tolerance: float = 1.10  # Per-net wire cap for reflow adoption
+    reflow_mean_hold: float = 0.99  # Mean-radius hold when sharps drop
+    # (hot softens to 0.90: accept sharps-N removal with a smaller mean)
+    reflow_mean_eps: float = 1.01  # Mean-radius growth bar at equal sharps
+    g1_sweeps: bool = False  # G1 sweep pairs: consecutive fillets merge
+    # into tangent-continuous biarcs (per-pair wire growth capped)
+    g1_max_wire_factor: float = 1.5  # Per-pair relative wire cap (hot: 2.0)
+    g1_max_wire_extra_cells: float = 30.0  # Per-pair absolute wire cap
+    # in cells (hot: 60.0)
+    sweep_chain_span: int = 0  # Chain sweeps: max edges one clean-window
+    # arc may span (0 = off, byte-identical). >= 3 joins elbow pairs.
+    sweep_chain_max_deg: float = 10.0  # Largest end-tangent break a
+    # chain sweep may introduce (hot: 15.0)
+    octilinear_snap: bool = False  # Octilinear snap: run headings near
+    # 45-degree multiples snap exact (clearance-gated, whole-run reject)
+    snap_max_wire_growth: float = 1.02  # Snap whole-run wire cap (hot: 1.10)
+    snap_max_drift_cells: float = 2.0  # Snap max waypoint drift in cells
+    # (hot: 4.0)
+    # Bend-fit sweeps (A1, all default-off / legacy behavior): span
+    # shallow-wiggle windows (interiors no sharper than ~30-degree turns)
+    # with one circumcircle arc. Complements the noisy pass (needs a
+    # jagged step) and the chain pass (needs genuine-turn elbows); 0 =
+    # off, byte-identical.
+    splfit_span_edges: int = 0  # Max edges one bend-fit arc may span
+    # (0 = off, byte-identical). >= 3 joins shallow wiggles.
+    splfit_max_deg: float = 10.0  # Largest end-tangent break a bend-fit
+    # may introduce where it meets the neighbor stubs
+    splfit_max_wire_factor: float = 1.5  # Per-window relative wire cap
+    splfit_max_wire_extra_cells: float = 30.0  # Per-window absolute
+    # wire cap in cells
+    # Via-jog elimination (Stage H, all default-off / legacy behavior):
+    # repair hidden kinks across via layer changes. Touchbacks (trace
+    # dives into a via and returns along the same line) are spliced out
+    # outright; general jogs get a via-local re-smooth. 0 = off,
+    # byte-identical.
+    viajog_max_nets: int = 0  # Candidate nets per route_nets call
+    # (worst-first by via-jog count). 0 disables the stage entirely.
+    viajog_min_deg: float = 30.0  # Repair threshold: only jogs breaking
+    # at least this hard (degrees) are attempted
+    viajog_wire_tolerance: float = 1.20  # Per-net wire cap for adoption
+    # (touchback splices shrink wire; general re-pulls may buy some
+    # copper to unwind a kink — the score arbitrates the trade)
+    viajog_window_mm: float = 5.0  # Look distance around the via: branch
+    # waypoints within this path distance (mm) of the via form the
+    # repair window, so nearby copper is in scope for the splice
 
     def to_dict(self) -> dict:
         return {
@@ -188,6 +248,31 @@ class RoutingParams:
             "pair_spacing_mm": self.pair_spacing_mm,
             "pair_min_length_mm": self.pair_min_length_mm,
             "pair_wire_tolerance": self.pair_wire_tolerance,
+            "polish_wire_tolerance": self.polish_wire_tolerance,
+            "pair_uniform_tol_mm": self.pair_uniform_tol_mm,
+            "pair_max_sharp_gain": self.pair_max_sharp_gain,
+            "hot_retry_max": self.hot_retry_max,
+            "hot_retry_wire_tolerance": self.hot_retry_wire_tolerance,
+            "reflow_max_nets": self.reflow_max_nets,
+            "reflow_wire_tolerance": self.reflow_wire_tolerance,
+            "reflow_mean_hold": self.reflow_mean_hold,
+            "reflow_mean_eps": self.reflow_mean_eps,
+            "g1_sweeps": self.g1_sweeps,
+            "g1_max_wire_factor": self.g1_max_wire_factor,
+            "g1_max_wire_extra_cells": self.g1_max_wire_extra_cells,
+            "sweep_chain_span": self.sweep_chain_span,
+            "sweep_chain_max_deg": self.sweep_chain_max_deg,
+            "octilinear_snap": self.octilinear_snap,
+            "snap_max_wire_growth": self.snap_max_wire_growth,
+            "snap_max_drift_cells": self.snap_max_drift_cells,
+            "splfit_span_edges": self.splfit_span_edges,
+            "splfit_max_deg": self.splfit_max_deg,
+            "splfit_max_wire_factor": self.splfit_max_wire_factor,
+            "splfit_max_wire_extra_cells": self.splfit_max_wire_extra_cells,
+            "viajog_max_nets": self.viajog_max_nets,
+            "viajog_min_deg": self.viajog_min_deg,
+            "viajog_wire_tolerance": self.viajog_wire_tolerance,
+            "viajog_window_mm": self.viajog_window_mm,
         }
 
     @classmethod
@@ -210,7 +295,18 @@ class RoutingParams:
             "refine_seeds", "refine_seed", "retry_stages",
             "pad_entry_relax",
             "pair_join_max", "pair_spacing_mm", "pair_min_length_mm",
-            "pair_wire_tolerance",
+            "pair_wire_tolerance", "polish_wire_tolerance",
+            "pair_uniform_tol_mm", "pair_max_sharp_gain",
+            "hot_retry_max", "hot_retry_wire_tolerance",
+            "reflow_max_nets", "reflow_wire_tolerance",
+            "reflow_mean_hold", "reflow_mean_eps",
+            "g1_sweeps", "g1_max_wire_factor", "g1_max_wire_extra_cells",
+            "sweep_chain_span", "sweep_chain_max_deg",
+            "octilinear_snap", "snap_max_wire_growth", "snap_max_drift_cells",
+            "splfit_span_edges", "splfit_max_deg",
+            "splfit_max_wire_factor", "splfit_max_wire_extra_cells",
+            "viajog_max_nets", "viajog_min_deg",
+            "viajog_wire_tolerance", "viajog_window_mm",
             "spline_pass", "spline_iters", "spline_step",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
@@ -259,6 +355,9 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "piecemeal_chunk_terminals", "stitch_vias_max",
         "stitch_bridges_max", "fanout_plane_vias_max", "window_margin_cells", "window_retries",
         "refine_seeds", "refine_seed", "pair_join_max",
+        "pair_max_sharp_gain", "hot_retry_max",
+        "reflow_max_nets", "sweep_chain_span", "splfit_span_edges",
+        "viajog_max_nets",
     ):
         value = getattr(params, name)
         if isinstance(value, bool) or not isinstance(value, int):
@@ -275,6 +374,18 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         raise ValueError("fanout_plane_vias_max is capped at 100k")
     if params.refine_seeds > 8:
         raise ValueError("refine_seeds is capped at 8 (each seed re-routes the set)")
+    if params.pair_max_sharp_gain > 10:
+        raise ValueError("pair_max_sharp_gain is capped at 10")
+    if params.hot_retry_max > 64:
+        raise ValueError("hot_retry_max is capped at 64 (scoped Stage-G retry)")
+    if params.reflow_max_nets > 64:
+        raise ValueError("reflow_max_nets is capped at 64 (worst-first ladder)")
+    if params.viajog_max_nets > 64:
+        raise ValueError("viajog_max_nets is capped at 64 (worst-first ladder)")
+    if params.sweep_chain_span > 128:
+        raise ValueError("sweep_chain_span is capped at 128 edges")
+    if params.splfit_span_edges > 128:
+        raise ValueError("splfit_span_edges is capped at 128 edges")
     if (
         not isinstance(params.window_growth, (int, float))
         or isinstance(params.window_growth, bool)
@@ -289,15 +400,35 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         or not 0.0 <= params.smooth_effort <= 3.0
     ):
         raise ValueError("smooth_effort must be a finite number in [0, 3]")
+    for name in ("pair_wire_tolerance", "polish_wire_tolerance",
+                 "hot_retry_wire_tolerance", "reflow_wire_tolerance",
+                 "viajog_wire_tolerance"):
+        value = getattr(params, name)
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 1.0 <= value <= 2.0):
+            raise ValueError(f"{name} must be a finite number in [1.0, 2.0]")
     if (
-        isinstance(params.pair_wire_tolerance, bool)
-        or not isinstance(params.pair_wire_tolerance, (int, float))
-        or not math.isfinite(params.pair_wire_tolerance)
-        or not 1.0 <= params.pair_wire_tolerance <= 2.0
+        isinstance(params.pair_uniform_tol_mm, bool)
+        or not isinstance(params.pair_uniform_tol_mm, (int, float))
+        or not math.isfinite(params.pair_uniform_tol_mm)
+        or not 0.05 <= params.pair_uniform_tol_mm <= 2.0
     ):
-        raise ValueError("pair_wire_tolerance must be a finite number in [1.0, 2.0]")
+        raise ValueError("pair_uniform_tol_mm must be a finite number in [0.05, 2.0]")
     for name, lo, hi in (("pair_spacing_mm", 0.2, 5.0),
-                         ("pair_min_length_mm", 1.0, 50.0)):
+                         ("pair_min_length_mm", 1.0, 50.0),
+                         ("g1_max_wire_factor", 1.0, 3.0),
+                         ("g1_max_wire_extra_cells", 0.0, 500.0),
+                         ("sweep_chain_max_deg", 1.0, 45.0),
+                         ("snap_max_wire_growth", 1.0, 2.0),
+                         ("snap_max_drift_cells", 0.5, 16.0),
+                         ("splfit_max_deg", 1.0, 45.0),
+                         ("splfit_max_wire_factor", 1.0, 3.0),
+                         ("splfit_max_wire_extra_cells", 0.0, 500.0),
+                         ("viajog_min_deg", 10.0, 170.0),
+                         ("viajog_window_mm", 1.0, 20.0),
+                         ("reflow_mean_hold", 0.5, 1.0),
+                         ("reflow_mean_eps", 1.0, 2.0)):
         value = getattr(params, name)
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or not lo <= value <= hi):
@@ -306,6 +437,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "run_drc", "debug", "stitch_gnd_vias", "strip_gnd_blockers",
         "corridor", "refill_zones", "fanout_planes", "arc_fillets",
         "retry_stages", "spline_pass", "pad_entry_relax",
+        "g1_sweeps", "octilinear_snap",
     ):
         if not isinstance(getattr(params, name), bool):
             raise ValueError(f"{name} must be a boolean")

@@ -16,6 +16,19 @@ from ..board_model import sample_circular_arc
 
 _EPS = 1e-9
 
+# Radii above this are not real curves: a circumcircle through three
+# near-collinear points can report 100mm+ on a 100mm board (single-net
+# rivers, keep-floor micro-corners). Such arcs are effectively straight
+# copper, and averaging them in inflates mean_radius_mm by an order of
+# magnitude. The clip is 2x the largest intentional radius (hot maxR
+# 25.4mm); clipped arcs are counted separately (n_clipped_radii) so the
+# raw mean stays available for audit.
+_MAX_SCORED_RADIUS_MM = 50.0
+
+# Direction break that counts as a sharp joint, in degrees. Shared by
+# seg->seg joints and via jogs so both rulers speak the same language.
+_SHARP_JOINT_DEG = 30.0
+
 
 def arc_radius_mm(
     start: Tuple[float, float],
@@ -84,6 +97,12 @@ def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
     Returns a JSON-safe dict: counts, wire, arc fraction, kink stats,
     radius stats. ``sharp_joints`` counts seg->seg joints >= 30 degrees;
     arc joints report ``max_arc_kink_deg`` (G1 break, ~0 when tangent).
+    ``via_jogs`` counts direction breaks >= 30 degrees across via
+    markers (collinear vias with a micro-jog); ``via``-adjacent copper
+    missing on either side is not a jog. ``mean_radius_mm`` is the raw
+    mean over all arcs (kept for audit); ``mean_radius_clipped_mm``
+    excludes radii above ``_MAX_SCORED_RADIUS_MM`` and
+    ``n_clipped_radii`` counts them.
     """
     n_seg = sum(1 for p in pieces if p[0] == "seg")
     n_arc = sum(1 for p in pieces if p[0] == "arc")
@@ -109,8 +128,10 @@ def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
 
     # Joint analysis: direction out of piece k vs into piece k+1.
     sharp_joints = 0
+    via_jogs = 0
     max_kink_deg = 0.0
     max_arc_kink_deg = 0.0
+    max_via_jog_deg = 0.0
     n_joints = 0
     dirs_out: List[Tuple[float, float] | None] = []
     dirs_in: List[Tuple[float, float] | None] = []
@@ -137,19 +158,50 @@ def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
         involves_arc = pieces[k][0] == "arc" or pieces[k + 1][0] == "arc"
         if involves_arc:
             max_arc_kink_deg = max(max_arc_kink_deg, ang)
-        elif ang >= 30.0:
+        elif ang >= _SHARP_JOINT_DEG:
             sharp_joints += 1
 
+    # Via jogs: a kink hidden by a layer change. For each maximal run
+    # of via markers with copper on both sides, compare the direction
+    # into the run (out of the previous copper) with the direction out
+    # (into the next copper). Straight-through vias score ~0; a jogged
+    # via scores its break. One jog per run: consecutive vias share the
+    # same neighbor pair.
+    copper_idx = [m for m, p in enumerate(pieces) if p[0] != "via"]
+    for k, p in enumerate(pieces):
+        if p[0] != "via":
+            continue
+        if k > 0 and pieces[k - 1][0] == "via":
+            continue  # same run as the previous via
+        prev_m = next((m for m in reversed(copper_idx) if m < k), None)
+        next_m = next((m for m in copper_idx if m > k), None)
+        if prev_m is None or next_m is None:
+            continue
+        ang = _joint_angle_deg(dirs_out[prev_m], dirs_in[next_m])
+        if ang is None:
+            continue
+        if ang >= _SHARP_JOINT_DEG:
+            via_jogs += 1
+            max_via_jog_deg = max(max_via_jog_deg, ang)
+
     arc_fraction = (arc_wire_mm / wire_mm) if wire_mm > 0 else 0.0
+    # <= with a float-noise epsilon: an exact R=50.0 circumcircle can
+    # compute as 50.0000000001 and must not flip the boundary.
+    clipped = [r for r in radii
+               if r <= _MAX_SCORED_RADIUS_MM * (1.0 + 1e-9)]
     return {
         "n_seg": float(n_seg),
         "n_arc": float(n_arc),
         "n_joints": float(n_joints),
         "sharp_joints": float(sharp_joints),
+        "via_jogs": float(via_jogs),
         "max_kink_deg": max_kink_deg,
         "max_arc_kink_deg": max_arc_kink_deg,
+        "max_via_jog_deg": max_via_jog_deg,
         "min_radius_mm": min(radii) if radii else 0.0,
         "mean_radius_mm": (sum(radii) / len(radii)) if radii else 0.0,
+        "mean_radius_clipped_mm": (sum(clipped) / len(clipped)) if clipped else 0.0,
+        "n_clipped_radii": float(len(radii) - len(clipped)),
         "arc_fraction": arc_fraction,
         "wire_mm": wire_mm,
     }
@@ -163,12 +215,16 @@ def score_result_pieces(result, res_mm: float) -> Dict[str, float]:
     """
     agg = {
         "n_seg": 0.0, "n_arc": 0.0, "n_joints": 0.0, "sharp_joints": 0.0,
-        "max_kink_deg": 0.0, "max_arc_kink_deg": 0.0,
+        "via_jogs": 0.0,
+        "max_kink_deg": 0.0, "max_arc_kink_deg": 0.0, "max_via_jog_deg": 0.0,
         "min_radius_mm": math.inf, "mean_radius_mm": 0.0,
+        "mean_radius_clipped_mm": 0.0, "n_clipped_radii": 0.0,
         "arc_fraction": 0.0, "wire_mm": 0.0,
     }
     radii_sum = 0.0
     radii_n = 0
+    clipped_sum = 0.0
+    clipped_n = 0
     arc_wire = 0.0
     branches = getattr(result, "arc_pieces", ()) or ()
     for branch_pieces in branches:
@@ -189,19 +245,26 @@ def score_result_pieces(result, res_mm: float) -> Dict[str, float]:
         if not scaled:
             continue
         s = score_pieces_mm(scaled)
-        for k in ("n_seg", "n_arc", "n_joints", "sharp_joints", "wire_mm"):
+        for k in ("n_seg", "n_arc", "n_joints", "sharp_joints", "wire_mm",
+                  "via_jogs", "n_clipped_radii"):
             agg[k] += s[k]
         agg["max_kink_deg"] = max(agg["max_kink_deg"], s["max_kink_deg"])
         agg["max_arc_kink_deg"] = max(agg["max_arc_kink_deg"], s["max_arc_kink_deg"])
+        agg["max_via_jog_deg"] = max(agg["max_via_jog_deg"], s["max_via_jog_deg"])
         agg["min_radius_mm"] = min(agg["min_radius_mm"], s["min_radius_mm"] or math.inf)
         arc_wire += s["arc_fraction"] * s["wire_mm"]
         if s["n_arc"]:
             radii_sum += s["mean_radius_mm"] * s["n_arc"]
             radii_n += s["n_arc"]
+            clipped_sum += s["mean_radius_clipped_mm"] * (s["n_arc"] - s["n_clipped_radii"])
+            clipped_n += s["n_arc"] - s["n_clipped_radii"]
     if agg["min_radius_mm"] is math.inf:
         agg["min_radius_mm"] = 0.0
     agg["mean_radius_mm"] = (radii_sum / radii_n) if radii_n else 0.0
+    agg["mean_radius_clipped_mm"] = (clipped_sum / clipped_n) if clipped_n else 0.0
     agg["arc_fraction"] = (arc_wire / agg["wire_mm"]) if agg["wire_mm"] > 0 else 0.0
+    scored_pieces = agg["n_seg"] + agg["n_arc"]
+    agg["pieces_absent"] = 1.0 if scored_pieces == 0 else 0.0
     return agg
 
 
@@ -239,5 +302,9 @@ def score_tracks_arcs(tracks, arcs) -> Dict[str, float]:
         "arc_fraction": sub["arc_fraction"],
         "min_radius_mm": sub["min_radius_mm"],
         "mean_radius_mm": sub["mean_radius_mm"],
+        "mean_radius_clipped_mm": sub["mean_radius_clipped_mm"],
+        "n_clipped_radii": sub["n_clipped_radii"],
+        "via_jogs": sub["via_jogs"],
+        "max_via_jog_deg": sub["max_via_jog_deg"],
         "note": "unordered: joint stats need ordered pieces",
     }

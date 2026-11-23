@@ -1,0 +1,160 @@
+"""Place/legal/tidy pipeline: fresh positioned starting point for routing sweeps.
+
+Runs the GUI regime workflow headlessly:
+  1. place    — default PlacementParams (force-spring settle from filed spots)
+  2. legalize — REGIME_PRESETS legalize (0.5mm halo, attraction 0.004)
+  3. tidy     — REGIME_PRESETS tidy (Manhattan snap + weak hold, 150 iters)
+
+Preset values mirror ui/app-params.js REGIME_PRESETS (SI units, same key
+names as PlacementParams). Each stage commits deltas at model level and
+nudges the S-expression tree, so stage N+1 simulates from stage N copper.
+Final board is written with ALL routing copper ripped up (fresh routing
+start; moved footprints would otherwise face stale copper).
+
+Usage:
+    .venv/bin/python scripts/place_board.py --board both \
+        --out-dir /tmp/kicad_placed
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "src"))
+
+from kicad_autorouter.board_model import board_model  # noqa: E402
+from kicad_autorouter.board_model.query import apply_deltas  # noqa: E402
+from kicad_autorouter.io import (  # noqa: E402
+    nudge_footprint_by_uuid,
+    rip_up_nets,
+)
+from kicad_autorouter.placement.params import PlacementParams  # noqa: E402
+from kicad_autorouter.placement.runner import run_placement  # noqa: E402
+from kicad_autorouter.sexpr import parse_file, to_sexpr  # noqa: E402
+
+FIXTURES = REPO / "tests" / "fixtures"
+BOARDS = {
+    "tube111": FIXTURES / "tube111.kicad_pcb",
+    "dccf": FIXTURES / "DCCF.sved.kicad_pcb",
+}
+
+# Mirror of ui/app-params.js REGIME_PRESETS (SI units == PlacementParams).
+LEGALIZE = {
+    "attraction_k_N": 0.004, "wall_k_N": 0.1, "damping_Ns_m": 0.12,
+    "dt_s": 1e-3, "vmax_m_s": 1.0, "friction_N": 1e-6,
+    "wall_halo_m": 0.0005, "cross_layer_pin_halo_m": 0.0007,
+    "wall_exponent": 2.0, "convergence_eps_m": 2e-5,
+    "align_angle_k_N": 0, "align_pos_k_N_m": 0,
+    "align_deadband_deg": 10, "align_radius_m": 0.020,
+}
+TIDY = {
+    "attraction_k_N": 0.002, "wall_k_N": 0.1, "damping_Ns_m": 0.12,
+    "dt_s": 1e-3, "vmax_m_s": 1.0, "friction_N": 1e-4,
+    "wall_halo_m": 0.0005, "cross_layer_pin_halo_m": 0.0007,
+    "wall_exponent": 2.0, "convergence_eps_m": 2e-5,
+    "align_angle_k_N": 3e-3, "align_pos_k_N_m": 0.5,
+    "align_deadband_deg": 10, "align_radius_m": 0.020,
+    "contact_tangent_gamma": 0, "max_iterations": 150,
+}
+
+
+def _apply_stage(tree, model, proposal) -> tuple:
+    """Nudge tree footprints by proposal deltas; return (tree, applied, skipped)."""
+    label_deltas = getattr(proposal, "label_deltas", None) or {}
+    applied, skipped = 0, 0
+    for uuid, d in (proposal.deltas or {}).items():
+        dx, dy, da = float(d[0]), float(d[1]), float(d[2])
+        if dx == 0.0 and dy == 0.0 and da == 0.0:
+            continue
+        ld = label_deltas.get(uuid, (0.0, 0.0)) if isinstance(label_deltas, dict) else (0.0, 0.0)
+        try:
+            tree = nudge_footprint_by_uuid(
+                tree, uuid, dx, dy, da,
+                label_dx_mm=float(ld[0]), label_dy_mm=float(ld[1]))
+            applied += 1
+        except Exception:
+            skipped += 1
+    return tree, applied, skipped
+
+
+def place_board(board: str, out_dir: Path, max_iterations: int = 1000) -> dict:
+    src = BOARDS[board]
+    model = board_model(parse_file(src))
+    tree = parse_file(src)
+    t0 = time.perf_counter()
+    stages = []
+    # Stage 1: place (engine defaults from filed positions).
+    params = PlacementParams(max_iterations=max_iterations)
+    proposal = run_placement(model, params)
+    tree, applied, skipped = _apply_stage(tree, model, proposal)
+    model = apply_deltas(model, proposal.deltas or {},
+                         label_deltas=getattr(proposal, "label_deltas", None))
+    stages.append({"stage": "place", "applied": applied, "skipped": skipped,
+                   "stop": proposal.stop_reason,
+                   "legal": bool(proposal.legality_is_legal),
+                   "overlaps": len(proposal.overlapping_pairs or ()),
+                   "walls": len(proposal.wall_violations or ())})
+    print(f"  place: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
+          f"nudged={applied} skipped={skipped}", flush=True)
+    # Stage 2: legalize.
+    params = PlacementParams.from_dict(LEGALIZE)
+    proposal = run_placement(model, params)
+    tree, applied, skipped = _apply_stage(tree, model, proposal)
+    model = apply_deltas(model, proposal.deltas or {},
+                         label_deltas=getattr(proposal, "label_deltas", None))
+    stages.append({"stage": "legalize", "applied": applied, "skipped": skipped,
+                   "stop": proposal.stop_reason,
+                   "legal": bool(proposal.legality_is_legal),
+                   "overlaps": len(proposal.overlapping_pairs or ()),
+                   "walls": len(proposal.wall_violations or ())})
+    print(f"  legalize: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
+          f"nudged={applied} skipped={skipped}", flush=True)
+    # Stage 3: tidy.
+    params = PlacementParams.from_dict(TIDY)
+    proposal = run_placement(model, params)
+    tree, applied, skipped = _apply_stage(tree, model, proposal)
+    model = apply_deltas(model, proposal.deltas or {},
+                         label_deltas=getattr(proposal, "label_deltas", None))
+    stages.append({"stage": "tidy", "applied": applied, "skipped": skipped,
+                   "stop": proposal.stop_reason,
+                   "legal": bool(proposal.legality_is_legal),
+                   "overlaps": len(proposal.overlapping_pairs or ()),
+                   "walls": len(proposal.wall_violations or ())})
+    print(f"  tidy: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
+          f"nudged={applied} skipped={skipped}", flush=True)
+    # Fresh routing start: rip up all copper (footprints moved).
+    all_nets = {n for n, conns in model.nets.items() if conns}
+    tree = rip_up_nets(tree, set(all_nets))
+    out = out_dir / f"{src.stem}_placed.kicad_pcb"
+    out.write_text(to_sexpr(tree) + "\n", encoding="utf-8")
+    wall = time.perf_counter() - t0
+    print(f"  wrote {out} ({wall:.1f}s, {len(all_nets)} nets stripped)",
+          flush=True)
+    return {"board": board, "src": str(src), "out": str(out),
+            "wall_s": round(wall, 1), "stages": stages}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--board", default="both",
+                    choices=["both", "tube111", "dccf"])
+    ap.add_argument("--max-iterations", type=int, default=1000)
+    ap.add_argument("--out-dir", default="/tmp/kicad_placed")
+    args = ap.parse_args()
+
+    boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary = [place_board(b, out_dir, args.max_iterations) for b in boards]
+    (out_dir / "place_summary.json").write_text(json.dumps(summary, indent=2))
+    print(f"wrote {out_dir / 'place_summary.json'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

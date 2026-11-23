@@ -309,6 +309,7 @@ def find_pairs(
     spacing_mm: float,
     min_length_mm: float,
     max_pairs: int,
+    uniform_tol_mm: Optional[float] = None,
 ) -> List[dict]:
     """Rank joining candidates: longest sustained parallel span first.
 
@@ -355,6 +356,12 @@ def find_pairs(
                                     "length": span["length"],
                                     "side": span["side"],
                                 })
+    try:
+        _utol = float(uniform_tol_mm) if uniform_tol_mm is not None else PAIR_UNIFORM_TOL_MM
+    except (TypeError, ValueError):
+        _utol = PAIR_UNIFORM_TOL_MM
+    if not math.isfinite(_utol) or _utol <= 0:
+        _utol = PAIR_UNIFORM_TOL_MM
     kept = []
     for c in cands:
         lr = runs[c["joiner"]].get(c["layer"], [])
@@ -368,7 +375,7 @@ def find_pairs(
         # downstream (fidelity + emit gate + no-new-sharps).
         if not (1 <= c["w0"] < c["w1"] <= run_len - 2):
             continue
-        if c["dev"] <= PAIR_UNIFORM_TOL_MM:
+        if c["dev"] <= _utol:
             continue
         kept.append(c)
     kept.sort(key=lambda c: (-c["length"], c["joiner"], c["ref"]))
@@ -571,6 +578,16 @@ def _join_attempt(
             PAIR_MIN_LEG_MM / res_mm if res_mm > 0 else 0.0),
         max(cfg["sample_mm"] / res_mm, 0.25) if res_mm > 0 else 0.25,
         cfg["keep_min_radius_mm"] / res_mm if res_mm > 0 else 0.0,
+        cfg.get("end_leg_scale", 1.0),
+        int(cfg.get("chain_span_edges", 0) or 0),
+        float(cfg.get("chain_max_deg", 10.0) or 10.0),
+        bool(cfg.get("g1_sweeps", False)),
+        float(cfg.get("g1_max_wire_factor", 1.5) or 1.5),
+        float(cfg.get("g1_max_wire_extra_cells", 30.0) or 30.0),
+        int(cfg.get("splfit_span_edges", 0) or 0),
+        float(cfg.get("splfit_max_deg", 10.0) or 10.0),
+        float(cfg.get("splfit_max_wire_factor", 1.5) or 1.5),
+        float(cfg.get("splfit_max_wire_extra_cells", 30.0) or 30.0),
     )
     new_branches = [list(b) for b in branches]
     new_branches[bi] = [tuple(p) for p in new_branch]
@@ -601,6 +618,20 @@ def _join_attempt(
     # Uniformity on the final copper (branch waypoints are the designed
     # span exactly — the fitter never moves waypoints, so this measures
     # emitted copper, not an intermediate).
+    try:
+        uniform_tol = float(getattr(params, "pair_uniform_tol_mm",
+                                    PAIR_UNIFORM_TOL_MM)
+                            or PAIR_UNIFORM_TOL_MM)
+    except (TypeError, ValueError):
+        uniform_tol = PAIR_UNIFORM_TOL_MM
+    if not math.isfinite(uniform_tol) or uniform_tol <= 0:
+        uniform_tol = PAIR_UNIFORM_TOL_MM
+    try:
+        max_sharp_gain = int(getattr(params, "pair_max_sharp_gain", 0) or 0)
+    except (TypeError, ValueError):
+        max_sharp_gain = 0
+    if max_sharp_gain < 0:
+        max_sharp_gain = 0
     ref_poly = cand_spec["ref_poly"]
     span_cells = moved_cells[w0:w1 + 1]
     dev = 0.0
@@ -609,15 +640,16 @@ def _join_attempt(
         y = origin[1] + (r + 0.5) * res_mm
         d, _, _, _, _ = _closest_on_poly(x, y, ref_poly)
         dev = max(dev, abs(d - spacing))
-    if dev > PAIR_UNIFORM_TOL_MM:
+    if dev > uniform_tol:
         return "uniformity", None, 0.0
     wire = _cand_wire_mm(cand, res_mm)
     if not math.isfinite(wire):
         return "wire", None, 0.0
     if wire > wire_before * tolerance + 1e-9:
         return "wire", None, 0.0
-    # No new sharp joints: the blend-back must fillet clean (or the
-    # span was already sharp-free) — uniformity never buys kinks.
+    # No new sharp joints by default; the hot preset may buy up to
+    # ``pair_max_sharp_gain`` kinks when uniformity improves >=2x (a
+    # river that gets much straighter at the cost of one blend kink).
     try:
         sharps_before = int(score_result_pieces(
             current, res_mm).get("sharp_joints", 0) or 0)
@@ -626,7 +658,17 @@ def _join_attempt(
     except Exception:
         return "sharps", None, 0.0
     if sharps_after > sharps_before:
-        return "sharps", None, 0.0
+        extra = sharps_after - sharps_before
+        if extra > max_sharp_gain:
+            return "sharps", None, 0.0
+        try:
+            dev_before = float(cand_spec.get("dev", math.inf))
+        except (TypeError, ValueError):
+            dev_before = math.inf
+        # Require a real uniformity win for the kink purchase.
+        if not (math.isfinite(dev_before) and dev_before > 0
+                and dev * 2.0 <= dev_before + 1e-9):
+            return "sharps", None, 0.0
     if abs(wire - wire_before) > 1e-9:
         cand = replace(cand, wire_mm=wire)
     return "ok", cand, dev
@@ -658,11 +700,18 @@ def join_pairs(
     res_mm = routing_grid.resolution_mm
     pool = [n for n in net_names if isinstance(n, str) and n]
     spacing = float(getattr(params, "pair_spacing_mm", 1.0) or 1.0)
+    try:
+        _utol = float(getattr(params, "pair_uniform_tol_mm",
+                              PAIR_UNIFORM_TOL_MM)
+                      or PAIR_UNIFORM_TOL_MM)
+    except (TypeError, ValueError):
+        _utol = PAIR_UNIFORM_TOL_MM
     cands = find_pairs(
         {n: all_results[n] for n in pool if n in all_results},
         routing_grid, spacing,
         float(getattr(params, "pair_min_length_mm", 5.0) or 5.0),
-        int(getattr(params, "pair_join_max", 0) or 0))
+        int(getattr(params, "pair_join_max", 0) or 0),
+        uniform_tol_mm=_utol)
     if (float(getattr(params, "smooth_effort", 0.0) or 0.0) <= 0.0
             or not cands):
         report["skipped"] = len(cands)
@@ -801,6 +850,12 @@ def pair_and_rewrite(
         timings["pair_s"] = round(time.perf_counter() - t0, 4)
         out = replace(result, timings=timings)
         out.pair_report = dict(report)  # type: ignore[attr-defined]
+        for _attr in ("reflow_report", "hot_retry_report"):
+            try:
+                if hasattr(result, _attr):
+                    setattr(out, _attr, getattr(result, _attr))
+            except Exception:
+                pass
         return out
     common = dict(
         net_class_widths=widths,
@@ -853,4 +908,10 @@ def pair_and_rewrite(
         timings=timings,
     )
     out.pair_report = dict(report)  # type: ignore[attr-defined]
+    for _attr in ("reflow_report", "hot_retry_report"):
+        try:
+            if hasattr(result, _attr):
+                setattr(out, _attr, getattr(result, _attr))
+        except Exception:
+            pass
     return out

@@ -577,6 +577,7 @@ def _route_chunk(
             cfg = resolve_smooth_config(effort, params)
             res = raw_res
             violations: List[str] = []
+            from .stage_smooth import smooth_cfg_kwargs
             cand = _smooth_result(
                 raw_res, cost_grid, routing_grid, corridor,
                 pinned=pinned, soft_mask=soft_mask,
@@ -587,10 +588,7 @@ def _route_chunk(
                 min_leg_mm=cfg["min_leg_mm"],
                 sample_mm=cfg["sample_mm"],
                 keep_min_radius_mm=cfg["keep_min_radius_mm"],
-                spline_pass=cfg["spline_pass"],
-                spline_iters=cfg["spline_iters"],
-                spline_step=cfg["spline_step"],
-                end_leg_scale=cfg["end_leg_scale"],
+                **smooth_cfg_kwargs(cfg),
                 timings=timings,
             )
             t0 = time.perf_counter()
@@ -671,6 +669,7 @@ def _route_chunk(
                             path=_union,
                         )
                         _cfg2 = resolve_smooth_config(2.0, params)
+                        from .stage_smooth import smooth_cfg_kwargs as _sckw
                         _cand2 = _smooth_result(
                             _stub_raw, cost_grid, routing_grid, corridor,
                             pinned=set(pinned) | set(_stub_pinned),
@@ -682,10 +681,7 @@ def _route_chunk(
                             min_leg_mm=_cfg2["min_leg_mm"],
                             sample_mm=_cfg2["sample_mm"],
                             keep_min_radius_mm=_cfg2["keep_min_radius_mm"],
-                            spline_pass=_cfg2["spline_pass"],
-                            spline_iters=_cfg2["spline_iters"],
-                            spline_step=_cfg2["spline_step"],
-                            end_leg_scale=_cfg2["end_leg_scale"],
+                            **_sckw(_cfg2),
                             timings=timings,
                         )
                         _v2 = fitted_pieces_violate(

@@ -229,6 +229,28 @@ def main() -> int:
                     help="enable the Branch-B spline relax pass (A/B vs default)")
     ap.add_argument("--relax", action="store_true",
                     help="relax the pad-entry leg floor (A/B vs default)")
+    ap.add_argument("--hot", action="store_true",
+                    help="hot-veto preset: looser wire/shape gates so smoothers "
+                    "engage (+30-50%% wire, spline on, effort 3.0)")
+    ap.add_argument("--hot-retry", type=int, default=0, metavar="N",
+                    help="Stage-G room-changed retry: re-smooth up to N vetoed + "
+                    "neighbour nets after pair (0 disables)")
+    ap.add_argument("--reflow", type=int, default=0, metavar="N",
+                    help="shape reflow: re-smooth the N worst-shaped nets "
+                    "with roomier fillet rungs (params reflow_max_nets=N)")
+    ap.add_argument("--g1", action="store_true",
+                    help="G1 sweep pairs: merge consecutive fillets into "
+                    "tangent-continuous biarcs (params g1_sweeps=True)")
+    ap.add_argument("--chain", type=int, default=0, metavar="N",
+                    help="chain sweeps: span clean elbow pairs with one broad "
+                    "arc (params sweep_chain_span=N, 0 disables)")
+    ap.add_argument("--snap", action="store_true",
+                    help="octilinear snap: quantize run headings to 45-degree "
+                    "multiples (params octilinear_snap=True)")
+    ap.add_argument("--viajog", type=int, default=0, metavar="N",
+                    help="via-jog elimination: repair the N worst via-layer "
+                    "kinks (touchback splice + 5mm window re-pull, "
+                    "params viajog_max_nets=N)")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
@@ -246,6 +268,50 @@ def main() -> int:
     if args.relax:
         params.pad_entry_relax = True
         print("pad-entry relax ON (Branch-A A/B)", flush=True)
+    if args.reflow:
+        params.reflow_max_nets = int(args.reflow)
+        print(f"shape reflow ON (Stage-E up to {params.reflow_max_nets} nets)",
+              flush=True)
+    if args.g1:
+        params.g1_sweeps = True
+        print("G1 sweep pairs ON (W2 A/B)", flush=True)
+    if args.chain:
+        params.sweep_chain_span = int(args.chain)
+        print(f"chain sweeps ON (span {params.sweep_chain_span})", flush=True)
+    if args.snap:
+        params.octilinear_snap = True
+        print("octilinear snap ON (W1 A/B)", flush=True)
+    if args.viajog:
+        params.viajog_max_nets = int(args.viajog)
+        print(f"via-jog elimination ON (Stage-H up to {params.viajog_max_nets} nets)",
+              flush=True)
+    if args.hot:
+        params.pair_wire_tolerance = 1.40
+        params.polish_wire_tolerance = 1.30
+        params.pair_uniform_tol_mm = 0.50
+        params.pair_max_sharp_gain = 1
+        params.spline_pass = True
+        params.spline_iters = 16
+        params.smooth_effort = 3.0
+        params.arc_keep_min_radius_mm = 0.5
+        params.arc_max_radius_mm = 25.4
+        params.reflow_max_nets = 8
+        params.reflow_wire_tolerance = 1.40
+        params.reflow_mean_hold = 0.90
+        params.g1_sweeps = True
+        params.g1_max_wire_factor = 2.0
+        params.g1_max_wire_extra_cells = 60.0
+        params.sweep_chain_span = 4
+        params.sweep_chain_max_deg = 15.0
+        params.octilinear_snap = True
+        params.snap_max_wire_growth = 1.10
+        params.snap_max_drift_cells = 4.0
+        print("hot-veto preset ON (+30-50% wire, spline, effort 3.0, "
+              "reflow+G1+chain+snap revived)", flush=True)
+    if args.hot_retry:
+        params.hot_retry_max = int(args.hot_retry)
+        params.hot_retry_wire_tolerance = 1.40
+        print(f"hot retry ON (Stage-G up to {params.hot_retry_max} nets)", flush=True)
 
     out = (Path(args.out) if args.out else
            REPO / "docs" / "benchmarks" / f"routing_{date.today()}.json")

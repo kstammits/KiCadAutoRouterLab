@@ -46,6 +46,7 @@ from .smooth import (
     resolve_config as resolve_smooth_config,
 )
 from .stitch import _region_masks as _board_region_masks
+from .swoop import score_result_pieces
 from .verify import fitted_pieces_violate, gate_touch_margin, share_group_key
 
 
@@ -158,7 +159,25 @@ def polish_routes(
             report["reverted"] += 1
             continue
         wire_after = float(getattr(improved, "wire_mm", wire_before) or wire_before)
-        if wire_after < wire_before - 1e-9:
+        try:
+            tol = float(getattr(params, "polish_wire_tolerance", POLISH_WIRE_TOLERANCE)
+                        or POLISH_WIRE_TOLERANCE)
+        except (TypeError, ValueError):
+            tol = POLISH_WIRE_TOLERANCE
+        if not math.isfinite(tol) or tol < 1.0:
+            tol = POLISH_WIRE_TOLERANCE
+        hot = tol > 1.10 + 1e-9
+        adopt = wire_after < wire_before - 1e-9
+        if not adopt and hot and wire_after <= wire_before * tol + 1e-9:
+            # Hot-veto path: accept slightly longer copper only when it
+            # does not add sharp joints (roomier swoop, same kink count).
+            try:
+                sb = int(score_result_pieces(current, res_mm).get("sharp_joints", 0) or 0)
+                sa = int(score_result_pieces(improved, res_mm).get("sharp_joints", 0) or 0)
+            except Exception:
+                sb, sa = 0, 1
+            adopt = sa <= sb
+        if adopt:
             new_results[net_name] = improved
             cur[net_name] = improved
             report["nets"][net_name] = {"status": "polished",
@@ -293,6 +312,7 @@ def _polish_one(
     clean: List[Tuple[object, float, float]] = []  # (cand, wire, margin)
     for sub in effort_rungs(effort):
         cfg = resolve_smooth_config(sub, params)
+        from .stage_smooth import smooth_cfg_kwargs as _sckw
         cand = _smooth_result(
             best if best is not None else current,
             cost, routing_grid, corridor,
@@ -304,10 +324,7 @@ def _polish_one(
             min_leg_mm=cfg["min_leg_mm"],
             sample_mm=cfg["sample_mm"],
             keep_min_radius_mm=cfg["keep_min_radius_mm"],
-            spline_pass=cfg["spline_pass"],
-            spline_iters=cfg["spline_iters"],
-            spline_step=cfg["spline_step"],
-            end_leg_scale=cfg["end_leg_scale"],
+            **_sckw(cfg),
         )
         if fitted_pieces_violate(
             list(_branch_paths(cand)),
@@ -331,10 +348,19 @@ def _polish_one(
         clean.append((cand, wire, margin))
     if not clean:
         return None
-    # Roomiest within 10% of the shortest wins; ties (including all-clear
-    # boards where every margin is inf) fall back to the shortest.
+    # Roomiest within tolerance of the shortest wins (legacy 10%; hot
+    # preset widens the band so a wider swoop can beat a grazer); ties
+    # (including all-clear boards where every margin is inf) fall back
+    # to the shortest.
     shortest = min(wire for _, wire, _ in clean)
-    cap = shortest * POLISH_WIRE_TOLERANCE + 1e-9
+    try:
+        _tol = float(getattr(params, "polish_wire_tolerance", POLISH_WIRE_TOLERANCE)
+                     or POLISH_WIRE_TOLERANCE)
+    except (TypeError, ValueError):
+        _tol = POLISH_WIRE_TOLERANCE
+    if not math.isfinite(_tol) or _tol < 1.0:
+        _tol = POLISH_WIRE_TOLERANCE
+    cap = shortest * _tol + 1e-9
     best, best_wire, _ = min(
         (c for c in clean if c[1] <= cap),
         key=lambda c: (-c[2], c[1]),

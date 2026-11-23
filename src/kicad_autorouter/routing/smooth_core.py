@@ -106,6 +106,18 @@ def resolve_config(effort: float, params) -> dict:
         "spline_iters": int(getattr(params, "spline_iters", 8) or 0),
         "spline_step": float(getattr(params, "spline_step", 0.5) or 0.5),
         "end_leg_scale": 0.5 if bool(getattr(params, "pad_entry_relax", False)) else 1.0,
+        "chain_span_edges": int(getattr(params, "sweep_chain_span", 0) or 0),
+        "chain_max_deg": float(getattr(params, "sweep_chain_max_deg", 10.0) or 10.0),
+        "g1_sweeps": bool(getattr(params, "g1_sweeps", False)),
+        "g1_max_wire_factor": float(getattr(params, "g1_max_wire_factor", 1.5) or 1.5),
+        "g1_max_wire_extra_cells": float(getattr(params, "g1_max_wire_extra_cells", 30.0) or 30.0),
+        "octilinear_snap": bool(getattr(params, "octilinear_snap", False)),
+        "snap_max_wire_growth": float(getattr(params, "snap_max_wire_growth", 1.02) or 1.02),
+        "snap_max_drift_cells": float(getattr(params, "snap_max_drift_cells", 2.0) or 2.0),
+        "splfit_span_edges": int(getattr(params, "splfit_span_edges", 0) or 0),
+        "splfit_max_deg": float(getattr(params, "splfit_max_deg", 10.0) or 10.0),
+        "splfit_max_wire_factor": float(getattr(params, "splfit_max_wire_factor", 1.5) or 1.5),
+        "splfit_max_wire_extra_cells": float(getattr(params, "splfit_max_wire_extra_cells", 30.0) or 30.0),
     }
 
 

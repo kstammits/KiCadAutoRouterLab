@@ -122,6 +122,34 @@ def _route_escapes_board(result, grid, model, term_set=None) -> bool:
 
 
 
+def smooth_cfg_kwargs(cfg: dict) -> dict:
+    """Smoother post-pass kwargs from a ``resolve_config`` dict.
+
+    Keeps every ``_smooth_result`` call site in sync when new post-passes
+    (chain, G1, snap) are added: route-time, polish, reflow, and retry
+    all forward the same keys. Missing keys default to off/legacy.
+    """
+    return {
+        "spline_pass": bool(cfg.get("spline_pass", False)),
+        "spline_iters": int(cfg.get("spline_iters", 8) or 0),
+        "spline_step": float(cfg.get("spline_step", 0.5) or 0.5),
+        "end_leg_scale": float(1.0 if cfg.get("end_leg_scale") is None
+                               else cfg.get("end_leg_scale")),
+        "chain_span_edges": int(cfg.get("chain_span_edges", 0) or 0),
+        "chain_max_deg": float(cfg.get("chain_max_deg", 10.0) or 10.0),
+        "g1_sweeps": bool(cfg.get("g1_sweeps", False)),
+        "g1_max_wire_factor": float(cfg.get("g1_max_wire_factor", 1.5) or 1.5),
+        "g1_max_wire_extra_cells": float(cfg.get("g1_max_wire_extra_cells", 30.0) or 30.0),
+        "octilinear_snap": bool(cfg.get("octilinear_snap", False)),
+        "snap_max_wire_growth": float(cfg.get("snap_max_wire_growth", 1.02) or 1.02),
+        "snap_max_drift_cells": float(cfg.get("snap_max_drift_cells", 2.0) or 2.0),
+        "splfit_span_edges": int(cfg.get("splfit_span_edges", 0) or 0),
+        "splfit_max_deg": float(cfg.get("splfit_max_deg", 10.0) or 10.0),
+        "splfit_max_wire_factor": float(cfg.get("splfit_max_wire_factor", 1.5) or 1.5),
+        "splfit_max_wire_extra_cells": float(cfg.get("splfit_max_wire_extra_cells", 30.0) or 30.0),
+    }
+
+
 def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_threshold: int = 100,
                    pinned=None, soft_mask=None, clearance_radius: int = 0,
                    blocked_mask=None,
@@ -130,7 +158,20 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
                    keep_min_radius_mm: float = 0.0,
                    spline_pass: bool = False, spline_iters: int = 8,
                    spline_step: float = 0.5,
-                   end_leg_scale: float = 1.0, timings=None):
+                   end_leg_scale: float = 1.0,
+                   chain_span_edges: int = 0,
+                   chain_max_deg: float = 10.0,
+                   g1_sweeps: bool = False,
+                   g1_max_wire_factor: float = 1.5,
+                   g1_max_wire_extra_cells: float = 30.0,
+                    octilinear_snap: bool = False,
+                    snap_max_wire_growth: float = 1.02,
+                    snap_max_drift_cells: float = 2.0,
+                    splfit_span_edges: int = 0,
+                    splfit_max_deg: float = 10.0,
+                    splfit_max_wire_factor: float = 1.5,
+                    splfit_max_wire_extra_cells: float = 30.0,
+                    timings=None):
     """String-pull a successful route before corridor reservation.
 
     Smoothing runs against the pre-route grid (which must NOT yet contain
@@ -204,6 +245,18 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
                 spline_iters=int(spline_iters),
                 spline_step=float(spline_step),
                 end_leg_scale=float(1.0 if end_leg_scale is None else end_leg_scale),
+                chain_span_edges=int(chain_span_edges or 0),
+                chain_max_deg=float(chain_max_deg or 10.0),
+                g1_sweeps=bool(g1_sweeps),
+                g1_max_wire_factor=float(g1_max_wire_factor or 1.5),
+                g1_max_wire_extra_cells=float(g1_max_wire_extra_cells or 30.0),
+                octilinear_snap=bool(octilinear_snap),
+                snap_max_wire_growth=float(snap_max_wire_growth or 1.02),
+                snap_max_drift_cells=float(snap_max_drift_cells or 2.0),
+                splfit_span_edges=int(splfit_span_edges or 0),
+                splfit_max_deg=float(splfit_max_deg or 10.0),
+                splfit_max_wire_factor=float(splfit_max_wire_factor or 1.5),
+                splfit_max_wire_extra_cells=float(splfit_max_wire_extra_cells or 30.0),
             )
             new_branches.append(smoothed)
             new_pieces.append(tuple(pieces))

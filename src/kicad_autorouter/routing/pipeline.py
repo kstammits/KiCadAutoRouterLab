@@ -101,8 +101,11 @@ from .obstacles import (
     via_halo_radius_cells,
 )
 from .finish_routes import finish_routes
+from .hot_retry import hot_retry_and_rewrite
 from .pair import pair_and_rewrite
+from .reflow import reflow_and_rewrite
 from .refine import refine_routing, _tangle_groups, _refine_order
+from .viajog import viajog_and_rewrite
 
 
 def route_nets(
@@ -165,6 +168,25 @@ def route_nets(
         params = RoutingParams()
     finished, cost_grid, routing_grid = finish_routes(raw, params)
     if (
+        int(getattr(params, "reflow_max_nets", 0) or 0) > 0
+        and finished.pcb_tree is not None
+        and getattr(finished, "net_routes", None)
+    ):
+        # Stage E (opt-in shape reflow): re-smooth the worst-shaped nets
+        # against the pinned final matrix and splice improved copper back
+        # into the tree. Never fails the route — any error keeps the
+        # finished copper; a cancel marks the result cancelled instead.
+        try:
+            finished = reflow_and_rewrite(
+                finished, routing_grid, params,
+                extra_power_nets=extra_power_nets,
+                should_cancel=should_cancel,
+            )
+        except RoutingCancelled:
+            finished = replace(finished, cancelled=True)
+        except Exception:  # noqa: BLE001 — route stands, reflow skipped
+            pass
+    if (
         int(getattr(params, "pair_join_max", 0) or 0) > 0
         and finished.pcb_tree is not None
         and getattr(finished, "net_routes", None)
@@ -182,5 +204,42 @@ def route_nets(
         except RoutingCancelled:
             finished = replace(finished, cancelled=True)
         except Exception:  # noqa: BLE001 — route stands, pair join skipped
+            pass
+    if (
+        int(getattr(params, "hot_retry_max", 0) or 0) > 0
+        and finished.pcb_tree is not None
+        and getattr(finished, "net_routes", None)
+    ):
+        # Stage G (opt-in hot retry): re-smooth vetoed + neighbour nets
+        # at effort 3.0 with the hot wire budget — spare room may have
+        # changed after Stage F. Same never-fails contract as Stage F.
+        try:
+            finished = hot_retry_and_rewrite(
+                finished, routing_grid, params,
+                extra_power_nets=extra_power_nets,
+                should_cancel=should_cancel,
+            )
+        except RoutingCancelled:
+            finished = replace(finished, cancelled=True)
+        except Exception:  # noqa: BLE001 — route stands, hot retry skipped
+            pass
+    if (
+        int(getattr(params, "viajog_max_nets", 0) or 0) > 0
+        and finished.pcb_tree is not None
+        and getattr(finished, "net_routes", None)
+    ):
+        # Stage H (opt-in via-jog elimination): repair hidden kinks
+        # across via layer changes and splice improved copper back into
+        # the tree. Never fails the route — any error keeps the
+        # finished copper; a cancel marks the result cancelled instead.
+        try:
+            finished = viajog_and_rewrite(
+                finished, routing_grid, params,
+                extra_power_nets=extra_power_nets,
+                should_cancel=should_cancel,
+            )
+        except RoutingCancelled:
+            finished = replace(finished, cancelled=True)
+        except Exception:  # noqa: BLE001 — route stands, viajog skipped
             pass
     return finished, cost_grid, routing_grid
