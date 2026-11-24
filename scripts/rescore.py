@@ -29,6 +29,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 
 from kicad_autorouter.routing.sweep import default_score  # noqa: E402
+from kicad_autorouter.routing.sweep import gallery_score  # noqa: E402
 
 BENCH = REPO / "docs" / "benchmarks"
 
@@ -148,7 +149,56 @@ def corners(base, reps, veto):
     return seen
 
 
+def rewrite() -> int:
+    """Recompute score_default/parts in tracked banked JSONs with the
+    ratified scheme (current defaults = soft veto). Raw dims untouched;
+    only the post-hoc scores refresh. Prints rows whose verdict changed.
+    """
+    import subprocess
+    tracked = subprocess.run(
+        ["git", "ls-files", "docs/benchmarks/"], capture_output=True,
+        text=True, cwd=str(REPO)).stdout.split()
+    for rel in sorted(tracked):
+        if not rel.endswith(".json"):
+            continue
+        p = REPO / rel
+        d = json.load(open(p))
+        baselines, results = d.get("baselines") or {}, d.get("results") or []
+        changed = 0
+        for r in results:
+            if r.get("board") not in baselines or "representative" not in r:
+                continue
+            base = baselines[r["board"]]
+            score, parts = default_score(r["representative"], base)
+            gscore, gparts = gallery_score(r["representative"], base)
+            new = {
+                "score_default": (score if score != float("-inf") else None),
+                "score_parts": _round_parts(parts),
+                "score_gallery": (gscore
+                                  if gscore != float("-inf") else None),
+                "score_gallery_parts": _round_parts(gparts),
+            }
+            old = (r.get("score_default"), r.get("score_parts"))
+            if (new["score_default"], new["score_parts"]) != old:
+                changed += 1
+                print(f"  {rel} {r['board']}/{r['candidate']}: "
+                      f"{old[0]} -> {new['score_default']}")
+            r.update(new)
+        if changed:
+            json.dump(d, open(p, "w"), indent=2)
+            print(f"rewrote {rel} ({changed} rows changed)")
+    return 0
+
+
+def _round_parts(parts):
+    return {k: (round(v, 3) if isinstance(v, float)
+                and v == v and abs(v) != float("inf") else v)
+            for k, v in parts.items()}
+
+
 def main() -> int:
+    if "--rewrite" in sys.argv:
+        return rewrite()
     veto_modes = [True] + ([False] if "--veto-off-too" in sys.argv else [])
     for name, board, files in GROUPS:
         base, reps = load_group(files, board)

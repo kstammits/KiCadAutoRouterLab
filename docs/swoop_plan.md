@@ -441,3 +441,22 @@ is net-identity-dependent (nonlinear — out of scope, recorded).
 Guiding purpose recorded: base routing is good; beautify to free room
 for congested nets. Implied future feature (congestion headroom
 freed, first-class) parked.
+
+## Weight review Phase 3 — ratified single scheme (2026-11-24)
+
+Decision (bounty-by-purpose): weights UNCHANGED (10/10/2/2/30/50),
+veto SOFTENED to a linear price (-50 per lost net, no -inf), P3
+accepted as noise. `default_score` is now a single code path with
+provenance tags per weight; `veto=True` keeps the legacy hard gate
+for back-comparison only. Banked tracked JSONs rescored in place
+(`rescore.py --rewrite`): only the two s1 REJECTED rows changed
+(effort_3.0 -> +143.5, gallery_m_spline -> +279.8 — the veto had
+buried s1's best shape). `gallery_score` remains a wire=0 lens, not
+a rival scheme; `rescore.py`/`fit_weights.py` stay as the audit
+trail (explicit-veto analysis unaffected).
+
+Recorded residuals (eye vs scheme): P3/P4/P5 contradicted at any
+purpose-held bounty (reproducing them requires counts ~0.1 and
+bounty ~1 — rejected); P2/P11 reproduced. The scheme bets that P3
+is noise and rescued nets are worth 50. If a future blind round
+reproduces P3/P4/P5, the counts come down, not the bounty up.

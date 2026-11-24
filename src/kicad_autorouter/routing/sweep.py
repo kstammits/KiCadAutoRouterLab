@@ -348,17 +348,32 @@ def collect_features(result, net_names, wall_s: float,
 
 def default_score(features: Dict[str, dict], baseline: Dict[str, dict],
                   weights: Dict[str, float] | None = None,
-                  veto: bool = True) -> Tuple[float, dict]:
+                  veto: bool = False) -> Tuple[float, dict]:
     """Default weighted score of a feature record vs baseline (post-hoc).
 
     All inputs are raw saved dimensions; re-weighting never re-routes.
     Returns ``(score, parts)`` with per-term contributions. Wall-time is
     reported in parts but excluded from the total; rescued nets earn a
     fixed bounty via parts["routed"].
-    ``veto=False`` prices lost nets linearly (``routed_bounty`` per net,
-    negative) instead of returning -inf — an analysis mode for weight
-    review; the harness default stays True.
+    Lost nets are PRICED (``routed_bounty`` per net, negative), not
+    disqualifying — ratified 2026-11-24 (weight review: the veto buried
+    the best-shaped s1 final; routability is the purpose, priced
+    accordingly). ``veto=True`` restores the legacy hard gate (-inf on
+    any routed loss) for analysis/back-comparison only.
     """
+    # Ratified weights (weight review 2026-11-24; single set, all boards):
+    # sharps 10 / via_jogs 10 — HELD by judgment (beautification progress
+    #   toward room for congested nets). Eye-conformant would be ~0.1;
+    #   P3/P4/P5 contradict at any positive value — RECORDED RESIDUALS.
+    # radius 2 / arcs 2 — eye-conformant (arcs inside [0, 2.5]; radius
+    #   unpinned but harmless). Curvature carries eye judgment.
+    # wire 30 (2% free) — UNJUDGED guardrail: nothing ever spends enough
+    #   for the price to matter (caps do the work); it only charges
+    #   future wire-spending avenues.
+    # routed_bounty 50 — PURPOSE-DRIVEN (room for congested nets is the
+    #   job; a rescued net outweighs shape noise). Eye votes cap it at
+    #   ~1-20 (P3 breaks above ~1.1) — RECORDED CONTRADICTION: P3 filed
+    #   vote accepted as noise; purpose holds.
     w = {"sharps": 10.0, "radius": 2.0, "arcs": 2.0,
          "wire": 30.0, "time": 5.0, "via_jogs": 10.0, "pieces_absent": 5.0,
          "routed_bounty": 50.0,
@@ -390,22 +405,9 @@ def default_score(features: Dict[str, dict], baseline: Dict[str, dict],
     btw = float(b_c.get("wall_s", 1.0) or 1.0) or 1.0
     time_excess = max(0.0, (float(f_c.get("wall_s", 0.0) or 0.0) - btw) / btw - w["time_slack"])
     routed_delta = int(f_c.get("nets_routed", 0) or 0) - int(b_c.get("nets_routed", 0) or 0)
-    if routed_delta < 0 or len((f.get("failed") or {}).get("failed_reasons", {})) > len((b.get("failed") or {}).get("failed_reasons", {})):
-        if veto:
-            return (float("-inf"), {"rejected": "routability",
-                                    "routed_delta": routed_delta})
-        # Veto-off analysis: lost nets are priced, not disqualifying.
-        parts = {
-            "sharps": w["sharps"] * sharps,
-            "via_jogs": w["via_jogs"] * via_jogs,
-            "radius": w["radius"] * radius,
-            "arcs": w["arcs"] * arcs,
-            "wire": -w["wire"] * wire_excess,
-            "time": -w["time"] * time_excess,
-            "routed_delta": routed_delta,
-            "routed": w["routed_bounty"] * routed_delta,
-        }
-        return (parts["sharps"] + parts["via_jogs"] + parts["radius"] + parts["arcs"] + parts["wire"] + parts["routed"], parts)
+    if veto and (routed_delta < 0 or len((f.get("failed") or {}).get("failed_reasons", {})) > len((b.get("failed") or {}).get("failed_reasons", {}))):
+        return (float("-inf"), {"rejected": "routability",
+                                "routed_delta": routed_delta})
     parts = {
         "sharps": w["sharps"] * sharps,
         "via_jogs": w["via_jogs"] * via_jogs,
@@ -417,9 +419,9 @@ def default_score(features: Dict[str, dict], baseline: Dict[str, dict],
         "time": -w["time"] * time_excess,
         "routed_delta": routed_delta,
         # A rescued net is worth five sharps: routability outranks shape
-        # noise but not a genuine reflow-grade win. Negative deltas never
-        # reach this sum (routability veto above returns -inf).
-        "routed": w["routed_bounty"] * max(routed_delta, 0),
+        # noise but not a genuine reflow-grade win. Lost nets are priced
+        # symmetrically (softened veto, ratified 2026-11-24).
+        "routed": w["routed_bounty"] * routed_delta,
     }
     # Arcs-absent guard: a route with no scored pieces (e.g. smoothing
     # below the arc-engagement effort) reports zero sharps AND zero
@@ -488,7 +490,7 @@ def gallery_score(features: Dict[str, dict],
     the gallery preset authorizes +50% copper, so charging wire
     would bury every alternative final for spending what it was
     given. Wire stays visible in parts (``wire_mm``/deltas are still
-    recorded) — it just doesn't vote. Routed-count parity still
-    vetoes (-inf), so gallery losers are shape losers, not wire ones.
+    recorded) — it just doesn't vote. Routed-count parity is priced,
+    not vetoed (softened veto follows the default scheme).
     """
     return default_score(features, baseline, weights={"wire": 0.0})

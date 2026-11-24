@@ -152,11 +152,20 @@ def test_routed_bounty_pays_per_net():
 
 
 @pytest.mark.unit
-def test_routed_veto_beats_bounty_and_shape():
-    """Losing a net is -inf no matter the shape gains."""
+def test_routed_loss_priced_not_disqualifying():
+    """Losing a net costs one bounty per net (softened veto, ratified)."""
     baseline = {**_shaped(sharps=38.0), "counts": _counts(routed=10)}
     candidate = {**_shaped(sharps=0.0), "counts": _counts(routed=9)}
     score, parts = default_score(candidate, baseline)
+    assert parts["routed"] == pytest.approx(-50.0)
+    assert score == pytest.approx(38.0 * 10.0 - 50.0)
+
+
+def test_routed_veto_legacy_gate():
+    """veto=True restores the legacy hard gate for back-comparison."""
+    baseline = {**_shaped(sharps=38.0), "counts": _counts(routed=10)}
+    candidate = {**_shaped(sharps=0.0), "counts": _counts(routed=9)}
+    score, parts = default_score(candidate, baseline, veto=True)
     assert score == float("-inf")
     assert parts["rejected"] == "routability"
 
