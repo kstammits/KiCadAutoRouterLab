@@ -101,9 +101,7 @@ from .obstacles import (
     via_halo_radius_cells,
 )
 from .finish_routes import finish_routes
-from .hot_retry import hot_retry_and_rewrite
 from .lift import lift_and_rewrite
-from .rivers import river_and_rewrite
 from .pair import pair_and_rewrite
 from .reflow import reflow_and_rewrite
 from .refine import refine_routing, _tangle_groups, _refine_order
@@ -208,24 +206,6 @@ def route_nets(
         except Exception:  # noqa: BLE001 — route stands, pair join skipped
             pass
     if (
-        int(getattr(params, "hot_retry_max", 0) or 0) > 0
-        and finished.pcb_tree is not None
-        and getattr(finished, "net_routes", None)
-    ):
-        # Stage G (opt-in hot retry): re-smooth vetoed + neighbour nets
-        # at effort 3.0 with the hot wire budget — spare room may have
-        # changed after Stage F. Same never-fails contract as Stage F.
-        try:
-            finished = hot_retry_and_rewrite(
-                finished, routing_grid, params,
-                extra_power_nets=extra_power_nets,
-                should_cancel=should_cancel,
-            )
-        except RoutingCancelled:
-            finished = replace(finished, cancelled=True)
-        except Exception:  # noqa: BLE001 — route stands, hot retry skipped
-            pass
-    if (
         int(getattr(params, "viajog_max_nets", 0) or 0) > 0
         and finished.pcb_tree is not None
         and getattr(finished, "net_routes", None)
@@ -243,26 +223,6 @@ def route_nets(
         except RoutingCancelled:
             finished = replace(finished, cancelled=True)
         except Exception:  # noqa: BLE001 — route stands, viajog skipped
-            pass
-    if (
-        int(getattr(params, "river_max_windows", 0) or 0) > 0
-        and finished.pcb_tree is not None
-        and getattr(finished, "net_routes", None)
-    ):
-        # Stage R (opt-in regional river redraw): redraw shared
-        # entry/exit windows as concentric bundles and splice improved
-        # copper back into the tree. Never fails the route — any error
-        # keeps the finished copper; a cancel marks the result
-        # cancelled instead.
-        try:
-            finished = river_and_rewrite(
-                finished, routing_grid, params,
-                extra_power_nets=extra_power_nets,
-                should_cancel=should_cancel,
-            )
-        except RoutingCancelled:
-            finished = replace(finished, cancelled=True)
-        except Exception:  # noqa: BLE001 — route stands, rivers skipped
             pass
     if (
         int(getattr(params, "lift_max_joints", 0) or 0) > 0

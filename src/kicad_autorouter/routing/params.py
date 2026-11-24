@@ -141,9 +141,6 @@ class RoutingParams:
     pair_uniform_tol_mm: float = 0.25  # Already-uniform bar (max |d-spacing|)
     pair_max_sharp_gain: int = 0  # Extra sharp joints a join may buy when
     # uniformity improves >=2x (0 = legacy no-new-sharps veto)
-    hot_retry_max: int = 0  # Stage-G rescues: vetoed + neighbor nets to
-    # re-smooth at effort 3.0 after pair (0 disables the stage entirely)
-    hot_retry_wire_tolerance: float = 1.40  # Per-net wire cap for Stage-G retry
     # Parked-branch revival (all default-off / legacy behavior):
     # reflow (Stage E), G1 sweep pairs, chain sweeps, octilinear snap.
     # 0 / False = off, byte-identical.
@@ -194,20 +191,6 @@ class RoutingParams:
     viajog_window_mm: float = 5.0  # Look distance around the via: branch
     # waypoints within this path distance (mm) of the via form the
     # repair window, so nearby copper is in scope for the splice
-    river_max_windows: int = 0  # Shared-window redraws per route_nets
-    # call (most-non-uniform first). 0 disables the stage entirely.
-    river_window_mm: float = 5.0  # Window disc radius: runs crossing
-    # one disc with matching entry/exit zones form a window
-    river_entry_tol_mm: float = 2.0  # Entry/exit zones match within
-    # this distance (either flow direction)
-    river_min_length_mm: float = 3.0  # Minimum in-window run length
-    river_spacing_mm: float = 1.0  # Target river pitch (center to
-    # center); outer runs sit at k * spacing from the spine
-    river_wire_tolerance: float = 1.20  # Per-net wire cap for adoption
-    # (redraws may buy copper to build uniformity — score arbitrates)
-    river_uniform_tol_mm: float = 0.25  # Already-uniform bar: max
-    # |distance - pitch| over the span (same bar as the pair-joiner)
-    river_max_sharp_gain: int = 0  # Sharp joints the redraw may add
     lift_max_joints: int = 0  # Corner lifts per route_nets call
     # (worst-first by kink angle). 0 disables the stage entirely.
     lift_dist_mm: float = 2.0  # Max outward lift of the corner
@@ -271,8 +254,6 @@ class RoutingParams:
             "polish_wire_tolerance": self.polish_wire_tolerance,
             "pair_uniform_tol_mm": self.pair_uniform_tol_mm,
             "pair_max_sharp_gain": self.pair_max_sharp_gain,
-            "hot_retry_max": self.hot_retry_max,
-            "hot_retry_wire_tolerance": self.hot_retry_wire_tolerance,
             "reflow_max_nets": self.reflow_max_nets,
             "reflow_wire_tolerance": self.reflow_wire_tolerance,
             "reflow_mean_hold": self.reflow_mean_hold,
@@ -293,14 +274,6 @@ class RoutingParams:
             "viajog_min_deg": self.viajog_min_deg,
             "viajog_wire_tolerance": self.viajog_wire_tolerance,
             "viajog_window_mm": self.viajog_window_mm,
-            "river_max_windows": self.river_max_windows,
-            "river_window_mm": self.river_window_mm,
-            "river_entry_tol_mm": self.river_entry_tol_mm,
-            "river_min_length_mm": self.river_min_length_mm,
-            "river_spacing_mm": self.river_spacing_mm,
-            "river_wire_tolerance": self.river_wire_tolerance,
-            "river_uniform_tol_mm": self.river_uniform_tol_mm,
-            "river_max_sharp_gain": self.river_max_sharp_gain,
             "lift_max_joints": self.lift_max_joints,
             "lift_dist_mm": self.lift_dist_mm,
             "lift_wire_tolerance": self.lift_wire_tolerance,
@@ -328,7 +301,6 @@ class RoutingParams:
             "pair_join_max", "pair_spacing_mm", "pair_min_length_mm",
             "pair_wire_tolerance", "polish_wire_tolerance",
             "pair_uniform_tol_mm", "pair_max_sharp_gain",
-            "hot_retry_max", "hot_retry_wire_tolerance",
             "reflow_max_nets", "reflow_wire_tolerance",
             "reflow_mean_hold", "reflow_mean_eps",
             "g1_sweeps", "g1_max_wire_factor", "g1_max_wire_extra_cells",
@@ -338,10 +310,6 @@ class RoutingParams:
             "splfit_max_wire_factor", "splfit_max_wire_extra_cells",
             "viajog_max_nets", "viajog_min_deg",
             "viajog_wire_tolerance", "viajog_window_mm",
-            "river_max_windows", "river_window_mm",
-            "river_entry_tol_mm", "river_min_length_mm",
-            "river_spacing_mm", "river_wire_tolerance",
-            "river_uniform_tol_mm", "river_max_sharp_gain",
             "lift_max_joints", "lift_dist_mm",
             "lift_wire_tolerance",
             "spline_pass", "spline_iters", "spline_step",
@@ -392,9 +360,9 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "piecemeal_chunk_terminals", "stitch_vias_max",
         "stitch_bridges_max", "fanout_plane_vias_max", "window_margin_cells", "window_retries",
         "refine_seeds", "refine_seed", "pair_join_max",
-        "pair_max_sharp_gain", "hot_retry_max",
+        "pair_max_sharp_gain",
         "reflow_max_nets", "sweep_chain_span", "splfit_span_edges",
-        "viajog_max_nets", "river_max_windows", "river_max_sharp_gain",
+        "viajog_max_nets",
         "lift_max_joints",
     ):
         value = getattr(params, name)
@@ -414,16 +382,10 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         raise ValueError("refine_seeds is capped at 8 (each seed re-routes the set)")
     if params.pair_max_sharp_gain > 10:
         raise ValueError("pair_max_sharp_gain is capped at 10")
-    if params.hot_retry_max > 64:
-        raise ValueError("hot_retry_max is capped at 64 (scoped Stage-G retry)")
     if params.reflow_max_nets > 64:
         raise ValueError("reflow_max_nets is capped at 64 (worst-first ladder)")
     if params.viajog_max_nets > 64:
         raise ValueError("viajog_max_nets is capped at 64 (worst-first ladder)")
-    if params.river_max_windows > 64:
-        raise ValueError("river_max_windows is capped at 64 (worst-first ladder)")
-    if params.river_max_sharp_gain > 10:
-        raise ValueError("river_max_sharp_gain is capped at 10")
     if params.lift_max_joints > 64:
         raise ValueError("lift_max_joints is capped at 64 (worst-first ladder)")
     if params.sweep_chain_span > 128:
@@ -445,8 +407,8 @@ def _validate_routing_params(params: "RoutingParams") -> None:
     ):
         raise ValueError("smooth_effort must be a finite number in [0, 3]")
     for name in ("pair_wire_tolerance", "polish_wire_tolerance",
-                 "hot_retry_wire_tolerance", "reflow_wire_tolerance",
-                 "viajog_wire_tolerance", "river_wire_tolerance",
+                 "reflow_wire_tolerance",
+                 "viajog_wire_tolerance",
                  "lift_wire_tolerance"):
         value = getattr(params, name)
         if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -472,11 +434,6 @@ def _validate_routing_params(params: "RoutingParams") -> None:
                          ("splfit_max_wire_extra_cells", 0.0, 500.0),
                          ("viajog_min_deg", 10.0, 170.0),
                          ("viajog_window_mm", 1.0, 20.0),
-                         ("river_window_mm", 1.0, 20.0),
-                         ("river_entry_tol_mm", 0.0, 10.0),
-                         ("river_min_length_mm", 1.0, 50.0),
-                         ("river_spacing_mm", 0.2, 5.0),
-                         ("river_uniform_tol_mm", 0.05, 2.0),
                          ("lift_dist_mm", 0.5, 5.0),
                          ("reflow_mean_hold", 0.5, 1.0),
                          ("reflow_mean_eps", 1.0, 2.0)):

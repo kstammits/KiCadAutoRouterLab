@@ -232,9 +232,6 @@ def main() -> int:
     ap.add_argument("--hot", action="store_true",
                     help="hot-veto preset: looser wire/shape gates so smoothers "
                     "engage (+30-50%% wire, spline on, effort 3.0)")
-    ap.add_argument("--hot-retry", type=int, default=0, metavar="N",
-                    help="Stage-G room-changed retry: re-smooth up to N vetoed + "
-                    "neighbour nets after pair (0 disables)")
     ap.add_argument("--reflow", type=int, default=0, metavar="N",
                     help="shape reflow: re-smooth the N worst-shaped nets "
                     "with roomier fillet rungs (params reflow_max_nets=N)")
@@ -251,10 +248,6 @@ def main() -> int:
                     help="via-jog elimination: repair the N worst via-layer "
                     "kinks (touchback splice + 5mm window re-pull, "
                     "params viajog_max_nets=N)")
-    ap.add_argument("--rivers", type=int, default=0, metavar="N",
-                    help="regional river redraw: redraw the N most "
-                    "non-uniform shared entry/exit windows as concentric "
-                    "bundles (params river_max_windows=N)")
     ap.add_argument("--splfit", type=int, default=0, metavar="N",
                     help="bend-fit collapser: span clean elbow pairs with "
                     "one broad arc (params splfit_span_edges=N, 0 disables)")
@@ -301,10 +294,6 @@ def main() -> int:
         params.viajog_max_nets = int(args.viajog)
         print(f"via-jog elimination ON (Stage-H up to {params.viajog_max_nets} nets)",
               flush=True)
-    if args.rivers:
-        params.river_max_windows = int(args.rivers)
-        print(f"river redraw ON (Stage-R up to {params.river_max_windows} windows)",
-              flush=True)
     if args.splfit:
         params.splfit_span_edges = int(args.splfit)
         print(f"bend-fit collapser ON (span {params.splfit_span_edges})",
@@ -342,11 +331,6 @@ def main() -> int:
         params.snap_max_drift_cells = 4.0
         print("hot-veto preset ON (+30-50% wire, spline, effort 3.0, "
               "reflow+G1+chain+snap revived)", flush=True)
-    if args.hot_retry:
-        params.hot_retry_max = int(args.hot_retry)
-        params.hot_retry_wire_tolerance = 1.40
-        print(f"hot retry ON (Stage-G up to {params.hot_retry_max} nets)", flush=True)
-
     out = (Path(args.out) if args.out else
            REPO / "docs" / "benchmarks" / f"routing_{date.today()}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
