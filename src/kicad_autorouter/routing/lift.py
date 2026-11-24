@@ -1,4 +1,4 @@
-"""Stage L (opt-in): corner-lift for radius — spend copper, buy curves.
+"""Stage L (standard flow): corner-lift for radius — spend copper, buy curves.
 
 Fit-only smoothing is wire-shy by construction (shrink-biased): it
 can only round corners that already have room for an arc. This stage
@@ -497,7 +497,7 @@ def joint_lift(
     progress_cb=None,  # fn(net_name, done, total) — best-effort
     should_cancel=None,  # fn() -> bool — checked between joints
 ) -> Tuple[Dict[str, NetRouteResult], dict]:
-    """Lift sharp corners outward for radius (opt-in Stage L).
+    """Lift sharp corners outward for radius (Stage L).
 
     Joints are attempted worst-first and adopted per joint through
     the corner-gone + gate-clean + wire-cap + no-new-sharps rule.

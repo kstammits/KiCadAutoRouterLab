@@ -171,7 +171,7 @@ def route_nets(
         and finished.pcb_tree is not None
         and getattr(finished, "net_routes", None)
     ):
-        # Stage E (opt-in shape reflow): re-smooth the worst-shaped nets
+        # Stage E (shape reflow): re-smooth the worst-shaped nets
         # against the pinned final matrix and splice improved copper back
         # into the tree. Never fails the route — any error keeps the
         # finished copper; a cancel marks the result cancelled instead.
@@ -190,7 +190,7 @@ def route_nets(
         and finished.pcb_tree is not None
         and getattr(finished, "net_routes", None)
     ):
-        # Stage H (opt-in via-jog elimination): repair hidden kinks
+        # Stage H (via-jog elimination): repair hidden kinks
         # across via layer changes and splice improved copper back into
         # the tree. Never fails the route — any error keeps the
         # finished copper; a cancel marks the result cancelled instead.
@@ -209,7 +209,7 @@ def route_nets(
         and finished.pcb_tree is not None
         and getattr(finished, "net_routes", None)
     ):
-        # Stage L (opt-in corner-lift): lift sharp corners outward
+        # Stage L (corner-lift): lift sharp corners outward
         # for radius, spending wire up to the per-net cap, and splice
         # improved copper back into the tree. Never fails the route —
         # any error keeps the finished copper; a cancel marks the

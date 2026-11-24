@@ -1,4 +1,4 @@
-"""Stage H (opt-in): via-jog elimination against the pinned final matrix.
+"""Stage H (standard flow): via-jog elimination against the pinned final matrix.
 
 Mirrors the Stage-E reflow skeleton (lift one net's copper from a matrix
 holding everyone else's, repair locally, keep iff gate-clean) but fixes

@@ -1,4 +1,4 @@
-"""Stage E (opt-in): shape reflow against the pinned final matrix.
+"""Stage E (standard flow): shape reflow against the pinned final matrix.
 
 Mirrors the proven :func:`polish_routes` pattern (lift one net's copper
 from a matrix holding everyone else's, re-smooth through a rung ladder,
@@ -101,8 +101,9 @@ def _shape_better(after: Tuple[int, int, float],
     vanishing copper cannot be tighter copper. At equal sharps the mean
     radius must grow past the noise bar.
 
-    ``mean_hold`` / ``mean_eps`` loosen the veto under the hot preset
-    (legacy 0.99 / 1.01 keep the branch behavior exactly).
+    ``mean_hold`` / ``mean_eps`` are the acceptance knobs: 0.99 / 1.01
+    keep the long-standing behavior (sharps must drop without
+    tightening the mean; equal sharps need >1% mean growth).
     """
     try:
         hold = float(mean_hold)

@@ -120,9 +120,8 @@ class RoutingParams:
     # the allowed subset via the grid shape. The grid itself is outer-only
     # (F.Cu/B.Cu); inner-layer entries validate but do not add routable
     # layers — inner-layer routing is not supported (see board_mode_spec).
-    # Hot-veto experiment (all default-off / legacy behavior):
-    # looser wire + shape gates so smoothers engage, plus a scoped
-    # room-changed retry (Stage G). 0 / legacy values = byte-identical.
+    # Polish (Stage D): keep-if-better re-smoothing of just-routed copper.
+    # polish_wire_tolerance caps how much extra wire a rung may spend.
     polish_wire_tolerance: float = 1.10  # Polish rung + adoption wire cap
     # Parked-branch revival (standard flow): reflow (Stage E) re-smooths
     # the worst-shaped nets with roomier fillet rungs. 0 disables reflow.

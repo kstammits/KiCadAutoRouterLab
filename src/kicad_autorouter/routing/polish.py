@@ -1,4 +1,5 @@
-"""Stage D (opt-in): fine re-smoothing against the pinned final matrix.
+"""Stage D: fine re-smoothing against the pinned final matrix (auto-runs
+unless opted out).
 
 After rough routing (low ``smooth_effort``) or order search, Polish
 re-smooths already-routed nets one at a time at a higher effort: each
