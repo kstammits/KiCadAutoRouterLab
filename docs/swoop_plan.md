@@ -414,3 +414,30 @@ gallery_m_spline at 280 AFTER paying -50 for its lost net (vs
 viajog_8's 163) — the veto buries the best-shaped s1 final. s3's
 veto-off ranking equals veto-on (no rejected rows). Filed/s2 veto-off
 tops match veto-on.
+
+## Weight review Phase 2 — blind fit (2026-11-24, `scripts/fit_weights.py`)
+
+19 frontier finals rendered (`scripts/render_frontier.py`, exact
+candidate overrides, no flag drift), shuffled blind, 13 pairs voted:
+8 ties, 5 decisive (P2 s3-gmspline, P3 filed-viajog, P4 s2-viajog,
+P5 s2-reflow, P11 dccf-gmspline). LP fit over the 5 inequalities
+(exact, scipy HiGHS) + per-weight feasible intervals + drop-one
+sensitivity. Current scheme (10/10/50) reproduces ONE of five (P11).
+
+Eye-conformant region (all 5 held): sharps [0, 0.10], jogs [0, 0.08],
+bounty [0, 1.13], radius/arcs carry (separating center: radius 10 —
+box ceiling — arcs 1.8, everything else 0). P3/P4/P5 margins 0.02–0.03:
+reproducible but knife-edge; P11 alone is robust (1.24). Drop-P3
+changes nothing (P5 binds); drop-P5 relaxes to comfortable slack with
+sharps [0, 1.05], jogs [0, 5], bounty [0, 20] — same qualitative
+verdict. Wire is unidentified by votes AND data (free everywhere);
+radius unpinned (free in-box, wants out).
+
+Load-bearing consequence: the votes cap rescued-net value at ~1–20,
+not hundreds — P2's +1-net winner is carried by its radius/arcs, and
+any bounty above ~1.1 breaks P3. Either nets are worth ~1 point (hard
+to square with "room for congested nets"), P3 is noise, or net value
+is net-identity-dependent (nonlinear — out of scope, recorded).
+Guiding purpose recorded: base routing is good; beautify to free room
+for congested nets. Implied future feature (congestion headroom
+freed, first-class) parked.
