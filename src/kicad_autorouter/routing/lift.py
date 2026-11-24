@@ -3,15 +3,15 @@
 Every mechanism in the museum is wire-shy by construction (fit-only,
 shrink-biased): authorizing +50% copper bought nothing because nothing
 spends it. This stage is wire-hungry on purpose. For each sharp
-piece-joint (>= 30 deg) it displaces a smooth cosine bump around
+branch kink (>= 30 deg) it displaces a small waypoint window around
 the joint outward along the exterior bisector — manufacturing the
-room the finished board lacks, with zero slope at bump center and
-edge so the refit sees one arcable curve, not a kinked tent —
-drops the apex hinge, refits with spanning (chain + G1) through the
-canonical gate, and adopts only when no sharp joint remains near
-the corner, the copper is gate-clean and within the wire cap, and
-no net-wide new sharps appear. Largest lift first: the point is
-the look, the wire budget is the backstop.
+room the finished board lacks — tapers back to untouched copper at
+the window edge, refits through the canonical biarc gate, and adopts
+only when the corner is genuinely gone (branch kink <= 15 deg),
+nothing else broke (no net-wide new sharps), clearance holds
+(fitted-pieces gate against the pinned matrix), and wire stays
+within the per-net cap. Largest lift first: the point is the look,
+the wire budget is the backstop.
 
 Joints are ranked worst-first by kink angle across all nets; each
 (net, branch, waypoint) is attempted at most once. Vias, pins, and
@@ -65,8 +65,7 @@ from .verify import fitted_pieces_violate
 
 # Blend-back length past each lift-window end (taper 1 -> 0).
 LIFT_BLEND_MM = 2.0
-# Lift distance ladder is leg-relative (see _lift_attempt): absolute
-# steps below are only a fallback when legs are degenerate.
+# Lift distance ladder (mm): largest first, capped by the param.
 _LIFT_STEPS = (2.0, 1.5, 1.0, 0.5)
 # Fitter leg floor for lifted branches (same bar as the pair-joiner:
 # no sub-cell micro-fillets on cell-rounded designs).
@@ -157,16 +156,13 @@ def _lift_window(branch_mm: List[Tuple[float, float]],
                  peak_mm: float = LIFT_BLEND_MM,
                  frozen: Optional[Collection[int]] = None,
                  ) -> Tuple[List[Tuple[float, float]], List[int]]:
-    """Displace a smooth bump around w outward, peaked at the apex.
+    """Displace a tent around w outward, peaked at the apex.
 
     Returns ``(moved, changed)``. Displacement is full ``dist_mm`` at
-    the apex and falls to zero at ``peak_mm`` arc distance with a
-    quarter-sine profile — steepest at the apex (maximum differential
-    movement exactly where the corner hinges open) and zero slope at
-    the edge (no shoulder kinks for the refit to trip on). A flat
-    window would translate rigidly and keep the kink; a cosine bump
-    is flat at the apex and keeps it too. Waypoints in ``frozen``
-    never move.
+    the apex and falls linearly to zero at ``peak_mm`` arc distance —
+    the apex moves *relative* to its neighbours, which is what opens
+    the corner (a flat window would translate it rigidly and keep the
+    kink). Waypoints in ``frozen`` never move.
     """
     pts = [tuple(p) for p in branch_mm]
     n = len(pts)
@@ -184,10 +180,9 @@ def _lift_window(branch_mm: List[Tuple[float, float]],
     for i in range(n):
         if i in frozen:
             continue
-        d = abs(pos[i] - pos[w]) / peak_mm
-        if d >= 1.0:
+        fall = max(0.0, 1.0 - abs(pos[i] - pos[w]) / peak_mm)
+        if fall <= 0:
             continue
-        fall = 1.0 - math.sin(0.5 * math.pi * d)
         out[i] = (pts[i][0] + ext[0] * dist_mm * fall,
                   pts[i][1] + ext[1] * dist_mm * fall)
     changed = sorted(i for i in range(n)
@@ -291,12 +286,10 @@ def _lift_attempt(
 ) -> Tuple[str, Optional[NetRouteResult], float]:
     """One joint, largest-lift-first: ``(status, cand, sharps_near)``.
 
-    Lifts the corner outward (rungs scale to the corner's own leg
-    length), drops the apex so the spanning refit bridges w-1..w+1
-    instead of pivoting on the hinge, and adopts only when no sharp
-    piece-joint remains near the corner, the fitted copper is
-    gate-clean and within the wire cap, and no net-wide new sharps
-    appear. Vetoes feed the report.
+    Lifts the corner outward, refits fit-only through the canonical
+    gate, and adopts only when no sharp piece-joint remains near the
+    corner, the fitted copper is gate-clean and within the wire cap,
+    and no net-wide new sharps appear. Vetoes feed the report.
     """
     branches = _branch_paths(current)
     bi = joint["branch"]
@@ -304,18 +297,7 @@ def _lift_attempt(
         return "stale-spec", None, math.inf
     branch = [tuple(p) for p in branches[bi]]
     w = joint["w"]
-    if w >= len(branch) or len(branch) < 6:
-        return "stale-spec", None, math.inf
-    # Staleness re-validation: earlier drops in this run may have
-    # shifted branch indices. The site must still be same-layer with
-    # room (the piece-level already-smooth check below is the real
-    # staleness guard — waypoint angles can't serve here because the
-    # fitter mints sharps from gentle waypoint bends too).
-    try:
-        l0, l1, l2 = branch[w - 1][2], branch[w][2], branch[w + 1][2]
-    except (IndexError, TypeError, ValueError):
-        return "stale-spec", None, math.inf
-    if l0 != l1 or l1 != l2:
+    if w >= len(branch):
         return "stale-spec", None, math.inf
     origin = routing_grid.origin_mm
     branch_mm = _cells_to_mm(branch, origin, res_mm)
@@ -332,20 +314,7 @@ def _lift_attempt(
         if l != layers[w]:
             frozen.add(i)
     clearance_mm = resolve_clearance(model, params, joint["net"])
-    # Leg-relative rungs: a fixed 2mm tent is nothing on 15mm legs
-    # (the diagnosis case) and everything on 1mm legs. Scale the
-    # displacement to the corner's own size, largest first, capped
-    # by the param.
-    leg0 = math.hypot(branch_mm[w][0] - branch_mm[w - 1][0],
-                      branch_mm[w][1] - branch_mm[w - 1][1])
-    leg1 = math.hypot(branch_mm[w + 1][0] - branch_mm[w][0],
-                      branch_mm[w + 1][1] - branch_mm[w][1])
-    leg = max(min(leg0, leg1), 1e-9)
-    steps = sorted({round(min(max_dist_mm, f * leg), 4)
-                    for f in (0.5, 0.35, 0.2)
-                    if min(max_dist_mm, f * leg) > 0.05}, reverse=True)
-    if not steps:
-        steps = [s for s in _LIFT_STEPS if s <= max_dist_mm + 1e-9]
+    steps = [s for s in _LIFT_STEPS if s <= max_dist_mm + 1e-9]
     if not steps:
         return "no-op", None, math.inf
     # Gate setup mirrors the pair-joiner (same pinned-matrix scheme).
@@ -415,9 +384,8 @@ def _lift_attempt(
         params,
         sweep_chain_span=max(
             int(getattr(params, "sweep_chain_span", 0) or 0), 4),
-        sweep_chain_max_deg=max(
-            float(getattr(params, "sweep_chain_max_deg", 15.0) or 15.0),
-            30.0),
+        sweep_chain_max_deg=float(
+            getattr(params, "sweep_chain_max_deg", 15.0) or 15.0),
         g1_sweeps=True,
     )
     fit_cfg = resolve_smooth_config(
@@ -432,33 +400,20 @@ def _lift_attempt(
     order = ["stale-spec", "no-op", "gate", "wire", "kink", "sharps",
              "error", "ok"]
     for dist in steps:
-        # Bump radius scales with the corner (a fixed 2mm bump is a
-        # pimple on 17mm legs and a flood on 1mm legs): cover enough
-        # of the legs to hinge the V open, clamped to sanity.
-        peak_mm = min(8.0, max(1.0, 0.3 * leg))
         moved_mm, changed = _lift_window(
-            branch_mm, w, joint["ext"], dist, peak_mm, frozen)
+            branch_mm, w, joint["ext"], dist, LIFT_BLEND_MM, frozen)
         if not changed:
             continue
         moved_cells = _mm_to_cells(moved_mm, origin, res_mm)
         new_branch = [(c, r, layers[i])
                       for i, (c, r) in enumerate(moved_cells)]
-        # Apex-drop: the lifted apex is a hinge the spanning refit
-        # would otherwise pivot on (landing a fresh sharp where the
-        # span meets the leg). Drop it from the fitted polyline so
-        # the span bridges w-1..w+1 across the manufactured room;
-        # the emitted branch drops it too, so pieces and copper
-        # agree. Terminals stay pinned; the gate verifies.
-        fit_branch = [p for i, p in enumerate(new_branch) if i != w]
-        if len(fit_branch) < 4:
-            continue
         # Pin nothing in the tent: the displaced waypoints hold the
         # manufactured room and the spanning refit below must bridge
         # freely (pinned cells would force seg-exact joints at every
         # tent waypoint). Terminals stay pinned; the gate verifies.
         from .biarc import fit_branch_arcs_with_sweeps  # lazy: gates via smooth_pass
         pieces_bi = fit_branch_arcs_with_sweeps(
-            [tuple(p) for p in fit_branch],
+            [tuple(p) for p in new_branch],
             cost[layers[w]],
             soft_mask[layers[w]] if soft_mask is not None else None,
             100,
@@ -483,7 +438,7 @@ def _lift_attempt(
             float(fit_cfg.get("splfit_max_wire_extra_cells", 30.0) or 30.0),
         )
         new_branches = [list(b) for b in branches]
-        new_branches[bi] = [tuple(p) for p in fit_branch]
+        new_branches[bi] = [tuple(p) for p in new_branch]
         old_pieces = list(getattr(current, "arc_pieces", ()) or ())
         while len(old_pieces) < len(new_branches):
             old_pieces.append(())

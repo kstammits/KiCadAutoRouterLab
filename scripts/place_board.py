@@ -35,6 +35,7 @@ from kicad_autorouter.io import (  # noqa: E402
     rip_up_nets,
 )
 from kicad_autorouter.placement.params import PlacementParams  # noqa: E402
+from kicad_autorouter.placement.legality import check_legality  # noqa: E402
 from kicad_autorouter.placement.runner import run_placement  # noqa: E402
 from kicad_autorouter.sexpr import parse_file, to_sexpr  # noqa: E402
 
@@ -65,12 +66,22 @@ TIDY = {
 
 
 def _apply_stage(tree, model, proposal) -> tuple:
-    """Nudge tree footprints by proposal deltas; return (tree, applied, skipped)."""
+    """Nudge tree footprints by proposal deltas; return (tree, applied, skipped).
+
+    Skips locked/uuid-less footprints exactly like apply_deltas does —
+    the tree and the model must obey identical skip rules or they
+    diverge and the written file audits dirty while memory is clean.
+    """
     label_deltas = getattr(proposal, "label_deltas", None) or {}
+    locked = {fp.uuid for fp in model.footprints
+              if getattr(fp, "locked", False) or not getattr(fp, "uuid", None)}
     applied, skipped = 0, 0
     for uuid, d in (proposal.deltas or {}).items():
         dx, dy, da = float(d[0]), float(d[1]), float(d[2])
         if dx == 0.0 and dy == 0.0 and da == 0.0:
+            continue
+        if uuid in locked:
+            skipped += 1
             continue
         ld = label_deltas.get(uuid, (0.0, 0.0)) if isinstance(label_deltas, dict) else (0.0, 0.0)
         try:
@@ -84,7 +95,8 @@ def _apply_stage(tree, model, proposal) -> tuple:
 
 
 def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
-                jitter_mm: float = 0.0, seed: int = 0) -> dict:
+                jitter_mm: float = 0.0, seed: int = 0,
+                extra_passes: int = 0) -> dict:
     src = BOARDS[board]
     model = board_model(parse_file(src))
     tree = parse_file(src)
@@ -99,7 +111,11 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
         rng = random.Random(seed)
         jd = {}
         for fp in model.footprints:
-            if not getattr(fp, "uuid", None):
+            # Locked footprints (edge connectors, ghost anchors) and
+            # uuid-less ones never move: apply_deltas skips them, so the
+            # tree must too, or tree/model diverge and the file audits
+            # dirty while memory audits clean.
+            if not getattr(fp, "uuid", None) or getattr(fp, "locked", False):
                 continue
             jd[fp.uuid] = (rng.uniform(-jitter_mm, jitter_mm),
                            rng.uniform(-jitter_mm, jitter_mm), 0.0)
@@ -149,6 +165,28 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
                    "walls": len(proposal.wall_violations or ())})
     print(f"  tidy: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
           f"nudged={applied} skipped={skipped}", flush=True)
+    # Extra passes: re-run legalize with a fat budget until the geometric
+    # audit is clean (zero overlaps, zero wall violations). Default 0
+    # leaves the classic 3-stage behavior untouched.
+    for p in range(max(0, extra_passes)):
+        audit = check_legality(model, {})
+        n_ov = len(audit.overlapping_pairs or ())
+        n_w = len(audit.wall_violations or ())
+        if audit.is_legal:
+            stages.append({"stage": f"audit{p}", "overlaps": 0, "walls": 0})
+            break
+        params = PlacementParams.from_dict(dict(LEGALIZE, max_iterations=2000))
+        proposal = run_placement(model, params)
+        tree, applied, skipped = _apply_stage(tree, model, proposal)
+        model = apply_deltas(model, proposal.deltas or {},
+                             label_deltas=getattr(proposal, "label_deltas", None))
+        stages.append({"stage": f"separate{p}", "applied": applied,
+                       "skipped": skipped, "stop": proposal.stop_reason,
+                       "legal": bool(proposal.legality_is_legal),
+                       "overlaps": n_ov, "walls": n_w})
+        print(f"  separate{p}: stop={proposal.stop_reason} "
+              f"legal={proposal.legality_is_legal} nudged={applied} "
+              f"(pre-pass overlaps={n_ov} walls={n_w})", flush=True)
     # Fresh routing start: rip up all copper (footprints moved).
     all_nets = {n for n, conns in model.nets.items() if conns}
     tree = rip_up_nets(tree, set(all_nets))
@@ -160,7 +198,8 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
           flush=True)
     return {"board": board, "src": str(src), "out": str(out),
             "wall_s": round(wall, 1), "stages": stages,
-            "jitter_mm": jitter_mm, "seed": seed, "jittered": jittered}
+            "jitter_mm": jitter_mm, "seed": seed, "jittered": jittered,
+            "extra_passes": extra_passes}
 
 
 def main() -> int:
@@ -174,13 +213,17 @@ def main() -> int:
                          "(0 = filed positions, byte-identical to before).")
     ap.add_argument("--seed", type=int, default=0,
                     help="RNG seed for --jitter-mm (recorded in output).")
+    ap.add_argument("--extra-passes", type=int, default=0,
+                    help="Extra legalize passes (2000 iters each) until the "
+                         "geometric audit is clean. 0 = classic pipeline.")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     summary = [place_board(b, out_dir, args.max_iterations,
-                           jitter_mm=args.jitter_mm, seed=args.seed)
+                           jitter_mm=args.jitter_mm, seed=args.seed,
+                           extra_passes=args.extra_passes)
                for b in boards]
     (out_dir / "place_summary.json").write_text(json.dumps(summary, indent=2))
     print(f"wrote {out_dir / 'place_summary.json'}")

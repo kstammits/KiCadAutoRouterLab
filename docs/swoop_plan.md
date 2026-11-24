@@ -323,3 +323,58 @@ gate wall follows density, not equilibrium: seeds 2/3 gate every
 lift candidate. Resistant corners are intrinsic to netlist +
 footprints, not to one equilibrium — placement gives better views,
 not a different wall. DCCF ladder left as follow-up.
+
+## Full-aspect matrix on clean boards (2026-11-24, all avenues × 4 boards)
+
+`place_board.py` grew `--extra-passes` (re-legalize at 2000 iters
+until the geometric audit is clean; default 0 = classic pipeline).
+That audit caught a real bug the proposal legality hid: the jitter
+block moved LOCKED footprints in the tree while `apply_deltas`
+correctly skipped them in the model (tree/model divergence —
+`_apply_stage` now skips locked/uuid-less exactly like the model,
+and the jitter block never touches them). Locked parts are now
+bit-stationary; all three seeds audit fully clean (0 overlaps,
+0 walls — strictly cleaner than the filed fixture, which carries
+D4/D5 1.15mm² + D4/SW1 0.20mm² + 2 wall violations).
+
+Full-net, 29 candidates (all non-ladder avenues + gallery family),
+per board, deltas vs same-board baseline:
+
+| candidate | filed (50/63) | s1 (62/63) | s2 (55/63) | s3 (54/63) |
+|---|---|---|---|---|
+| gallery_m_spline | +376 | REJECTED | +466 | -367 |
+| effort_3.0 | +147 | REJECTED | -75 | -469 |
+| viajog_8 | +126 | +163 | +189 | +72 |
+| viajog_4 | +60 | +75 | +112 | +54 |
+| reflow_tol1.4 | +34 | 0 | +166 | 0 |
+| lift_8 | +38 | +29 | +20 | 0 |
+| snap_hotcaps | +84 | -110 | +10 | -30 |
+| pair/polish/g1/chain/retry/splfit/river | 0 | 0 | 0 | 0 |
+| spline_16 / gal_spl_only / hot_full | -828..-1683 everywhere | — | — | — |
+| gallery == viajog_hotcombo bit-for-bit, all 4 boards | — | — | — | — |
+
+Universals: via-jog wins everywhere (the only avenue positive on
+all 4 boards); spline_16 and everything containing it is
+catastrophic everywhere (poison confirmed universal, -148 worst
+board to -1683); pair/polish/g1/chain/reflow-base/retry/splfit/
+rivers are flat zeros on all 4 views. Board-fragile: gallery_m_spline
+(+466 to REJECTED), effort_3.0 (+147 to REJECTED), snap_hotcaps
+(+84 to -110). gallery's non-viajog, non-spline components
+contribute nothing anywhere (bit-identity with viajog_hotcombo).
+
+## Lift hardening reverted (2026-11-24, bisection)
+
+The piece-level local verdict + quarter-sine/apex-drop hardening
+(4e9a188) regressed full-net lift: DCCF +182.44 -> +18, filed
++38.43 -> 0, s1 +29 -> 0. Bisected by swapping in the 6b90dbf
+lift.py: +182.44 reproduced bit-for-bit, so the verdict change is
+the sole cause. Mechanism: the new bar demands zero sharp pieces
+within lift_dist of the corner AND no net-wide increase — but the
+score (piece-derived `sharp_joints`, clearance-gated) already IS
+the board-level piece verdict, and a repair that net-removes
+sharps while leaving a small residual kink nearby fails the local
+bar while improving the objective. `lift.py` reverted to the 6b90dbf
+record; the funnel's valid residue (waypoint bookkeeping can
+mislead) is moot against a piece-derived score. Salvageable idea
+kept as future work: use piece-joint stats for joint RANKING,
+never for veto.
