@@ -1,4 +1,4 @@
-"""Parameter sweep: OFAT screen over hot/revival knobs with full feature capture.
+"""Parameter sweep: OFAT screen over routing knobs with full feature capture.
 
 Saves every raw feature dimension per attempt so any weighted score is a
 post-hoc function over the JSON (see routing/sweep.py::default_score).
@@ -9,9 +9,9 @@ Usage:
         --board both --max-nets 10 --repeat 1 \
         --out docs/benchmarks/sweep_YYYY-MM-DD.json
 
-Grid (OFAT from the legacy bench baseline + hot-full reference):
-  baseline, hot-full, and one-knob variations (effort/keep/radius,
-  spline, pair, polish tol, reflow, G1, chain, snap, hot-retry).
+Grid (OFAT from the bench baseline): baseline plus one-knob variations
+(effort/keep/radius, polish tol, reflow, via-jog, lift) and the
+survivors gallery preset with minus-one attributions.
 Screen on subsets (--max-nets 10, --repeat 1); confirm finalists with
 scripts/benchmark_routing.py at full scale.
 """
@@ -87,26 +87,6 @@ def candidates() -> list[tuple[str, dict]]:
         ("reflow_hold0.90", {"reflow_max_nets": 8,
                              "reflow_wire_tolerance": 1.40,
                              "reflow_mean_hold": 0.90}),
-        ("hot_full", {"pair_wire_tolerance": 1.40,
-                      "polish_wire_tolerance": 1.30,
-                      "pair_uniform_tol_mm": 0.50,
-                      "pair_max_sharp_gain": 1,
-                      "spline_pass": True, "spline_iters": 16,
-                      "smooth_effort": 3.0,
-                      "arc_keep_min_radius_mm": 0.5,
-                      "arc_max_radius_mm": 25.4,
-                      "pair_join_max": 8,
-                      "reflow_max_nets": 8,
-                      "reflow_wire_tolerance": 1.40,
-                      "reflow_mean_hold": 0.90,
-                      "g1_sweeps": True,
-                      "g1_max_wire_factor": 2.0,
-                      "g1_max_wire_extra_cells": 60.0,
-                      "sweep_chain_span": 4,
-                      "sweep_chain_max_deg": 15.0,
-                      "octilinear_snap": True,
-                      "snap_max_wire_growth": 1.10,
-                      "snap_max_drift_cells": 4.0}),
         ("refine_0", {"refine_seeds": 0}),
         ("refine_1", {"refine_seeds": 1}),
         ("refine_8", {"refine_seeds": 8}),
@@ -157,29 +137,6 @@ def candidates() -> list[tuple[str, dict]]:
         ("lad_margin16", {"window_margin_cells": 16}),
         ("lad_margin64", {"window_margin_cells": 64}),
         ("lad_polish15", {"polish_wire_tolerance": 1.50}),
-        # --- A1 bend-fit mini-grid (window-scale tangent fillets) ---
-        # A1 in the richest context: hot_full + bend-fit.
-        ("hot_splfit", {"pair_wire_tolerance": 1.40,
-                       "polish_wire_tolerance": 1.30,
-                       "pair_uniform_tol_mm": 0.50,
-                       "pair_max_sharp_gain": 1,
-                       "spline_pass": True, "spline_iters": 16,
-                       "smooth_effort": 3.0,
-                       "arc_keep_min_radius_mm": 0.5,
-                       "arc_max_radius_mm": 25.4,
-                       "pair_join_max": 8,
-                       "reflow_max_nets": 8,
-                       "reflow_wire_tolerance": 1.40,
-                       "reflow_mean_hold": 0.90,
-                       "g1_sweeps": True,
-                       "g1_max_wire_factor": 2.0,
-                       "g1_max_wire_extra_cells": 60.0,
-                       "sweep_chain_span": 4,
-                       "sweep_chain_max_deg": 15.0,
-                       "octilinear_snap": True,
-                       "snap_max_wire_growth": 1.10,
-                       "snap_max_drift_cells": 4.0,
-                       "splfit_span_edges": 8}),
         # --- H: via-jog elimination mini-grid (touchback splice + 5mm
         # window re-pull, gated) ---
         # A6: keep x maxR cross (untested quadrant) + radius ladder ends.
@@ -197,57 +154,11 @@ def candidates() -> list[tuple[str, dict]]:
                          "viajog_min_deg": 45.0}),
         ("viajog_win10", {"viajog_max_nets": 8,
                          "viajog_window_mm": 10.0}),
-        ("viajog_hotcombo", {"pair_wire_tolerance": 1.40,
-                            "polish_wire_tolerance": 1.30,
-                            "pair_uniform_tol_mm": 0.50,
-                            "pair_max_sharp_gain": 1,
-                            "spline_pass": True, "spline_iters": 16,
-                            "smooth_effort": 3.0,
-                            "arc_keep_min_radius_mm": 0.5,
-                            "arc_max_radius_mm": 25.4,
-                            "pair_join_max": 8,
-                            "reflow_max_nets": 8,
-                            "reflow_wire_tolerance": 1.40,
-                            "reflow_mean_hold": 0.90,
-                            "g1_sweeps": True,
-                            "g1_max_wire_factor": 2.0,
-                            "g1_max_wire_extra_cells": 60.0,
-                            "sweep_chain_span": 4,
-                            "sweep_chain_max_deg": 15.0,
-                            "octilinear_snap": True,
-                            "snap_max_wire_growth": 1.10,
-                            "snap_max_drift_cells": 4.0,
-                            "viajog_max_nets": 8}),
         ("gallery", dict(GALLERY_PRESET)),
-        ("gallery_m_spline", dict(GALLERY_PRESET, spline_pass=False)),
-        ("gallery_m_snap", dict(GALLERY_PRESET, octilinear_snap=False)),
-        ("gallery_m_chain", dict(GALLERY_PRESET, sweep_chain_span=0)),
-        ("gallery_m_g1", dict(GALLERY_PRESET, g1_sweeps=False)),
-        ("gallery_m_splfit", dict(GALLERY_PRESET, splfit_span_edges=0)),
+        ("gallery_m_viajog", dict(GALLERY_PRESET, viajog_max_nets=0)),
+        ("gallery_m_reflow", dict(GALLERY_PRESET, reflow_max_nets=0)),
+        ("gallery_m_lift", dict(GALLERY_PRESET, lift_max_joints=0)),
         ("gallery_m_effort", dict(GALLERY_PRESET, smooth_effort=2.0)),
-        # Second-order: spline add-backs onto gallery-minus-spline.
-        ("gal_spl_only", {"spline_pass": True, "spline_iters": 16,
-                          "smooth_effort": 3.0}),
-        ("gal_spl_caps", {"spline_pass": True, "spline_iters": 16,
-                          "smooth_effort": 3.0,
-                          "pair_wire_tolerance": 1.50,
-                          "polish_wire_tolerance": 1.50,
-                          "reflow_wire_tolerance": 1.50,
-                          "viajog_wire_tolerance": 1.50,
-                          "river_wire_tolerance": 1.50}),
-        ("gal_spl_snap", {"spline_pass": True, "spline_iters": 16,
-                          "smooth_effort": 3.0,
-                          "octilinear_snap": True}),
-        ("gal_spl_pair", {"spline_pass": True, "spline_iters": 16,
-                          "smooth_effort": 3.0,
-                          "pair_join_max": 8,
-                          "pair_wire_tolerance": 1.50,
-                          "pair_uniform_tol_mm": 1.00,
-                          "pair_max_sharp_gain": 2}),
-        ("gal_spl_reflow", {"spline_pass": True, "spline_iters": 16,
-                            "smooth_effort": 3.0,
-                            "reflow_max_nets": 8,
-                            "reflow_wire_tolerance": 1.50}),
         ("lift_4", {"lift_max_joints": 4}),
         ("lift_8", {"lift_max_joints": 8}),
         ("lift_far", {"lift_max_joints": 8, "lift_dist_mm": 4.0}),

@@ -437,45 +437,25 @@ def default_score(features: Dict[str, dict], baseline: Dict[str, dict],
     return (parts["sharps"] + parts["via_jogs"] + parts["radius"] + parts["arcs"] + parts["wire"] + parts["routed"] + parts.get("pieces_absent", 0.0), parts)
 
 
-# Gallery preset: every museum avenue on at once with taste gates
+# Gallery preset: the surviving avenues on at once with taste gates
 # relaxed so alternative final products get *seen* instead of vetoed.
-# Wire caps go to 1.50 (audio boards don't care about +50% copper),
-# sharp/uniformity bars loosen to let kink-buying trades through.
+# Survivors only (via-jog + reflow + corner-lift); the excised avenues
+# (pair/spline/hot-retry/G1/chain/snap/splfit/rivers) stay out.
+# Wire caps go to 1.50 (audio boards don't care about +50% copper).
 # Hard gates never relax: fitted-pieces clearance and routed-count
 # parity are correctness, not taste. Shared by benchmark_routing.py
 # (--gallery) and scripts/sweep_params.py ("gallery" candidate) so
 # the preset is one definition, not two drifting copies.
 GALLERY_PRESET = {
-    "spline_pass": True,
-    "spline_iters": 16,
     "smooth_effort": 3.0,
     "arc_keep_min_radius_mm": 0.5,
     "arc_max_radius_mm": 25.4,
-    "pair_join_max": 8,
-    "pair_wire_tolerance": 1.50,
     "polish_wire_tolerance": 1.50,
-    "pair_uniform_tol_mm": 1.00,
-    "pair_max_sharp_gain": 2,
     "reflow_max_nets": 8,
     "reflow_wire_tolerance": 1.50,
     "reflow_mean_hold": 0.90,
-    "hot_retry_max": 4,
-    "hot_retry_wire_tolerance": 1.50,
-    "g1_sweeps": True,
-    "g1_max_wire_factor": 2.0,
-    "g1_max_wire_extra_cells": 60.0,
-    "sweep_chain_span": 4,
-    "sweep_chain_max_deg": 15.0,
-    "octilinear_snap": True,
-    "snap_max_wire_growth": 1.50,
-    "snap_max_drift_cells": 4.0,
-    "splfit_span_edges": 4,
     "viajog_max_nets": 8,
     "viajog_wire_tolerance": 1.50,
-    "river_max_windows": 8,
-    "river_wire_tolerance": 1.50,
-    "river_uniform_tol_mm": 1.00,
-    "river_max_sharp_gain": 2,
     "lift_max_joints": 8,
     "lift_dist_mm": 2.0,
     "lift_wire_tolerance": 1.50,

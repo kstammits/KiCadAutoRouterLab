@@ -224,9 +224,6 @@ def main() -> int:
                     help="dump representative routed-board SVGs next to the JSON")
     ap.add_argument("--relax", action="store_true",
                     help="relax the pad-entry leg floor (A/B vs default)")
-    ap.add_argument("--hot", action="store_true",
-                    help="hot-veto preset: looser wire/shape gates so smoothers "
-                    "engage (+30-50%% wire, spline on, effort 3.0)")
     ap.add_argument("--reflow", type=int, default=0, metavar="N",
                     help="shape reflow: re-smooth the N worst-shaped nets "
                     "with roomier fillet rungs (params reflow_max_nets=N)")
@@ -273,29 +270,6 @@ def main() -> int:
         params.lift_max_joints = int(args.lift)
         print(f"corner-lift ON (Stage-L up to {params.lift_max_joints} joints)",
               flush=True)
-    if args.hot:
-        params.pair_wire_tolerance = 1.40
-        params.polish_wire_tolerance = 1.30
-        params.pair_uniform_tol_mm = 0.50
-        params.pair_max_sharp_gain = 1
-        params.spline_pass = True
-        params.spline_iters = 16
-        params.smooth_effort = 3.0
-        params.arc_keep_min_radius_mm = 0.5
-        params.arc_max_radius_mm = 25.4
-        params.reflow_max_nets = 8
-        params.reflow_wire_tolerance = 1.40
-        params.reflow_mean_hold = 0.90
-        params.g1_sweeps = True
-        params.g1_max_wire_factor = 2.0
-        params.g1_max_wire_extra_cells = 60.0
-        params.sweep_chain_span = 4
-        params.sweep_chain_max_deg = 15.0
-        params.octilinear_snap = True
-        params.snap_max_wire_growth = 1.10
-        params.snap_max_drift_cells = 4.0
-        print("hot-veto preset ON (+30-50% wire, spline, effort 3.0, "
-              "reflow+G1+chain+snap revived)", flush=True)
     out = (Path(args.out) if args.out else
            REPO / "docs" / "benchmarks" / f"routing_{date.today()}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
