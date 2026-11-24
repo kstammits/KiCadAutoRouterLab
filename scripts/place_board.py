@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 import time
 from pathlib import Path
@@ -82,12 +83,33 @@ def _apply_stage(tree, model, proposal) -> tuple:
     return tree, applied, skipped
 
 
-def place_board(board: str, out_dir: Path, max_iterations: int = 1000) -> dict:
+def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
+                jitter_mm: float = 0.0, seed: int = 0) -> dict:
     src = BOARDS[board]
     model = board_model(parse_file(src))
     tree = parse_file(src)
     t0 = time.perf_counter()
     stages = []
+    # Seed jitter: perturb unlocked footprints with a seeded RNG before
+    # stage 1 so the sim settles into a different basin (another view).
+    # Ghosts are fixed anchors — never touched. jitter_mm=0 (default)
+    # reproduces today's behavior exactly.
+    jittered = 0
+    if jitter_mm and jitter_mm > 0:
+        rng = random.Random(seed)
+        jd = {}
+        for fp in model.footprints:
+            if not getattr(fp, "uuid", None):
+                continue
+            jd[fp.uuid] = (rng.uniform(-jitter_mm, jitter_mm),
+                           rng.uniform(-jitter_mm, jitter_mm), 0.0)
+        for uuid, d in jd.items():
+            try:
+                tree = nudge_footprint_by_uuid(tree, uuid, d[0], d[1], 0.0)
+                jittered += 1
+            except Exception:
+                jd.pop(uuid, None)
+        model = apply_deltas(model, jd)
     # Stage 1: place (engine defaults from filed positions).
     params = PlacementParams(max_iterations=max_iterations)
     proposal = run_placement(model, params)
@@ -130,13 +152,15 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000) -> dict:
     # Fresh routing start: rip up all copper (footprints moved).
     all_nets = {n for n, conns in model.nets.items() if conns}
     tree = rip_up_nets(tree, set(all_nets))
-    out = out_dir / f"{src.stem}_placed.kicad_pcb"
+    stem = f"{src.stem}_placed_s{seed}" if jitter_mm and jitter_mm > 0 else f"{src.stem}_placed"
+    out = out_dir / f"{stem}.kicad_pcb"
     out.write_text(to_sexpr(tree) + "\n", encoding="utf-8")
     wall = time.perf_counter() - t0
     print(f"  wrote {out} ({wall:.1f}s, {len(all_nets)} nets stripped)",
           flush=True)
     return {"board": board, "src": str(src), "out": str(out),
-            "wall_s": round(wall, 1), "stages": stages}
+            "wall_s": round(wall, 1), "stages": stages,
+            "jitter_mm": jitter_mm, "seed": seed, "jittered": jittered}
 
 
 def main() -> int:
@@ -145,12 +169,19 @@ def main() -> int:
                     choices=["both", "tube111", "dccf"])
     ap.add_argument("--max-iterations", type=int, default=1000)
     ap.add_argument("--out-dir", default="/tmp/kicad_placed")
+    ap.add_argument("--jitter-mm", type=float, default=0.0,
+                    help="Seeded pre-place footprint perturbation in mm "
+                         "(0 = filed positions, byte-identical to before).")
+    ap.add_argument("--seed", type=int, default=0,
+                    help="RNG seed for --jitter-mm (recorded in output).")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    summary = [place_board(b, out_dir, args.max_iterations) for b in boards]
+    summary = [place_board(b, out_dir, args.max_iterations,
+                           jitter_mm=args.jitter_mm, seed=args.seed)
+               for b in boards]
     (out_dir / "place_summary.json").write_text(json.dumps(summary, indent=2))
     print(f"wrote {out_dir / 'place_summary.json'}")
     return 0

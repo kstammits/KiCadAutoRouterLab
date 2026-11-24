@@ -298,3 +298,28 @@ veto (kink/gate). The funnel diagnosis is the finding:
 This is the post-processing wall again (same as G1/rivers): the
 corner that needs room has none to manufacture. Parked as a
 documented limit; the stage itself ships opt-in on its DCCF record.
+
+## Seed ladder — re-placed views of tube111 (2026-11-24, knob banked)
+
+Placement is a deterministic sim from filed positions, so "another
+view" needs a perturbed input: `place_board.py` grew `--jitter-mm`
++ `--seed` (seeded uniform xy perturbation before stage 1; ghosts
+untouched; 0 = byte-identical to before; same seed = identical file,
+verified by hash). Seeds 1-3 at 1.0mm all finish legal and route
+MORE nets than filed (53/53/55 vs 50, wire flat) — every jittered
+equilibrium connects better than the filed positions.
+
+Full-net per seed (baseline / gallery_m_spline / lift_8 / viajog_8,
+deltas vs same-seed baseline — never cross-seed):
+
+- s1: gallery +172 (9 sharps+8 jogs), viajog +132, lift +20 (1 joint).
+- s2: gallery +555 (50 sharps, +1 net), viajog +377 (28 sharps+10
+  jogs), lift flat (8 gates). The single best routing view so far.
+- s3: gallery +112 ≈ viajog +112, lift flat (5 gates + 3 kinks).
+
+The worst corners move with the basin (filed maxkink 135° ->
+83-98° across seeds) and winner rankings reorder per view, but the
+gate wall follows density, not equilibrium: seeds 2/3 gate every
+lift candidate. Resistant corners are intrinsic to netlist +
+footprints, not to one equilibrium — placement gives better views,
+not a different wall. DCCF ladder left as follow-up.
