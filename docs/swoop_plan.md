@@ -264,3 +264,37 @@ a full sweep round-trip before the funnel caught it.
   17.9mm spent across 0.3–7.3mm/joint). Best DCCF full-board ever.
 - tube111 full: +38.43 (1 joint, 2 sharps + 1 jog). Sharpest joints
   (135°) gate on room — honest capacity limit, not the knob.
+
+## Where this is going (2026-11-24)
+
+Note: this program is developing new routing technologies, not
+tuning the current router. The museum — 13 opt-in avenues, the
+gallery preset, shape-only re-ranking — exists so that some day in
+the future we can revise the scoring weights and pick an optimal
+router plan (or two) for integration into the UX/GUI. Until that
+day: no defaults change without the flip gauntlet (same net-set,
+routed-count parity, DRC clean, bounded wire, fast loop green),
+and every score stays recomputable from saved features so that
+re-weighting never requires re-routing.
+
+## Lift vs tube111's resistant joints (2026-11-24, capacity limit documented)
+
+Pushed Stage L at the five identical 63.4° tube111 corners plus the
+gated 69-135° ones: leg-relative rungs, apex-drop, unpinned span,
+forced spanning refit (chain 4 + G1 + chain deg 30), tent -> cosine
+-> quarter-sine profiles, leg-scaled bump radius. Verdict: all still
+veto (kink/gate). The funnel diagnosis is the finding:
+
+- Displacing quantized waypoints recreates sharps at raster angles
+  (26.6° = (2,1) steps, 63.4° = (1,2) steps) — the refit staircases
+  the bump instead of bridging it, because 1-cell micro-legs sit
+  below every min-leg floor and no sweeper spans a 26° staircase.
+- The residual sharp sits at the tent edge (~R from the apex), i.e.
+  the repair *moves* the corner instead of opening it.
+- DCCF adopts the same machinery (+182.44 full-board) — where room
+  exists, the lift works; where the board is a raster staircase
+  with no clearance behind it, no post-pass can span it.
+
+This is the post-processing wall again (same as G1/rivers): the
+corner that needs room has none to manufacture. Parked as a
+documented limit; the stage itself ships opt-in on its DCCF record.
