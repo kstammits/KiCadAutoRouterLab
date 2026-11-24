@@ -108,6 +108,37 @@ in place: broad sweeps collapse into one circumcircle sweep, remaining sharp
 joints get one tangent arc each (failing the clearance gate stays sharp).
 Implementation: `routing/biarc.py:fit_branch_arcs_with_sweeps`.
 
+### Finishing passes (standard flow)
+
+Every route ends with the same finishing sequence — nothing to
+configure. Each pass lifts one net's copper out of a matrix holding
+everyone else's, repairs it locally, and keeps the repair only when
+clearance holds and routed-count parity holds; a pass that cannot
+improve keeps the incoming copper, so finishing never fails a
+routed net. Each pass fires only on nets showing its defect
+(clean nets are cheap no-ops):
+
+- **Route-time smoothing + auto-polish (Stage D)**: shortcut the A*
+  staircases, fillet to arcs, then re-smooth just-routed copper and
+  keep it only if gate-clean *and shorter*.
+- **Shape reflow (Stage E)**: re-smooths the worst-shaped nets with
+  roomier fillet rungs; keeps strictly better shapes within a
+  per-net wire cap. Implementation: `routing/reflow.py`.
+- **Via-jog cleanup (Stage H)**: splices out-and-back touchback stubs
+  at vias and re-pulls kinked via windows the route-time smoother
+  cannot see (vias are frozen by design). Implementation:
+  `routing/viajog.py`.
+- **Corner lift (Stage L)**: pushes the worst sharp corners outward
+  to manufacture room for an arc the finished board lacks; spends
+  copper up to a per-net cap. Implementation: `routing/lift.py`.
+- **Polish button (manual)**: re-smooths the selection — else all
+  routed copper — at full effort without re-searching. The cheap way
+  to buy the effort 2→3 delta after a fast route. Press until the
+  report shows `polished 0`; further presses are no-ops.
+
+The single off-switch is `Smoothing Effort: 0`, which emits raw
+search paths and skips every pass above.
+
 ### Copper pours in routing
 
 - **Passable-at-toll**: zones (pours) are not blocked; they carry a soft cost
