@@ -231,11 +231,6 @@ def main() -> int:
                     help="via-jog elimination: repair the N worst via-layer "
                     "kinks (touchback splice + 5mm window re-pull, "
                     "params viajog_max_nets=N)")
-    ap.add_argument("--gallery", action="store_true",
-                    help="gallery preset: every museum avenue on at once "
-                    "with taste gates relaxed (wire caps 1.50, sharp gains "
-                    "up) so alternative final products get seen; clearance "
-                    "and routed-count gates stay hard")
     ap.add_argument("--lift", type=int, default=0, metavar="N",
                     help="corner-lift for radius: lift the N worst kinks "
                     "outward, spending wire up to lift_wire_tolerance "
@@ -260,12 +255,6 @@ def main() -> int:
         params.viajog_max_nets = int(args.viajog)
         print(f"via-jog elimination ON (Stage-H up to {params.viajog_max_nets} nets)",
               flush=True)
-    if args.gallery:
-        from kicad_autorouter.routing.sweep import GALLERY_PRESET
-        for k, v in GALLERY_PRESET.items():
-            setattr(params, k, v)
-        print("gallery preset ON (all avenues, wire caps 1.50, taste gates "
-              "relaxed; clearance + routed parity stay hard)", flush=True)
     if args.lift:
         params.lift_max_joints = int(args.lift)
         print(f"corner-lift ON (Stage-L up to {params.lift_max_joints} joints)",

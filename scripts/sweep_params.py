@@ -10,8 +10,7 @@ Usage:
         --out docs/benchmarks/sweep_YYYY-MM-DD.json
 
 Grid (OFAT from the bench baseline): baseline plus one-knob variations
-(effort/keep/radius, polish tol, reflow, via-jog, lift) and the
-survivors gallery preset with minus-one attributions.
+(effort/keep/radius, polish tol, reflow, via-jog, lift).
 Screen on subsets (--max-nets 10, --repeat 1); confirm finalists with
 scripts/benchmark_routing.py at full scale.
 """
@@ -41,10 +40,9 @@ from kicad_autorouter.io import (  # noqa: E402
 )
 from kicad_autorouter.routing.pipeline import RoutingParams, route_nets  # noqa: E402
 from kicad_autorouter.routing.sweep import (  # noqa: E402
-    GALLERY_PRESET,
     collect_features,
     default_score,
-    gallery_score,
+    shape_score,
 )
 from kicad_autorouter.sexpr import parse_file  # noqa: E402
 
@@ -154,11 +152,6 @@ def candidates() -> list[tuple[str, dict]]:
                          "viajog_min_deg": 45.0}),
         ("viajog_win10", {"viajog_max_nets": 8,
                          "viajog_window_mm": 10.0}),
-        ("gallery", dict(GALLERY_PRESET)),
-        ("gallery_m_viajog", dict(GALLERY_PRESET, viajog_max_nets=0)),
-        ("gallery_m_reflow", dict(GALLERY_PRESET, reflow_max_nets=0)),
-        ("gallery_m_lift", dict(GALLERY_PRESET, lift_max_joints=0)),
-        ("gallery_m_effort", dict(GALLERY_PRESET, smooth_effort=2.0)),
         ("lift_4", {"lift_max_joints": 4}),
         ("lift_8", {"lift_max_joints": 8}),
         ("lift_far", {"lift_max_joints": 8, "lift_dist_mm": 4.0}),
@@ -474,13 +467,13 @@ def main() -> int:
                                     and v == v and abs(v) != float("inf")
                                     else v)
                                 for k, v in parts.items()}
-            # Gallery re-rank: shape-only (wire authorized, not charged).
+            # Shape re-rank: wire authorized, not charged.
             # Post-hoc and recomputable like the default score.
-            gscore, gparts = gallery_score(r["representative"],
-                                           baselines[board])
-            r["score_gallery"] = (gscore
-                                  if gscore != float("-inf") else None)
-            r["score_gallery_parts"] = {
+            gscore, gparts = shape_score(r["representative"],
+                                         baselines[board])
+            r["score_shape"] = (gscore
+                                if gscore != float("-inf") else None)
+            r["score_shape_parts"] = {
                 k: (round(v, 3) if isinstance(v, float)
                     and v == v and abs(v) != float("inf") else v)
                 for k, v in gparts.items()}
@@ -517,16 +510,16 @@ def main() -> int:
         for r in rows[:5]:
             print(f"  {r['candidate']:18s} score={r['score_default']} "
                   f"parts={r['score_parts']}")
-    # Gallery leaderboard: shape-only (wire authorized, not charged).
+    # Shape leaderboard: wire authorized, not charged.
     for board in boards:
         rows = sorted(
             (r for r in results
-             if r["board"] == board and r.get("score_gallery") is not None),
-            key=lambda r: -(r["score_gallery"] or 0.0))
-        print(f"--- {board} top-5 (gallery score) ---")
+             if r["board"] == board and r.get("score_shape") is not None),
+            key=lambda r: -(r["score_shape"] or 0.0))
+        print(f"--- {board} top-5 (shape score) ---")
         for r in rows[:5]:
-            print(f"  {r['candidate']:18s} score={r['score_gallery']} "
-                  f"parts={r['score_gallery_parts']}")
+            print(f"  {r['candidate']:18s} score={r['score_shape']} "
+                  f"parts={r['score_shape_parts']}")
     return 0
 
 

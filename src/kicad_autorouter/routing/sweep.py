@@ -437,40 +437,15 @@ def default_score(features: Dict[str, dict], baseline: Dict[str, dict],
     return (parts["sharps"] + parts["via_jogs"] + parts["radius"] + parts["arcs"] + parts["wire"] + parts["routed"] + parts.get("pieces_absent", 0.0), parts)
 
 
-# Gallery preset: the surviving avenues on at once with taste gates
-# relaxed so alternative final products get *seen* instead of vetoed.
-# Survivors only (via-jog + reflow + corner-lift); the excised avenues
-# (pair/spline/hot-retry/G1/chain/snap/splfit/rivers) stay out.
-# Wire caps go to 1.50 (audio boards don't care about +50% copper).
-# Hard gates never relax: fitted-pieces clearance and routed-count
-# parity are correctness, not taste. Shared by benchmark_routing.py
-# (--gallery) and scripts/sweep_params.py ("gallery" candidate) so
-# the preset is one definition, not two drifting copies.
-GALLERY_PRESET = {
-    "smooth_effort": 3.0,
-    "arc_keep_min_radius_mm": 0.5,
-    "arc_max_radius_mm": 25.4,
-    "polish_wire_tolerance": 1.50,
-    "reflow_max_nets": 8,
-    "reflow_wire_tolerance": 1.50,
-    "reflow_mean_hold": 0.90,
-    "viajog_max_nets": 8,
-    "viajog_wire_tolerance": 1.50,
-    "lift_max_joints": 8,
-    "lift_dist_mm": 2.0,
-    "lift_wire_tolerance": 1.50,
-}
-
-
-def gallery_score(features: Dict[str, dict],
-                  baseline: Dict[str, dict]) -> Tuple[float, dict]:
+def shape_score(features: Dict[str, dict],
+                baseline: Dict[str, dict]) -> Tuple[float, dict]:
     """Shape-only re-rank of a feature record vs baseline (post-hoc).
 
-    Same machinery as ``default_score`` with the wire term zeroed:
-    the gallery preset authorizes +50% copper, so charging wire
-    would bury every alternative final for spending what it was
-    given. Wire stays visible in parts (``wire_mm``/deltas are still
-    recorded) — it just doesn't vote. Routed-count parity is priced,
-    not vetoed (softened veto follows the default scheme).
+    Same machinery as ``default_score`` with the wire term zeroed: a
+    shape-only lens for comparing alternative finals that were
+    allowed to spend copper. Wire stays visible in parts
+    (``wire_mm``/deltas are still recorded) — it just doesn't vote.
+    Routed-count parity is priced, not vetoed (softened veto follows
+    the default scheme).
     """
     return default_score(features, baseline, weights={"wire": 0.0})

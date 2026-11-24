@@ -32,16 +32,15 @@ FIXTURES = REPO / "tests" / "fixtures"
 # (label, board file, [candidate names]) — the stability frontier.
 FRONTIER = [
     ("filed", FIXTURES / "tube111.kicad_pcb",
-     ["baseline", "viajog_8", "gallery", "gallery_m_viajog",
-      "effort_3.0"]),
+     ["baseline", "viajog_8", "effort_3.0"]),
     ("seed1", Path("/tmp/kicad_placed_clean/tube111_placed_s1.kicad_pcb"),
-     ["baseline", "viajog_8", "gallery"]),
+     ["baseline", "viajog_8"]),
     ("seed2", Path("/tmp/kicad_placed_clean/tube111_placed_s2.kicad_pcb"),
-     ["baseline", "viajog_8", "gallery", "reflow_tol1.4"]),
+     ["baseline", "viajog_8", "reflow_tol1.4"]),
     ("seed3", Path("/tmp/kicad_placed_clean/tube111_placed_s3.kicad_pcb"),
-     ["baseline", "viajog_8", "gallery"]),
+     ["baseline", "viajog_8"]),
     ("dccf", FIXTURES / "DCCF.sved.kicad_pcb",
-     ["baseline", "lift_8", "gallery", "gallery_m_lift"]),
+     ["baseline", "lift_8"]),
 ]
 
 

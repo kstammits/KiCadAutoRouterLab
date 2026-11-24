@@ -29,7 +29,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 
 from kicad_autorouter.routing.sweep import default_score  # noqa: E402
-from kicad_autorouter.routing.sweep import gallery_score  # noqa: E402
+from kicad_autorouter.routing.sweep import shape_score  # noqa: E402
 
 BENCH = REPO / "docs" / "benchmarks"
 
@@ -170,20 +170,25 @@ def rewrite() -> int:
                 continue
             base = baselines[r["board"]]
             score, parts = default_score(r["representative"], base)
-            gscore, gparts = gallery_score(r["representative"], base)
+            gscore, gparts = shape_score(r["representative"], base)
             new = {
                 "score_default": (score if score != float("-inf") else None),
                 "score_parts": _round_parts(parts),
-                "score_gallery": (gscore
-                                  if gscore != float("-inf") else None),
-                "score_gallery_parts": _round_parts(gparts),
+                "score_shape": (gscore
+                                if gscore != float("-inf") else None),
+                "score_shape_parts": _round_parts(gparts),
             }
             old = (r.get("score_default"), r.get("score_parts"))
-            if (new["score_default"], new["score_parts"]) != old:
+            legacy = ("score_gallery" in r or "score_gallery_parts" in r)
+            if (new["score_default"], new["score_parts"]) != old or legacy:
                 changed += 1
                 print(f"  {rel} {r['board']}/{r['candidate']}: "
                       f"{old[0]} -> {new['score_default']}")
             r.update(new)
+            # Legacy gallery keys migrate to the shape lens (history kept
+            # in git; the files always carry the current schema).
+            r.pop("score_gallery", None)
+            r.pop("score_gallery_parts", None)
         if changed:
             json.dump(d, open(p, "w"), indent=2)
             print(f"rewrote {rel} ({changed} rows changed)")

@@ -1,8 +1,8 @@
 """Stage L (opt-in): corner-lift for radius — spend copper, buy curves.
 
-Every mechanism in the museum is wire-shy by construction (fit-only,
-shrink-biased): authorizing +50% copper bought nothing because nothing
-spends it. This stage is wire-hungry on purpose. For each sharp
+Fit-only smoothing is wire-shy by construction (shrink-biased): it
+can only round corners that already have room for an arc. This stage
+is wire-hungry on purpose. For each sharp
 branch kink (>= 30 deg) it displaces a small waypoint window around
 the joint outward along the exterior bisector — manufacturing the
 room the finished board lacks — tapers back to untouched copper at
