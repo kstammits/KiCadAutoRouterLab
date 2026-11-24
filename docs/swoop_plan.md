@@ -378,3 +378,39 @@ record; the funnel's valid residue (waypoint bookkeeping can
 mislead) is moot against a piece-derived score. Salvageable idea
 kept as future work: use piece-joint stats for joint RANKING,
 never for veto.
+
+## Weight review Phase 1 — stability edges (2026-11-24, `scripts/rescore.py`)
+
+Score is linear in weights, so per-axis each candidate is a line and
+rankings change only at pairwise crossings — computed exactly, never
+sampled. `default_score` grew `veto=False` analysis mode (lost nets
+priced at bounty each instead of -inf; harness default True,
+behavior identical). All banked rows recomputed; wire excess maxes at
+0.9–3.1% over baseline, so the wire price NEVER flips any board
+(the caps do the work, not the weight — the gallery wire=0 shadow
+scheme is moot too).
+
+Robust (top holds at current point, all 64 plausible-box corners, and
+wide axis intervals):
+- s1: viajog_8 top everywhere (64/64 corners; bounty axis unflippable).
+- filed/s2: gallery_m_spline top (56/64, 54/64 corners).
+- spline poison and all flat zeros are structural (0·w = 0; bounty
+  can't lift them — routed_delta is 0 too).
+
+Fragile, with exact break-even prices:
+- s3: viajog_8 top, but gallery_m_spline (+1 net, shape -417) takes
+  the board iff a rescued net is worth >= 489 (~49 sharps).
+- filed: gallery_m_spline loses only to effort_3.0 via arcs-weight
+  (> 24.88) or 8/64 corners.
+- s2: gallery_m_spline loses via jog-weight > 375 (moot) or arcs
+  outside [-120, 73]; corners 54/8/2 (gmspline/effort/snap).
+- DCCF: lift top (lift_8/far tie); gallery_m_spline takes 20/64
+  corners, gallery 8; loses via arcs-weight > 9.79 or sharps < 1.76.
+- effort_3.0 tops 8 corners on filed/s3 without ever deserving trust
+  (REJECTED on s1, -469 on s3 at current weights).
+
+Veto-off revelation (the veto decision input): s1's best shape is
+gallery_m_spline at 280 AFTER paying -50 for its lost net (vs
+viajog_8's 163) — the veto buries the best-shaped s1 final. s3's
+veto-off ranking equals veto-on (no rejected rows). Filed/s2 veto-off
+tops match veto-on.

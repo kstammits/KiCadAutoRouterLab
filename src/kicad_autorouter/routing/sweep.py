@@ -347,13 +347,17 @@ def collect_features(result, net_names, wall_s: float,
 
 
 def default_score(features: Dict[str, dict], baseline: Dict[str, dict],
-                  weights: Dict[str, float] | None = None) -> Tuple[float, dict]:
+                  weights: Dict[str, float] | None = None,
+                  veto: bool = True) -> Tuple[float, dict]:
     """Default weighted score of a feature record vs baseline (post-hoc).
 
     All inputs are raw saved dimensions; re-weighting never re-routes.
     Returns ``(score, parts)`` with per-term contributions. Wall-time is
     reported in parts but excluded from the total; rescued nets earn a
     fixed bounty via parts["routed"].
+    ``veto=False`` prices lost nets linearly (``routed_bounty`` per net,
+    negative) instead of returning -inf — an analysis mode for weight
+    review; the harness default stays True.
     """
     w = {"sharps": 10.0, "radius": 2.0, "arcs": 2.0,
          "wire": 30.0, "time": 5.0, "via_jogs": 10.0, "pieces_absent": 5.0,
@@ -387,8 +391,21 @@ def default_score(features: Dict[str, dict], baseline: Dict[str, dict],
     time_excess = max(0.0, (float(f_c.get("wall_s", 0.0) or 0.0) - btw) / btw - w["time_slack"])
     routed_delta = int(f_c.get("nets_routed", 0) or 0) - int(b_c.get("nets_routed", 0) or 0)
     if routed_delta < 0 or len((f.get("failed") or {}).get("failed_reasons", {})) > len((b.get("failed") or {}).get("failed_reasons", {})):
-        return (float("-inf"), {"rejected": "routability",
-                                "routed_delta": routed_delta})
+        if veto:
+            return (float("-inf"), {"rejected": "routability",
+                                    "routed_delta": routed_delta})
+        # Veto-off analysis: lost nets are priced, not disqualifying.
+        parts = {
+            "sharps": w["sharps"] * sharps,
+            "via_jogs": w["via_jogs"] * via_jogs,
+            "radius": w["radius"] * radius,
+            "arcs": w["arcs"] * arcs,
+            "wire": -w["wire"] * wire_excess,
+            "time": -w["time"] * time_excess,
+            "routed_delta": routed_delta,
+            "routed": w["routed_bounty"] * routed_delta,
+        }
+        return (parts["sharps"] + parts["via_jogs"] + parts["radius"] + parts["arcs"] + parts["wire"] + parts["routed"], parts)
     parts = {
         "sharps": w["sharps"] * sharps,
         "via_jogs": w["via_jogs"] * via_jogs,
