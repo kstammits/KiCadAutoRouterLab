@@ -568,7 +568,13 @@ def test_polish_prefers_roomiest_within_ten_percent():
 
 
 @pytest.mark.minimal
-def test_polish_never_grows_wire_and_converts():
+def test_polish_wire_contract_and_converts():
+    """Polish adoption: shorter wins; longer wins only with fewer sharps.
+
+    On the X-cross board every adoption stays shorter (the longer path
+    never triggers here) — the <= assertions below pin this fixture,
+    not the contract. The contract (longer iff strictly fewer sharps,
+    within tolerance) lives in polish_routes' adoption gate."""
     tree, model = _xcross_model()
     raw, _, rg = route_raw(model, ["X1", "X2"], set(),
                            params=_xparams(smooth_effort=1.0))
@@ -596,3 +602,53 @@ def test_polish_never_grows_wire_and_converts():
         tht_sites={},
         extra_power=())
     assert tracks and all(t.net_name in ("X1", "X2") for t in tracks)
+
+
+@pytest.mark.minimal
+def test_polish_adopts_longer_only_with_fewer_sharps():
+    """Wire alone never vetoes: longer + fewer sharps adopts; longer +
+    equal sharps keeps. Mocks _polish_one's return; everything else real."""
+    from unittest import mock
+
+    from kicad_autorouter.routing import polish as polish_mod
+    from kicad_autorouter.routing.swoop import score_result_pieces
+
+    tree, model = _xcross_model()
+    raw, _, rg = route_raw(model, ["X1", "X2"], set(),
+                           params=_xparams(smooth_effort=1.0))
+    from types import SimpleNamespace
+
+    elbow = ((("seg", 0, 0, 10, 0, "F.Cu"),
+              ("seg", 10, 0, 10, 10, "F.Cu")),)
+    straight = ((("seg", 0, 0, 20, 0, "F.Cu"),),)
+    current = SimpleNamespace(
+        success=True, path=[(0, 0, 0), (20, 0, 0)], wire_mm=10.0,
+        arc_pieces=elbow, branches=(((0, 0, 0), (20, 0, 0)),))
+    assert int(score_result_pieces(current, 0.5).get("sharp_joints", 0)
+               or 0) == 1
+    results = {"X1": current}
+    widths = {"X1": 0.25}
+    better = SimpleNamespace(
+        success=True, path=[(0, 0, 0), (20, 0, 0)], wire_mm=10.5,
+        arc_pieces=straight, branches=(((0, 0, 0), (20, 0, 0)),))
+    same = SimpleNamespace(
+        success=True, path=[(0, 0, 0), (20, 0, 0)], wire_mm=10.5,
+        arc_pieces=elbow, branches=(((0, 0, 0), (20, 0, 0)),))
+
+    def _run(improved):
+        with mock.patch.object(polish_mod, "_polish_one",
+                               return_value=improved):
+            _, report = polish_routes(
+                results, widths, raw.model, rg,
+                _xparams(), ["X1"], 3.0)
+        return report["nets"]["X1"]
+
+    # Longer but strictly fewer sharps: adopted.
+    entry = _run(better)
+    assert entry["status"] == "polished"
+    assert entry["wire_after_mm"] > entry["wire_before_mm"]
+    # Longer with equal sharps: wire for nothing — kept.
+    entry = _run(same)
+    assert entry["status"] == "kept"
+    assert entry["wire_after_mm"] == pytest.approx(
+        entry["wire_before_mm"])

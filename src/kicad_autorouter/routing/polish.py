@@ -4,12 +4,14 @@ unless opted out).
 After rough routing (low ``smooth_effort``) or order search, Polish
 re-smooths already-routed nets one at a time at a higher effort: each
 net's copper is lifted from a fresh matrix holding every other net's
-final copper, re-smoothed through the effort ladder, and kept only when the result is
-gate-clean *and* shorter than the incoming copper. Between rungs the
-roomiest within 10% of the shortest wins, so a wider swoop beats a
-grazer when it costs almost nothing. Nothing is re-searched (no A*),
-via/layer topology never moves, and a net that cannot improve keeps its
-incoming copper — Polish never fails a routed net.
+final copper, re-smoothed through the effort ladder, and kept when the result is
+gate-clean and shorter — or, within the wire tolerance, longer with
+strictly fewer sharp joints (wire alone never vetoes a solution).
+Between rungs the roomiest within tolerance of the shortest wins, so a
+wider swoop beats a grazer when it costs almost nothing. Nothing is
+re-searched (no A*), via/layer topology never moves, and a net that
+cannot improve keeps its incoming copper — Polish never fails a routed
+net.
 """
 
 from __future__ import annotations
@@ -89,8 +91,9 @@ def polish_routes(
     Returns ``(new_results, report)`` where ``new_results`` maps every
     input net to its (possibly improved) result and ``report`` carries
     per-net ``{status, wire_before_mm, wire_after_mm}`` plus totals.
-    ``status`` is ``polished`` / ``kept`` (clean but not shorter, or
-    nothing to gain) / ``reverted`` (no gate-clean rung) / ``skipped``
+    ``status`` is ``polished`` / ``kept`` (clean but neither shorter
+    nor sharper-fewer within tolerance, or nothing to gain) /
+    ``reverted`` (no gate-clean rung) / ``skipped``
     (unroutable input: missing result, no path, or unknown width).
     """
     report: dict = {"nets": {}, "polished": 0, "kept": 0, "reverted": 0,
@@ -167,17 +170,17 @@ def polish_routes(
             tol = POLISH_WIRE_TOLERANCE
         if not math.isfinite(tol) or tol < 1.0:
             tol = POLISH_WIRE_TOLERANCE
-        hot = tol > 1.10 + 1e-9
         adopt = wire_after < wire_before - 1e-9
-        if not adopt and hot and wire_after <= wire_before * tol + 1e-9:
-            # Hot-veto path: accept slightly longer copper only when it
-            # does not add sharp joints (roomier swoop, same kink count).
+        if not adopt and wire_after <= wire_before * tol + 1e-9:
+            # Longer copper may still win when it removes sharp joints:
+            # never veto a solution for wire alone. Equal-or-more sharps
+            # with longer wire buys nothing — revert that.
             try:
                 sb = int(score_result_pieces(current, res_mm).get("sharp_joints", 0) or 0)
                 sa = int(score_result_pieces(improved, res_mm).get("sharp_joints", 0) or 0)
             except Exception:
                 sb, sa = 0, 1
-            adopt = sa <= sb
+            adopt = sa < sb
         if adopt:
             new_results[net_name] = improved
             cur[net_name] = improved
@@ -349,10 +352,10 @@ def _polish_one(
         clean.append((cand, wire, margin))
     if not clean:
         return None
-    # Roomiest within tolerance of the shortest wins (legacy 10%; hot
-    # preset widens the band so a wider swoop can beat a grazer); ties
-    # (including all-clear boards where every margin is inf) fall back
-    # to the shortest.
+    # Roomiest within tolerance of the shortest wins, so a wider swoop
+    # beats a grazer when it costs almost nothing; ties (including
+    # all-clear boards where every margin is inf) fall back to the
+    # shortest.
     shortest = min(wire for _, wire, _ in clean)
     try:
         _tol = float(getattr(params, "polish_wire_tolerance", POLISH_WIRE_TOLERANCE)
