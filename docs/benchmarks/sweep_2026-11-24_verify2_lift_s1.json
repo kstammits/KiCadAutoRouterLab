@@ -4884,8 +4884,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -8163,10 +8163,10 @@
         "tolled_frac": 0.6218,
         "total_s": 22.5906
       },
-      "score_default": 28.622335346762988,
+      "score_default": 10.622335346762988,
       "score_parts": {
-        "sharps": 10.0,
-        "via_jogs": 10.0,
+        "sharps": 1.0,
+        "via_jogs": 1.0,
         "radius": 0.622,
         "arcs": 8.0,
         "wire": -0.0,
@@ -8174,10 +8174,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 28.622335346762988,
-      "score_gallery_parts": {
-        "sharps": 10.0,
-        "via_jogs": 10.0,
+      "score_shape": 10.622335346762988,
+      "score_shape_parts": {
+        "sharps": 1.0,
+        "via_jogs": 1.0,
         "radius": 0.622,
         "arcs": 8.0,
         "wire": -0.0,
@@ -11503,10 +11503,10 @@
         "tolled_frac": 0.6218,
         "total_s": 22.4718
       },
-      "score_default": 28.622335346762988,
+      "score_default": 10.622335346762988,
       "score_parts": {
-        "sharps": 10.0,
-        "via_jogs": 10.0,
+        "sharps": 1.0,
+        "via_jogs": 1.0,
         "radius": 0.622,
         "arcs": 8.0,
         "wire": -0.0,
@@ -11514,10 +11514,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 28.622335346762988,
-      "score_gallery_parts": {
-        "sharps": 10.0,
-        "via_jogs": 10.0,
+      "score_shape": 10.622335346762988,
+      "score_shape_parts": {
+        "sharps": 1.0,
+        "via_jogs": 1.0,
         "radius": 0.622,
         "arcs": 8.0,
         "wire": -0.0,
@@ -14837,8 +14837,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,

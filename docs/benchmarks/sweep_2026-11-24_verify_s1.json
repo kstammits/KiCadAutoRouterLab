@@ -4884,8 +4884,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -8048,10 +8048,10 @@
         "tolled_frac": 0.6218,
         "total_s": 28.1039
       },
-      "score_default": 143.46822687231307,
+      "score_default": -36.53177312768693,
       "score_parts": {
-        "sharps": 170.0,
-        "via_jogs": 30.0,
+        "sharps": 17.0,
+        "via_jogs": 3.0,
         "radius": -0.532,
         "arcs": -6.0,
         "wire": -0.0,
@@ -8059,10 +8059,10 @@
         "routed_delta": -1,
         "routed": -50.0
       },
-      "score_gallery": 143.46822687231307,
-      "score_gallery_parts": {
-        "sharps": 170.0,
-        "via_jogs": 30.0,
+      "score_shape": -36.53177312768693,
+      "score_shape_parts": {
+        "sharps": 17.0,
+        "via_jogs": 3.0,
         "radius": -0.532,
         "arcs": -6.0,
         "wire": -0.0,
@@ -11267,10 +11267,10 @@
         "tolled_frac": 0.6218,
         "total_s": 22.9042
       },
-      "score_default": -1682.6000803552743,
+      "score_default": -161.60008035527423,
       "score_parts": {
-        "sharps": -1660.0,
-        "via_jogs": -30.0,
+        "sharps": -166.0,
+        "via_jogs": -3.0,
         "radius": 5.4,
         "arcs": 2.0,
         "wire": -0.0,
@@ -11278,10 +11278,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1682.6000803552743,
-      "score_gallery_parts": {
-        "sharps": -1660.0,
-        "via_jogs": -30.0,
+      "score_shape": -161.60008035527423,
+      "score_shape_parts": {
+        "sharps": -166.0,
+        "via_jogs": -3.0,
         "radius": 5.4,
         "arcs": 2.0,
         "wire": -0.0,
@@ -14529,8 +14529,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -17744,8 +17744,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -21833,8 +21833,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -25050,8 +25050,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -28266,8 +28266,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -31472,9 +31472,9 @@
         "tolled_frac": 0.6218,
         "total_s": 22.5427
       },
-      "score_default": -109.96480526540886,
+      "score_default": -10.96480526540886,
       "score_parts": {
-        "sharps": -110.0,
+        "sharps": -11.0,
         "via_jogs": 0.0,
         "radius": 0.035,
         "arcs": 0.0,
@@ -31483,9 +31483,9 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -109.96480526540886,
-      "score_gallery_parts": {
-        "sharps": -110.0,
+      "score_shape": -10.96480526540886,
+      "score_shape_parts": {
+        "sharps": -11.0,
         "via_jogs": 0.0,
         "radius": 0.035,
         "arcs": 0.0,
@@ -35586,10 +35586,10 @@
         "tolled_frac": 0.6218,
         "total_s": 23.1398
       },
-      "score_default": -1263.6135850333183,
+      "score_default": -120.6135850333183,
       "score_parts": {
-        "sharps": -1250.0,
-        "via_jogs": -20.0,
+        "sharps": -125.0,
+        "via_jogs": -2.0,
         "radius": 6.386,
         "arcs": 0.0,
         "wire": -0.0,
@@ -35597,10 +35597,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1263.6135850333183,
-      "score_gallery_parts": {
-        "sharps": -1250.0,
-        "via_jogs": -20.0,
+      "score_shape": -120.6135850333183,
+      "score_shape_parts": {
+        "sharps": -125.0,
+        "via_jogs": -2.0,
         "radius": 6.386,
         "arcs": 0.0,
         "wire": -0.0,
@@ -38816,8 +38816,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -42031,8 +42031,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -46135,10 +46135,10 @@
         "tolled_frac": 0.6218,
         "total_s": 23.348
       },
-      "score_default": -1263.6135850333183,
+      "score_default": -120.6135850333183,
       "score_parts": {
-        "sharps": -1250.0,
-        "via_jogs": -20.0,
+        "sharps": -125.0,
+        "via_jogs": -2.0,
         "radius": 6.386,
         "arcs": 0.0,
         "wire": -0.0,
@@ -46146,10 +46146,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1263.6135850333183,
-      "score_gallery_parts": {
-        "sharps": -1250.0,
-        "via_jogs": -20.0,
+      "score_shape": -120.6135850333183,
+      "score_shape_parts": {
+        "sharps": -125.0,
+        "via_jogs": -2.0,
         "radius": 6.386,
         "arcs": 0.0,
         "wire": -0.0,
@@ -50273,10 +50273,10 @@
         "total_s": 22.8001,
         "viajog_s": 1.2201
       },
-      "score_default": 74.55375418322801,
+      "score_default": 2.5537541832280084,
       "score_parts": {
-        "sharps": 20.0,
-        "via_jogs": 60.0,
+        "sharps": 2.0,
+        "via_jogs": 6.0,
         "radius": 0.554,
         "arcs": -6.0,
         "wire": -0.0,
@@ -50284,10 +50284,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 74.55375418322801,
-      "score_gallery_parts": {
-        "sharps": 20.0,
-        "via_jogs": 60.0,
+      "score_shape": 2.5537541832280084,
+      "score_shape_parts": {
+        "sharps": 2.0,
+        "via_jogs": 6.0,
         "radius": 0.554,
         "arcs": -6.0,
         "wire": -0.0,
@@ -54439,10 +54439,10 @@
         "total_s": 23.1137,
         "viajog_s": 1.5177
       },
-      "score_default": 163.13927426317798,
+      "score_default": 19.139274263177974,
       "score_parts": {
-        "sharps": 70.0,
-        "via_jogs": 90.0,
+        "sharps": 7.0,
+        "via_jogs": 9.0,
         "radius": 1.139,
         "arcs": 2.0,
         "wire": -0.0,
@@ -54450,10 +54450,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 163.13927426317798,
-      "score_gallery_parts": {
-        "sharps": 70.0,
-        "via_jogs": 90.0,
+      "score_shape": 19.139274263177974,
+      "score_shape_parts": {
+        "sharps": 7.0,
+        "via_jogs": 9.0,
         "radius": 1.139,
         "arcs": 2.0,
         "wire": -0.0,
@@ -59505,10 +59505,10 @@
         "total_s": 24.5791,
         "viajog_s": 1.7568
       },
-      "score_default": -1094.9758923002034,
+      "score_default": -104.97589230020348,
       "score_parts": {
-        "sharps": -1150.0,
-        "via_jogs": 50.0,
+        "sharps": -115.0,
+        "via_jogs": 5.0,
         "radius": 7.024,
         "arcs": -2.0,
         "wire": -0.0,
@@ -59516,10 +59516,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1094.9758923002034,
-      "score_gallery_parts": {
-        "sharps": -1150.0,
-        "via_jogs": 50.0,
+      "score_shape": -104.97589230020348,
+      "score_shape_parts": {
+        "sharps": -115.0,
+        "via_jogs": 5.0,
         "radius": 7.024,
         "arcs": -2.0,
         "wire": -0.0,
@@ -62774,8 +62774,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -66033,8 +66033,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -71210,10 +71210,10 @@
         "total_s": 23.2004,
         "viajog_s": 1.7565
       },
-      "score_default": -1095.0036990090985,
+      "score_default": -105.00369900909843,
       "score_parts": {
-        "sharps": -1150.0,
-        "via_jogs": 50.0,
+        "sharps": -115.0,
+        "via_jogs": 5.0,
         "radius": 6.996,
         "arcs": -2.0,
         "wire": -0.0,
@@ -71221,10 +71221,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1095.0036990090985,
-      "score_gallery_parts": {
-        "sharps": -1150.0,
-        "via_jogs": 50.0,
+      "score_shape": -105.00369900909843,
+      "score_shape_parts": {
+        "sharps": -115.0,
+        "via_jogs": 5.0,
         "radius": 6.996,
         "arcs": -2.0,
         "wire": -0.0,
@@ -76301,10 +76301,10 @@
         "total_s": 28.4293,
         "viajog_s": 1.5985
       },
-      "score_default": 279.7639638302479,
+      "score_default": -26.236036169752083,
       "score_parts": {
-        "sharps": 210.0,
-        "via_jogs": 130.0,
+        "sharps": 21.0,
+        "via_jogs": 13.0,
         "radius": -0.236,
         "arcs": -10.0,
         "wire": -0.0,
@@ -76312,10 +76312,10 @@
         "routed_delta": -1,
         "routed": -50.0
       },
-      "score_gallery": 279.7639638302479,
-      "score_gallery_parts": {
-        "sharps": 210.0,
-        "via_jogs": 130.0,
+      "score_shape": -26.236036169752083,
+      "score_shape_parts": {
+        "sharps": 21.0,
+        "via_jogs": 13.0,
         "radius": -0.236,
         "arcs": -10.0,
         "wire": -0.0,
@@ -81489,10 +81489,10 @@
         "total_s": 23.1067,
         "viajog_s": 1.7654
       },
-      "score_default": -1114.9862740248743,
+      "score_default": -106.98627402487436,
       "score_parts": {
-        "sharps": -1170.0,
-        "via_jogs": 50.0,
+        "sharps": -117.0,
+        "via_jogs": 5.0,
         "radius": 7.014,
         "arcs": -2.0,
         "wire": -0.0,
@@ -81500,10 +81500,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1114.9862740248743,
-      "score_gallery_parts": {
-        "sharps": -1170.0,
-        "via_jogs": 50.0,
+      "score_shape": -106.98627402487436,
+      "score_shape_parts": {
+        "sharps": -117.0,
+        "via_jogs": 5.0,
         "radius": 7.014,
         "arcs": -2.0,
         "wire": -0.0,
@@ -86677,10 +86677,10 @@
         "total_s": 23.2612,
         "viajog_s": 1.7562
       },
-      "score_default": -1095.0036990090985,
+      "score_default": -105.00369900909843,
       "score_parts": {
-        "sharps": -1150.0,
-        "via_jogs": 50.0,
+        "sharps": -115.0,
+        "via_jogs": 5.0,
         "radius": 6.996,
         "arcs": -2.0,
         "wire": -0.0,
@@ -86688,10 +86688,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1095.0036990090985,
-      "score_gallery_parts": {
-        "sharps": -1150.0,
-        "via_jogs": 50.0,
+      "score_shape": -105.00369900909843,
+      "score_shape_parts": {
+        "sharps": -115.0,
+        "via_jogs": 5.0,
         "radius": 6.996,
         "arcs": -2.0,
         "wire": -0.0,
@@ -91865,10 +91865,10 @@
         "total_s": 23.4282,
         "viajog_s": 1.841
       },
-      "score_default": -1095.114280269055,
+      "score_default": -105.11428026905499,
       "score_parts": {
-        "sharps": -1150.0,
-        "via_jogs": 50.0,
+        "sharps": -115.0,
+        "via_jogs": 5.0,
         "radius": 6.886,
         "arcs": -2.0,
         "wire": -0.0,
@@ -91876,10 +91876,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1095.114280269055,
-      "score_gallery_parts": {
-        "sharps": -1150.0,
-        "via_jogs": 50.0,
+      "score_shape": -105.11428026905499,
+      "score_shape_parts": {
+        "sharps": -115.0,
+        "via_jogs": 5.0,
         "radius": 6.886,
         "arcs": -2.0,
         "wire": -0.0,
@@ -97053,10 +97053,10 @@
         "total_s": 23.3727,
         "viajog_s": 1.7557
       },
-      "score_default": -1094.9758923002034,
+      "score_default": -104.97589230020348,
       "score_parts": {
-        "sharps": -1150.0,
-        "via_jogs": 50.0,
+        "sharps": -115.0,
+        "via_jogs": 5.0,
         "radius": 7.024,
         "arcs": -2.0,
         "wire": -0.0,
@@ -97064,10 +97064,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1094.9758923002034,
-      "score_gallery_parts": {
-        "sharps": -1150.0,
-        "via_jogs": 50.0,
+      "score_shape": -104.97589230020348,
+      "score_shape_parts": {
+        "sharps": -115.0,
+        "via_jogs": 5.0,
         "radius": 7.024,
         "arcs": -2.0,
         "wire": -0.0,
@@ -102279,10 +102279,10 @@
         "total_s": 23.5899,
         "viajog_s": 1.7004
       },
-      "score_default": -1212.896058052767,
+      "score_default": -105.89605805276713,
       "score_parts": {
-        "sharps": -1280.0,
-        "via_jogs": 50.0,
+        "sharps": -128.0,
+        "via_jogs": 5.0,
         "radius": 7.104,
         "arcs": 10.0,
         "wire": -0.0,
@@ -102290,10 +102290,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1212.896058052767,
-      "score_gallery_parts": {
-        "sharps": -1280.0,
-        "via_jogs": 50.0,
+      "score_shape": -105.89605805276713,
+      "score_shape_parts": {
+        "sharps": -128.0,
+        "via_jogs": 5.0,
         "radius": 7.104,
         "arcs": 10.0,
         "wire": -0.0,
@@ -105499,10 +105499,10 @@
         "tolled_frac": 0.6218,
         "total_s": 23.0858
       },
-      "score_default": -1682.6000803552743,
+      "score_default": -161.60008035527423,
       "score_parts": {
-        "sharps": -1660.0,
-        "via_jogs": -30.0,
+        "sharps": -166.0,
+        "via_jogs": -3.0,
         "radius": 5.4,
         "arcs": 2.0,
         "wire": -0.0,
@@ -105510,10 +105510,10 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": -1682.6000803552743,
-      "score_gallery_parts": {
-        "sharps": -1660.0,
-        "via_jogs": -30.0,
+      "score_shape": -161.60008035527423,
+      "score_shape_parts": {
+        "sharps": -166.0,
+        "via_jogs": -3.0,
         "radius": 5.4,
         "arcs": 2.0,
         "wire": -0.0,
@@ -108782,8 +108782,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -112104,8 +112104,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -115427,8 +115427,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,

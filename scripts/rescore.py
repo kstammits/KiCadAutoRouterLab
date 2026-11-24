@@ -49,7 +49,7 @@ GROUPS = [
     ]),
 ]
 
-W0 = {"sharps": 10.0, "via_jogs": 10.0, "radius": 2.0, "arcs": 2.0,
+W0 = {"sharps": 1.0, "via_jogs": 1.0, "radius": 2.0, "arcs": 2.0,
       "wire": 30.0, "routed_bounty": 50.0}
 AXES = list(W0.keys())
 # Plausible box for the corner check.

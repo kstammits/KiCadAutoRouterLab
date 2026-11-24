@@ -137,7 +137,7 @@ def test_normal_rows_unaffected_by_absent_guard():
                  "counts": _counts()}
     _, parts = default_score(candidate, baseline)
     assert "pieces_absent" not in parts
-    assert parts["sharps"] == pytest.approx(80.0)
+    assert parts["sharps"] == pytest.approx(8.0)
 
 
 @pytest.mark.unit
@@ -158,7 +158,7 @@ def test_routed_loss_priced_not_disqualifying():
     candidate = {**_shaped(sharps=0.0), "counts": _counts(routed=9)}
     score, parts = default_score(candidate, baseline)
     assert parts["routed"] == pytest.approx(-50.0)
-    assert score == pytest.approx(38.0 * 10.0 - 50.0)
+    assert score == pytest.approx(38.0 * 1.0 - 50.0)
 
 
 def test_routed_veto_legacy_gate():
@@ -172,13 +172,13 @@ def test_routed_veto_legacy_gate():
 
 @pytest.mark.unit
 def test_arcs_weight_boundary_trade():
-    """At 2.0/arcs, +5 arcs exactly repay -1 sharp."""
+    """At 2.0/arcs, +5 arcs overpay -1 sharp (corners only a little bad)."""
     baseline = {**_shaped(sharps=10.0), "counts": _counts(arcs=11)}
     candidate = {**_shaped(sharps=11.0), "counts": _counts(arcs=16)}
     score, parts = default_score(candidate, baseline)
-    assert parts["sharps"] == pytest.approx(-10.0)
+    assert parts["sharps"] == pytest.approx(-1.0)
     assert parts["arcs"] == pytest.approx(10.0)
-    assert score == pytest.approx(0.0)
+    assert score == pytest.approx(9.0)
 
 
 @pytest.mark.unit

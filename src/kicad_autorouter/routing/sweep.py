@@ -361,10 +361,13 @@ def default_score(features: Dict[str, dict], baseline: Dict[str, dict],
     accordingly). ``veto=True`` restores the legacy hard gate (-inf on
     any routed loss) for analysis/back-comparison only.
     """
-    # Ratified weights (weight review 2026-11-24; single set, all boards):
-    # sharps 10 / via_jogs 10 — HELD by judgment (beautification progress
-    #   toward room for congested nets). Eye-conformant would be ~0.1;
-    #   P3/P4/P5 contradict at any positive value — RECORDED RESIDUALS.
+    # Ratified weights (weight review 2026-11-24; single set, all boards;
+    #   corner weights revised 2026-11-24: sharps/via_jogs 10 -> 1):
+    # sharps 1 / via_jogs 1 — a corner is only a little bad; a rescued
+    #   net (+50) outweighs up to 50 extra corners. Near the eye's end
+    #   (~0.1) without going to zero, so corner-counting still sorts
+    #   candidates instead of going blind. P3/P4/P5 residuals stand as
+    #   recorded (scores are a rough guide — the eye decides).
     # radius 2 / arcs 2 — eye-conformant (arcs inside [0, 2.5]; radius
     #   unpinned but harmless). Curvature carries eye judgment.
     # wire 30 (2% free) — UNJUDGED guardrail: nothing ever spends enough
@@ -374,8 +377,8 @@ def default_score(features: Dict[str, dict], baseline: Dict[str, dict],
     #   job; a rescued net outweighs shape noise). Eye votes cap it at
     #   ~1-20 (P3 breaks above ~1.1) — RECORDED CONTRADICTION: P3 filed
     #   vote accepted as noise; purpose holds.
-    w = {"sharps": 10.0, "radius": 2.0, "arcs": 2.0,
-         "wire": 30.0, "time": 5.0, "via_jogs": 10.0, "pieces_absent": 5.0,
+    w = {"sharps": 1.0, "radius": 2.0, "arcs": 2.0,
+         "wire": 30.0, "time": 5.0, "via_jogs": 1.0, "pieces_absent": 5.0,
          "routed_bounty": 50.0,
          "wire_free": 0.02, "time_slack": 0.10}
     if weights:

@@ -4404,8 +4404,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -7358,8 +7358,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -10360,8 +10360,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
@@ -13363,8 +13363,8 @@
         "routed_delta": 0,
         "routed": 0.0
       },
-      "score_gallery": 0.0,
-      "score_gallery_parts": {
+      "score_shape": 0.0,
+      "score_shape_parts": {
         "sharps": 0.0,
         "via_jogs": 0.0,
         "radius": 0.0,
