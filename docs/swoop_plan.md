@@ -233,3 +233,34 @@ sharp factory is the uninstrumented smoothing core
 1.50 wire authorization bought nothing: no mechanism is wire-hungry,
 all are wire-shy by construction. Next: minus-one gallery variants
 to attribute the core, and/or a funnel for smooth-level avenues.
+
+## spline_16 verdict (2026-11-24, from museum inventory)
+
+The sharp factory was already on the shelf: `spline_16` scored
+-790 (79 added sharps, tube111-10) in `sweep_2026-11-22_ofat10.json`
+and nobody read the row. Minus-one gallery attribution + add-back
+screen confirm iters=16 is the poison (default-iters spline is only
+-170; iters-16 at effort 2.0 is already -790 — not an interaction).
+Over-relaxation injects wiggle the fitter can't absorb. The
+spline-free gallery (`gallery_m_spline`) is the best tube111
+full-board product to date (+375.55: 23 sharps + 11 jogs gone, +1
+net rescued, wire flat). Spline stays opt-in; iters>8 need a
+wiggle guard before any promotion.
+
+## Stage L — corner-lift for radius (2026-11-24, SHIPS as opt-in)
+
+**First wire-hungry mechanism: spends copper, buys shape.**
+Tent-displaces a window around each sharp piece-joint outward along
+the exterior bisector, refits with forced spanning (chain 4 + G1 —
+the tent manufactures the room spans need), adopts on corner-gone +
+gate-clean + wire cap + no-new-sharps. Two design corrections from
+the funnel: (1) flat windows translate rigidly and keep the kink —
+tent must peak at the apex; waypoint angles are the wrong verdict
+level (mm fields are locally rigid) — adoption is piece-level.
+(2) fitted pieces are cell-space, not mm — an affine bug that ate
+a full sweep round-trip before the funnel caught it.
+
+- DCCF full: lift_8 +182.44 (6 joints, 14 sharps + 3 jogs gone,
+  17.9mm spent across 0.3–7.3mm/joint). Best DCCF full-board ever.
+- tube111 full: +38.43 (1 joint, 2 sharps + 1 jog). Sharpest joints
+  (135°) gate on room — honest capacity limit, not the knob.

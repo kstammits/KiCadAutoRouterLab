@@ -102,6 +102,7 @@ from .obstacles import (
 )
 from .finish_routes import finish_routes
 from .hot_retry import hot_retry_and_rewrite
+from .lift import lift_and_rewrite
 from .rivers import river_and_rewrite
 from .pair import pair_and_rewrite
 from .reflow import reflow_and_rewrite
@@ -262,5 +263,25 @@ def route_nets(
         except RoutingCancelled:
             finished = replace(finished, cancelled=True)
         except Exception:  # noqa: BLE001 — route stands, rivers skipped
+            pass
+    if (
+        int(getattr(params, "lift_max_joints", 0) or 0) > 0
+        and finished.pcb_tree is not None
+        and getattr(finished, "net_routes", None)
+    ):
+        # Stage L (opt-in corner-lift): lift sharp corners outward
+        # for radius, spending wire up to the per-net cap, and splice
+        # improved copper back into the tree. Never fails the route —
+        # any error keeps the finished copper; a cancel marks the
+        # result cancelled instead.
+        try:
+            finished = lift_and_rewrite(
+                finished, routing_grid, params,
+                extra_power_nets=extra_power_nets,
+                should_cancel=should_cancel,
+            )
+        except RoutingCancelled:
+            finished = replace(finished, cancelled=True)
+        except Exception:  # noqa: BLE001 — route stands, lift skipped
             pass
     return finished, cost_grid, routing_grid

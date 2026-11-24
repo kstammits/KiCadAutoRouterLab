@@ -132,6 +132,7 @@ def stage_features(result) -> Dict[str, dict]:
     hot = getattr(result, "hot_retry_report", None) or {}
     viajog = getattr(result, "viajog_report", None) or {}
     rivers = getattr(result, "river_report", None) or {}
+    lift = getattr(result, "lift_report", None) or {}
     polish = getattr(result, "polish_harness_report", None) or {}
     try:
         pair_pairs = list(pair.get("pairs", []) or [])
@@ -181,6 +182,14 @@ def stage_features(result) -> Dict[str, dict]:
         river_windows = list(rivers.get("windows", []) or [])
     except Exception:
         river_windows = []
+    try:
+        lift_vetoed = list(lift.get("vetoed", []) or [])
+    except Exception:
+        lift_vetoed = []
+    try:
+        lift_joints = list(lift.get("joints", []) or [])
+    except Exception:
+        lift_joints = []
     try:
         polish_nets = dict(polish.get("nets", {}) or {})
     except Exception:
@@ -233,6 +242,16 @@ def stage_features(result) -> Dict[str, dict]:
             "veto_histogram": _veto_histogram(river_vetoed),
             "windows": river_windows,
             "vetoed": river_vetoed,
+        },
+        "lift": {
+            "fixed": int(lift.get("fixed", 0) or 0),
+            "wire_delta_mm": float(lift.get("wire_delta_mm", 0.0) or 0.0),
+            "sharps_removed": int(lift.get("sharps_removed", 0) or 0),
+            "n_joints": len(lift_joints),
+            "n_vetoed": len(lift_vetoed),
+            "veto_histogram": _veto_histogram(lift_vetoed),
+            "joints": lift_joints,
+            "vetoed": lift_vetoed,
         },
         "polish": {
             "polished": int(polish.get("polished", 0) or 0),
@@ -438,6 +457,9 @@ GALLERY_PRESET = {
     "river_wire_tolerance": 1.50,
     "river_uniform_tol_mm": 1.00,
     "river_max_sharp_gain": 2,
+    "lift_max_joints": 8,
+    "lift_dist_mm": 2.0,
+    "lift_wire_tolerance": 1.50,
 }
 
 

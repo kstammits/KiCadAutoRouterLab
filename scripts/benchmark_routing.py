@@ -263,6 +263,10 @@ def main() -> int:
                     "with taste gates relaxed (wire caps 1.50, sharp gains "
                     "up) so alternative final products get seen; clearance "
                     "and routed-count gates stay hard")
+    ap.add_argument("--lift", type=int, default=0, metavar="N",
+                    help="corner-lift for radius: lift the N worst kinks "
+                    "outward, spending wire up to lift_wire_tolerance "
+                    "(params lift_max_joints=N)")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
@@ -311,6 +315,10 @@ def main() -> int:
             setattr(params, k, v)
         print("gallery preset ON (all avenues, wire caps 1.50, taste gates "
               "relaxed; clearance + routed parity stay hard)", flush=True)
+    if args.lift:
+        params.lift_max_joints = int(args.lift)
+        print(f"corner-lift ON (Stage-L up to {params.lift_max_joints} joints)",
+              flush=True)
     if args.hot:
         params.pair_wire_tolerance = 1.40
         params.polish_wire_tolerance = 1.30

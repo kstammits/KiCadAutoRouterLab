@@ -208,6 +208,12 @@ class RoutingParams:
     river_uniform_tol_mm: float = 0.25  # Already-uniform bar: max
     # |distance - pitch| over the span (same bar as the pair-joiner)
     river_max_sharp_gain: int = 0  # Sharp joints the redraw may add
+    lift_max_joints: int = 0  # Corner lifts per route_nets call
+    # (worst-first by kink angle). 0 disables the stage entirely.
+    lift_dist_mm: float = 2.0  # Max outward lift of the corner
+    # (largest lift attempted first; the wire cap is the backstop)
+    lift_wire_tolerance: float = 1.50  # Per-net wire cap for adoption
+    # (lifts buy copper for radius — authorized to spend it)
 
     def to_dict(self) -> dict:
         return {
@@ -295,6 +301,9 @@ class RoutingParams:
             "river_wire_tolerance": self.river_wire_tolerance,
             "river_uniform_tol_mm": self.river_uniform_tol_mm,
             "river_max_sharp_gain": self.river_max_sharp_gain,
+            "lift_max_joints": self.lift_max_joints,
+            "lift_dist_mm": self.lift_dist_mm,
+            "lift_wire_tolerance": self.lift_wire_tolerance,
         }
 
     @classmethod
@@ -333,6 +342,8 @@ class RoutingParams:
             "river_entry_tol_mm", "river_min_length_mm",
             "river_spacing_mm", "river_wire_tolerance",
             "river_uniform_tol_mm", "river_max_sharp_gain",
+            "lift_max_joints", "lift_dist_mm",
+            "lift_wire_tolerance",
             "spline_pass", "spline_iters", "spline_step",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
@@ -384,6 +395,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "pair_max_sharp_gain", "hot_retry_max",
         "reflow_max_nets", "sweep_chain_span", "splfit_span_edges",
         "viajog_max_nets", "river_max_windows", "river_max_sharp_gain",
+        "lift_max_joints",
     ):
         value = getattr(params, name)
         if isinstance(value, bool) or not isinstance(value, int):
@@ -412,6 +424,8 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         raise ValueError("river_max_windows is capped at 64 (worst-first ladder)")
     if params.river_max_sharp_gain > 10:
         raise ValueError("river_max_sharp_gain is capped at 10")
+    if params.lift_max_joints > 64:
+        raise ValueError("lift_max_joints is capped at 64 (worst-first ladder)")
     if params.sweep_chain_span > 128:
         raise ValueError("sweep_chain_span is capped at 128 edges")
     if params.splfit_span_edges > 128:
@@ -432,7 +446,8 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         raise ValueError("smooth_effort must be a finite number in [0, 3]")
     for name in ("pair_wire_tolerance", "polish_wire_tolerance",
                  "hot_retry_wire_tolerance", "reflow_wire_tolerance",
-                 "viajog_wire_tolerance", "river_wire_tolerance"):
+                 "viajog_wire_tolerance", "river_wire_tolerance",
+                 "lift_wire_tolerance"):
         value = getattr(params, name)
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value)
@@ -462,6 +477,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
                          ("river_min_length_mm", 1.0, 50.0),
                          ("river_spacing_mm", 0.2, 5.0),
                          ("river_uniform_tol_mm", 0.05, 2.0),
+                         ("lift_dist_mm", 0.5, 5.0),
                          ("reflow_mean_hold", 0.5, 1.0),
                          ("reflow_mean_eps", 1.0, 2.0)):
         value = getattr(params, name)
