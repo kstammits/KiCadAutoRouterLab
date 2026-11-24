@@ -460,3 +460,29 @@ purpose-held bounty (reproducing them requires counts ~0.1 and
 bounty ~1 — rejected); P2/P11 reproduced. The scheme bets that P3
 is noise and rescued nets are worth 50. If a future blind round
 reproduces P3/P4/P5, the counts come down, not the bounty up.
+
+## Mechanism excision (2026-11-24, rollback: branch/tag pre-excision)
+
+Weight review + full-aspect matrix decided what stays. Excised in
+phases (80102e4 / 3a75b60 / 4bfc536 / e4afcde), ~99 tests removed
+(1013 -> 914 collected), full suite green, spot checks bit-identical
+(DCCF lift_8 +182.44, s2 viajog_8 +188.93, s2 reflow +165.77):
+
+- KEEP opt-in: viajog (universal +), lift (DCCF +182/filed +38),
+  reflow (fragile wins + the only pro-mechanism eye vote).
+- EXCISED stages: hot_retry, rivers, pair-join (helpers stay for
+  lift), spline-pass (spline.py gone; smooth_pass keeps no relax).
+- EXCISED smoother internals: g1/chain/snap/splfit code paths from
+  biarc fitter + smooth core/pass + all refit call sites; tangent
+  snap section gone. Shared helpers kept (noisy sweeps, joint
+  gate, tangent fillets/stubs, _chain_joints_ok).
+- EXCISED presets/flags/candidates: hot preset + --hot, --pair,
+  --spline, --g1/--chain/--snap/--splfit/--rivers/--hot-retry flags,
+  40+ dead candidates. Gallery rebuilt over survivors (viajog +
+  reflow + lift): s2 probe gallery +275.8, viajog contributing
+  ~123, reflow ~90, lift ~0 in composition.
+- PARKED (nothing to excise): refine/effort/polish core params.
+- One live bug caught by the audit: a Phase C edit dropped
+  lift's refit call out of its loop scope (NameError, caught as
+  error:8 vetoes) — fixed, verified bit-identical before commit.
+  The per-phase commits + pre-excision branch exist for rollback.
