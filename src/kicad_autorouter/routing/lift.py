@@ -375,19 +375,9 @@ def _lift_attempt(
                                       track_half_mm=track_half_mm)
     except Exception:
         soft_mask = None
-    # Spanning refit: the tent manufactures the room that multi-edge
-    # spans need — chain/G1 bridge the lifted bump with one broad arc
-    # where a per-corner fillet could never engage (1-cell legs sit
-    # far below the min-leg floor). Forced on inside the attempt;
-    # the gate still verifies every arc.
-    fit_params = replace(
-        params,
-        sweep_chain_span=max(
-            int(getattr(params, "sweep_chain_span", 0) or 0), 4),
-        sweep_chain_max_deg=float(
-            getattr(params, "sweep_chain_max_deg", 15.0) or 15.0),
-        g1_sweeps=True,
-    )
+    # Refit: the tent manufactures the room; the standard noisy + fillet
+    # fit bridges the lifted bump and the gate verifies every arc.
+    fit_params = params
     fit_cfg = resolve_smooth_config(
         float(params.smooth_effort), fit_params)
     wire_before = float(getattr(current, "wire_mm", math.inf))
@@ -427,15 +417,6 @@ def _lift_attempt(
             max(fit_cfg["sample_mm"] / res_mm, 0.25) if res_mm > 0 else 0.25,
             fit_cfg["keep_min_radius_mm"] / res_mm if res_mm > 0 else 0.0,
             fit_cfg.get("end_leg_scale", 1.0),
-            int(fit_cfg.get("chain_span_edges", 0) or 0),
-            float(fit_cfg.get("chain_max_deg", 10.0) or 10.0),
-            bool(fit_cfg.get("g1_sweeps", False)),
-            float(fit_cfg.get("g1_max_wire_factor", 1.5) or 1.5),
-            float(fit_cfg.get("g1_max_wire_extra_cells", 30.0) or 30.0),
-            int(fit_cfg.get("splfit_span_edges", 0) or 0),
-            float(fit_cfg.get("splfit_max_deg", 10.0) or 10.0),
-            float(fit_cfg.get("splfit_max_wire_factor", 1.5) or 1.5),
-            float(fit_cfg.get("splfit_max_wire_extra_cells", 30.0) or 30.0),
         )
         new_branches = [list(b) for b in branches]
         new_branches[bi] = [tuple(p) for p in new_branch]

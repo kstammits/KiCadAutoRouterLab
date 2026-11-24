@@ -286,18 +286,6 @@ def _reflow_one(
                 sample_mm=cfg["sample_mm"],
                 keep_min_radius_mm=keep_mm,
                 end_leg_scale=_post["end_leg_scale"],
-                chain_span_edges=_post["chain_span_edges"],
-                chain_max_deg=_post["chain_max_deg"],
-                g1_sweeps=_post["g1_sweeps"],
-                g1_max_wire_factor=_post["g1_max_wire_factor"],
-                g1_max_wire_extra_cells=_post["g1_max_wire_extra_cells"],
-                octilinear_snap=_post["octilinear_snap"],
-                snap_max_wire_growth=_post["snap_max_wire_growth"],
-                snap_max_drift_cells=_post["snap_max_drift_cells"],
-                splfit_span_edges=_post["splfit_span_edges"],
-                splfit_max_deg=_post["splfit_max_deg"],
-                splfit_max_wire_factor=_post["splfit_max_wire_factor"],
-                splfit_max_wire_extra_cells=_post["splfit_max_wire_extra_cells"],
             )
             if fitted_pieces_violate(
                 list(_branch_paths(cand)),

@@ -584,18 +584,6 @@ def _viajog_one(
                     sample_spacing_cells=sample_cells,
                     keep_min_radius_cells=keep_cells,
                     end_leg_scale=_post["end_leg_scale"],
-                    chain_span_edges=_post["chain_span_edges"],
-                    chain_max_deg=_post["chain_max_deg"],
-                    g1_sweeps=_post["g1_sweeps"],
-                    g1_max_wire_factor=_post["g1_max_wire_factor"],
-                    g1_max_wire_extra_cells=_post["g1_max_wire_extra_cells"],
-                    octilinear_snap=_post["octilinear_snap"],
-                    snap_max_wire_growth=_post["snap_max_wire_growth"],
-                    snap_max_drift_cells=_post["snap_max_drift_cells"],
-                    splfit_span_edges=_post["splfit_span_edges"],
-                    splfit_max_deg=_post["splfit_max_deg"],
-                    splfit_max_wire_factor=_post["splfit_max_wire_factor"],
-                    splfit_max_wire_extra_cells=_post["splfit_max_wire_extra_cells"],
                 )
             except Exception:
                 _note("repull", bi, spot)
@@ -668,12 +656,6 @@ def _viajog_one(
                     set(term_cells),
                     max_r_cells, min_leg_cells, sample_cells,
                     keep_cells, _post["end_leg_scale"],
-                    _post["chain_span_edges"], _post["chain_max_deg"],
-                    _post["g1_sweeps"], _post["g1_max_wire_factor"],
-                    _post["g1_max_wire_extra_cells"],
-                    _post["splfit_span_edges"], _post["splfit_max_deg"],
-                    _post["splfit_max_wire_factor"],
-                    _post["splfit_max_wire_extra_cells"],
                 )
             except Exception:
                 ok_fit = False

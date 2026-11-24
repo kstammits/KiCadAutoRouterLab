@@ -230,22 +230,10 @@ def main() -> int:
     ap.add_argument("--reflow", type=int, default=0, metavar="N",
                     help="shape reflow: re-smooth the N worst-shaped nets "
                     "with roomier fillet rungs (params reflow_max_nets=N)")
-    ap.add_argument("--g1", action="store_true",
-                    help="G1 sweep pairs: merge consecutive fillets into "
-                    "tangent-continuous biarcs (params g1_sweeps=True)")
-    ap.add_argument("--chain", type=int, default=0, metavar="N",
-                    help="chain sweeps: span clean elbow pairs with one broad "
-                    "arc (params sweep_chain_span=N, 0 disables)")
-    ap.add_argument("--snap", action="store_true",
-                    help="octilinear snap: quantize run headings to 45-degree "
-                    "multiples (params octilinear_snap=True)")
     ap.add_argument("--viajog", type=int, default=0, metavar="N",
                     help="via-jog elimination: repair the N worst via-layer "
                     "kinks (touchback splice + 5mm window re-pull, "
                     "params viajog_max_nets=N)")
-    ap.add_argument("--splfit", type=int, default=0, metavar="N",
-                    help="bend-fit collapser: span clean elbow pairs with "
-                    "one broad arc (params splfit_span_edges=N, 0 disables)")
     ap.add_argument("--gallery", action="store_true",
                     help="gallery preset: every museum avenue on at once "
                     "with taste gates relaxed (wire caps 1.50, sharp gains "
@@ -271,22 +259,9 @@ def main() -> int:
         params.reflow_max_nets = int(args.reflow)
         print(f"shape reflow ON (Stage-E up to {params.reflow_max_nets} nets)",
               flush=True)
-    if args.g1:
-        params.g1_sweeps = True
-        print("G1 sweep pairs ON (W2 A/B)", flush=True)
-    if args.chain:
-        params.sweep_chain_span = int(args.chain)
-        print(f"chain sweeps ON (span {params.sweep_chain_span})", flush=True)
-    if args.snap:
-        params.octilinear_snap = True
-        print("octilinear snap ON (W1 A/B)", flush=True)
     if args.viajog:
         params.viajog_max_nets = int(args.viajog)
         print(f"via-jog elimination ON (Stage-H up to {params.viajog_max_nets} nets)",
-              flush=True)
-    if args.splfit:
-        params.splfit_span_edges = int(args.splfit)
-        print(f"bend-fit collapser ON (span {params.splfit_span_edges})",
               flush=True)
     if args.gallery:
         from kicad_autorouter.routing.sweep import GALLERY_PRESET

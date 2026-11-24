@@ -593,18 +593,6 @@ def smooth_branch_pieces(
     keep_min_radius_cells: float = 0.0,
     timings: Optional[Dict[str, float]] = None,
     end_leg_scale: float = 1.0,
-    chain_span_edges: int = 0,
-    chain_max_deg: float = 10.0,
-    g1_sweeps: bool = False,
-    g1_max_wire_factor: float = 1.5,
-    g1_max_wire_extra_cells: float = 30.0,
-    octilinear_snap: bool = False,
-    snap_max_wire_growth: float = 1.02,
-    snap_max_drift_cells: float = 2.0,
-    splfit_span_edges: int = 0,
-    splfit_max_deg: float = 10.0,
-    splfit_max_wire_factor: float = 1.5,
-    splfit_max_wire_extra_cells: float = 30.0,
 ) -> Tuple[List[Tuple[int, int, int]], List[tuple]]:
     """Smooth one branch and fillet its runs: the single gate, where runs live.
 
@@ -626,7 +614,6 @@ def smooth_branch_pieces(
     and non-straight geometry only.
     """
     from .biarc import fit_branch_arcs_with_sweeps  # lazy: biarc gates via this module
-    from .tangent import snap_run_cells  # lazy: same cycle as biarc
     if not path:
         return [], []
     if len(path) < 3:
@@ -662,22 +649,11 @@ def smooth_branch_pieces(
                                        rank_radius_cells,
                                        keep_min_radius_cells, max_radius_cells,
                                        min_leg_cells, sample_spacing_cells)
-                if octilinear_snap:
-                    snapped = snap_run_cells(
-                        list(new_run), cost_layer, soft_layer,
-                        blocked_threshold, corridor_c, blocked_layer, hard_c,
-                        snap_max_drift_cells, snap_max_wire_growth)
-                    if snapped is not None:
-                        new_run = snapped
                 run_pieces = fit_branch_arcs_with_sweeps(
                     new_run, cost_layer, soft_layer, blocked_threshold,
                     corridor_c, blocked_layer, hard_c,
                     pinned, max_radius_cells, min_leg_cells, sample_spacing_cells,
                     keep_min_radius_cells, end_leg_scale,
-                    chain_span_edges, chain_max_deg,
-                    g1_sweeps, g1_max_wire_factor, g1_max_wire_extra_cells,
-                    splfit_span_edges, splfit_max_deg,
-                    splfit_max_wire_factor, splfit_max_wire_extra_cells,
                 )
             else:
                 t0 = time.perf_counter()
@@ -689,22 +665,11 @@ def smooth_branch_pieces(
                 timings["smooth_pull_s"] = timings.get("smooth_pull_s", 0.0) + (
                     time.perf_counter() - t0)
                 t0 = time.perf_counter()
-                if octilinear_snap:
-                    snapped = snap_run_cells(
-                        list(new_run), cost_layer, soft_layer,
-                        blocked_threshold, corridor_c, blocked_layer, hard_c,
-                        snap_max_drift_cells, snap_max_wire_growth)
-                    if snapped is not None:
-                        new_run = snapped
                 run_pieces = fit_branch_arcs_with_sweeps(
                     new_run, cost_layer, soft_layer, blocked_threshold,
                     corridor_c, blocked_layer, hard_c,
                     pinned, max_radius_cells, min_leg_cells, sample_spacing_cells,
                     keep_min_radius_cells, end_leg_scale,
-                    chain_span_edges, chain_max_deg,
-                    g1_sweeps, g1_max_wire_factor, g1_max_wire_extra_cells,
-                    splfit_span_edges, splfit_max_deg,
-                    splfit_max_wire_factor, splfit_max_wire_extra_cells,
                 )
                 timings["smooth_fit_s"] = timings.get("smooth_fit_s", 0.0) + (
                     time.perf_counter() - t0)

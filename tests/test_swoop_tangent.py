@@ -1,16 +1,10 @@
-"""W1 tangent stubs + octilinear snap: unit + seam tests (all post-processing).
+"""W1 tangent stubs: unit + seam tests (all post-processing).
 
 - ``tangent_exit_stubs`` inserts along-axis stubs only at branch ends
   leaving elongated pads off-axis; crowded-sibling, round-pad, aligned,
   and blocked-leg cases keep legacy behavior.
-- ``snap_run_octilinear`` snaps near-45-degree headings exact, rejects
-  whole on drift / wire growth / blocked edges, and no-ops on exact
-  input (callers keep the original ints).
-- Seam: flags off is byte-identical; flags on keeps a real route
-  gate-clean within the wire budget.
 """
 
-import math
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -23,15 +17,8 @@ from kicad_autorouter.board_model import (
     Pad,
     Point,
 )
-from kicad_autorouter.routing.smooth import resolve_config
-from kicad_autorouter.routing.smooth_pass import smooth_branch_pieces
-from kicad_autorouter.routing.params import RoutingParams
 from kicad_autorouter.routing.tangent import (
     _pad_axis_mm,
-    polyline_wire,
-    seg_walkable,
-    snap_run_cells,
-    snap_run_octilinear,
     tangent_exit_stubs,
 )
 from tests.helpers import make_fp
@@ -108,111 +95,6 @@ class TestPadAxis:
 
     def test_unknown_shape_none(self):
         assert _pad_axis_mm(_pad(0, 0, 6, 2, shape="trapezoidx")) is None
-
-
-class TestSnap:
-    def test_exact_input_noop(self):
-        lay = _free_cost()
-        run = [(2, 2, 0), (12, 2, 0), (12, 12, 0)]
-        assert snap_run_octilinear(run, lay[0], None, 100, 0) is None
-
-    def test_near_multiple_snaps_exact(self):
-        lay = _free_cost()
-        run = [(2, 2, 0), (12, 3, 0), (20, 11, 0)]
-        out = snap_run_octilinear(run, lay[0], None, 100, 0)
-        assert out is not None
-        (ax, ay), (bx, by), (cx, cy) = [(p[0], p[1]) for p in out]
-        assert (bx, by) == pytest.approx((11.0, 2.0))
-        assert (cx, cy) == pytest.approx((20.0, 11.0))
-        h0 = math.degrees(math.atan2(by - ay, bx - ax)) % 360
-        h1 = math.degrees(math.atan2(cy - by, cx - bx)) % 360
-        assert h0 == pytest.approx(0.0)
-        assert h1 == pytest.approx(45.0)
-        assert all(p[2] == 0 for p in out)  # layer preserved
-        assert (out[0][0], out[0][1]) == (2.0, 2.0)  # ends fixed
-        assert (out[-1][0], out[-1][1]) == (20.0, 11.0)
-
-    def test_far_edge_untouched(self):
-        lay = _free_cost()
-        run = [(2, 2, 0), (12, int(2 + 10 * math.tan(math.radians(30))), 0)]
-        assert snap_run_octilinear(run, lay[0], None, 100, 0) is None
-
-    def test_blocked_snapped_edge_rejects(self):
-        lay = _free_cost()
-        lay[0, 2, 6] = 100
-        run = [(2, 2, 0), (12, 3, 0), (20, 11, 0)]
-        assert snap_run_octilinear(run, lay[0], None, 100, 0) is None
-
-    def test_wire_growth_rejects(self):
-        # Snapping this zigzag would lengthen the run ~2.7%: rejected.
-        lay = _free_cost()
-        run = [(2, 2, 0), (3, 3, 0), (20, 4, 0), (21, 20, 0)]
-        assert snap_run_octilinear(run, lay[0], None, 100, 0) is None
-
-    def test_parallel_same_multiple_noop(self):
-        lay = _free_cost()
-        run = [(2, 20, 0), (12, 20, 0), (22, 29, 0)]
-        assert snap_run_octilinear(run, lay[0], None, 100, 0) is None
-
-
-class TestSnapCells:
-    def test_int_contract(self):
-        # Downstream (bresenham raster, board-escape mask) requires int
-        # cells: float vertices must round back, never leak through.
-        lay = _free_cost()
-        run = [(2, 2, 0), (12, 3, 0), (20, 11, 0)]
-        out = snap_run_cells(run, lay[0], None, 100, 0)
-        assert out == [(2, 2, 0), (11, 2, 0), (20, 11, 0)]
-        assert all(type(p[0]) is int and type(p[1]) is int for p in out)
-
-    def test_cells_noop_on_exact(self):
-        lay = _free_cost()
-        run = [(2, 2, 0), (12, 2, 0), (12, 12, 0)]
-        assert snap_run_cells(run, lay[0], None, 100, 0) is None
-
-    def test_cells_output_contract_seeded(self):
-        # Whatever snap returns must satisfy the downstream int contract:
-        # int cells, walkability-clean edges, wire within budget.
-        import random
-        from kicad_autorouter.routing.smooth_core import _line_walkable
-        rng = random.Random(7)
-        runs = [
-            [(2, 2, 0), (12, 3, 0), (20, 11, 0), (30, 21, 0)],
-            [(2, 30, 0), (14, 29, 0), (26, 20, 0)],
-            [(5, 5, 0), (15, 6, 0), (25, 16, 0), (35, 16, 0), (45, 26, 0)],
-        ]
-        for trial in range(10):
-            lay = _free_cost(60)
-            for _ in range(12):
-                lay[0, rng.randrange(60), rng.randrange(60)] = 100
-            for run in runs:
-                out = snap_run_cells(run, lay[0], None, 100, 1)
-                if out is None:
-                    continue
-                assert all(type(p[0]) is int and type(p[1]) is int
-                           for p in out)
-                assert (out[0][0], out[0][1]) == (run[0][0], run[0][1])
-                assert (out[-1][0], out[-1][1]) == (run[-1][0], run[-1][1])
-                assert polyline_wire(
-                    [(float(c), float(r)) for c, r, _ in out]) <= (
-                    polyline_wire(
-                        [(float(c), float(r)) for c, r, _ in run]) * 1.02
-                    + 1e-9)
-                for (ax, ay, _), (bx, by, _) in zip(out, out[1:]):
-                    assert _line_walkable(
-                        ax, ay, bx, by, lay[0], None, 100, 1, None, None)
-
-
-class TestSegWalkable:
-    def test_zero_length_free(self):
-        lay = _free_cost()
-        assert seg_walkable(5.0, 5.0, 5.0, 5.0, lay[0], None, 100, 0)
-
-    def test_zero_length_blocked(self):
-        lay = _free_cost()
-        lay[0, 5, 5] = 1  # blocked_layer hit (boolean mask semantics)
-        assert not seg_walkable(5.0, 5.0, 5.0, 5.0, lay[0], None, 100, 0,
-                                blocked_layer=lay[0].astype(bool))
 
 
 class TestTangentStubs:
@@ -306,60 +188,3 @@ class TestTangentStubs:
         out, pinned = self._call(model, [branch], cost=_free_cost(220))
         assert out is not None and len(pinned) == 1
 
-
-class TestParams:
-    def test_roundtrip(self):
-        p = RoutingParams(octilinear_snap=True)
-        q = RoutingParams.from_dict(p.to_dict())
-        assert q.octilinear_snap is True
-
-    def test_from_dict_drops_unknown(self):
-        q = RoutingParams.from_dict({"octilinear_snap": True, "nope": 1})
-        assert q.octilinear_snap is True
-
-    def test_non_bool_rejected(self):
-        with pytest.raises(ValueError):
-            RoutingParams.from_dict({"octilinear_snap": 1})
-        with pytest.raises(ValueError):
-            RoutingParams.from_dict({"octilinear_snap": "yes"})
-
-    def test_resolve_config_threads_snap(self):
-        cfg = resolve_config(2.0, RoutingParams(octilinear_snap=True))
-        assert cfg["octilinear_snap"] is True
-        cfg0 = resolve_config(2.0, RoutingParams())
-        assert cfg0["octilinear_snap"] is False
-
-
-@pytest.mark.unit
-def test_snap_off_is_byte_identical():
-    """snap=False skips the pass: same objects as the legacy call."""
-    cost = np.zeros((1, 40, 40), dtype=np.int16)
-    path = [(5, 5, 0), (10, 12, 0), (20, 12, 0), (25, 5, 0)]
-    a = smooth_branch_pieces(path, cost, octilinear_snap=False)
-    b = smooth_branch_pieces(path, cost)
-    assert a == b
-
-
-@pytest.mark.unit
-def test_snap_noop_on_exact_branch():
-    """Exact octilinear geometry through the real seam is untouched."""
-    cost = np.zeros((1, 40, 40), dtype=np.int16)
-    path = [(5, 5, 0), (15, 15, 0), (25, 5, 0)]
-    on, _ = smooth_branch_pieces(path, cost, octilinear_snap=True)
-    off, _ = smooth_branch_pieces(path, cost, octilinear_snap=False)
-    assert on == off
-
-
-@pytest.mark.unit
-def test_snap_damps_near_miss_branch():
-    """A near-miss bend through the real seam snaps to exact multiples."""
-    cost = np.zeros((1, 60, 60), dtype=np.int16)
-    path = [(2, 2, 0), (20, 4, 0), (40, 24, 0)]
-    on, _ = smooth_branch_pieces(path, cost, octilinear_snap=True)
-    heads = set()
-    for (ax, ay, _), (bx, by, _) in zip(on, on[1:]):
-        h = round(math.degrees(math.atan2(by - ay, bx - ax)) % 360 / 45) * 45 % 360
-        heads.add(h)
-    assert heads <= {0, 45, 90, 135, 180, 225, 270, 315}
-    assert polyline_wire([(float(c), float(r)) for c, r, _ in on]) <= (
-        polyline_wire([(float(c), float(r)) for c, r, _ in path]) * 1.02 + 1e-9)
