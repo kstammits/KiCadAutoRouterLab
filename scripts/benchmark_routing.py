@@ -222,11 +222,6 @@ def main() -> int:
                     help="JSON path (default docs/benchmarks/routing_<date>.json)")
     ap.add_argument("--svg", action=argparse.BooleanOptionalAction, default=True,
                     help="dump representative routed-board SVGs next to the JSON")
-    ap.add_argument("--pair", action="store_true",
-                    help="pair-joiner: seat the 8 longest parallel spans "
-                    "at uniform pitch (params pair_join_max=8)")
-    ap.add_argument("--spline", action="store_true",
-                    help="enable the Branch-B spline relax pass (A/B vs default)")
     ap.add_argument("--relax", action="store_true",
                     help="relax the pad-entry leg floor (A/B vs default)")
     ap.add_argument("--hot", action="store_true",
@@ -269,11 +264,6 @@ def main() -> int:
     print("warming up numba on minimal...", flush=True)
     warmup()
     params = bench_params()
-    if args.pair:
-        params.pair_join_max = 8
-    if args.spline:
-        params.spline_pass = True
-        print("spline relax ON (Branch-B A/B)", flush=True)
     if args.relax:
         params.pad_entry_relax = True
         print("pad-entry relax ON (Branch-A A/B)", flush=True)

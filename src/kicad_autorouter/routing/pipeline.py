@@ -102,7 +102,6 @@ from .obstacles import (
 )
 from .finish_routes import finish_routes
 from .lift import lift_and_rewrite
-from .pair import pair_and_rewrite
 from .reflow import reflow_and_rewrite
 from .refine import refine_routing, _tangle_groups, _refine_order
 from .viajog import viajog_and_rewrite
@@ -185,25 +184,6 @@ def route_nets(
         except RoutingCancelled:
             finished = replace(finished, cancelled=True)
         except Exception:  # noqa: BLE001 — route stands, reflow skipped
-            pass
-    if (
-        int(getattr(params, "pair_join_max", 0) or 0) > 0
-        and finished.pcb_tree is not None
-        and getattr(finished, "net_routes", None)
-    ):
-        # Stage F (opt-in pair-joiner): seat sustained parallel spans at
-        # uniform pitch and splice improved copper back into the tree.
-        # Never fails the route — any error keeps the finished copper; a
-        # cancel marks the result cancelled instead.
-        try:
-            finished = pair_and_rewrite(
-                finished, routing_grid, params,
-                extra_power_nets=extra_power_nets,
-                should_cancel=should_cancel,
-            )
-        except RoutingCancelled:
-            finished = replace(finished, cancelled=True)
-        except Exception:  # noqa: BLE001 — route stands, pair join skipped
             pass
     if (
         int(getattr(params, "viajog_max_nets", 0) or 0) > 0

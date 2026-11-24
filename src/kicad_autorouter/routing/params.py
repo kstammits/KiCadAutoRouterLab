@@ -114,33 +114,16 @@ class RoutingParams:
     # route_with_retry (refine relay, casualty repair, GND/signal shove).
     # False returns the trial-0 result untouched, so a clean board provably
     # costs one pass and recovery stays out of the UI path unless asked.
-    spline_pass: bool = False  # Branch-B curvature relax: Laplacian flow on
-    # smoothed runs before arc fitting (False = off, byte-identical). Pulls
-    # corners into broad bends through the same clearance gate; wire never
-    # grows (rejected moves keep the old point).
-    spline_iters: int = 8  # Relax passes per run (bounded, early-stops).
-    spline_step: float = 0.5  # Fraction toward the neighbors' midpoint per pass.
     allowed_layers: Optional[List[str]] = None  # Copper subset to route on (None = all stackup layers).
     # Enforced in route_nets: terminals on disallowed layers fail the net
     # with an explicit reason, and A* moves / via landings are confined to
     # the allowed subset via the grid shape. The grid itself is outer-only
     # (F.Cu/B.Cu); inner-layer entries validate but do not add routable
     # layers — inner-layer routing is not supported (see board_mode_spec).
-    pair_join_max: int = 0  # Pair-join attempts per route_nets call
-    # (longest sustained parallel span first, each net in at most one
-    # pair). The joiner is re-seated at pair_spacing_mm from the
-    # reference spine, kept iff gate-clean, within wire tolerance, and
-    # truly uniform. 0 disables joining (prior behavior, byte-identical).
-    pair_spacing_mm: float = 1.0  # Target river pitch (center-to-center)
-    pair_min_length_mm: float = 5.0  # Shortest joinable shared run
-    pair_wire_tolerance: float = 1.10  # Per-net wire cap for join adoption
     # Hot-veto experiment (all default-off / legacy behavior):
     # looser wire + shape gates so smoothers engage, plus a scoped
     # room-changed retry (Stage G). 0 / legacy values = byte-identical.
     polish_wire_tolerance: float = 1.10  # Polish rung + adoption wire cap
-    pair_uniform_tol_mm: float = 0.25  # Already-uniform bar (max |d-spacing|)
-    pair_max_sharp_gain: int = 0  # Extra sharp joints a join may buy when
-    # uniformity improves >=2x (0 = legacy no-new-sharps veto)
     # Parked-branch revival (all default-off / legacy behavior):
     # reflow (Stage E), G1 sweep pairs, chain sweeps, octilinear snap.
     # 0 / False = off, byte-identical.
@@ -243,17 +226,8 @@ class RoutingParams:
             "refine_seed": self.refine_seed,
             "retry_stages": self.retry_stages,
             "pad_entry_relax": self.pad_entry_relax,
-            "spline_pass": self.spline_pass,
-            "spline_iters": self.spline_iters,
-            "spline_step": self.spline_step,
             "allowed_layers": list(self.allowed_layers) if self.allowed_layers is not None else None,
-            "pair_join_max": self.pair_join_max,
-            "pair_spacing_mm": self.pair_spacing_mm,
-            "pair_min_length_mm": self.pair_min_length_mm,
-            "pair_wire_tolerance": self.pair_wire_tolerance,
             "polish_wire_tolerance": self.polish_wire_tolerance,
-            "pair_uniform_tol_mm": self.pair_uniform_tol_mm,
-            "pair_max_sharp_gain": self.pair_max_sharp_gain,
             "reflow_max_nets": self.reflow_max_nets,
             "reflow_wire_tolerance": self.reflow_wire_tolerance,
             "reflow_mean_hold": self.reflow_mean_hold,
@@ -298,9 +272,7 @@ class RoutingParams:
             "fanout_planes", "fanout_plane_vias_max",
             "refine_seeds", "refine_seed", "retry_stages",
             "pad_entry_relax",
-            "pair_join_max", "pair_spacing_mm", "pair_min_length_mm",
-            "pair_wire_tolerance", "polish_wire_tolerance",
-            "pair_uniform_tol_mm", "pair_max_sharp_gain",
+            "polish_wire_tolerance",
             "reflow_max_nets", "reflow_wire_tolerance",
             "reflow_mean_hold", "reflow_mean_eps",
             "g1_sweeps", "g1_max_wire_factor", "g1_max_wire_extra_cells",
@@ -312,7 +284,6 @@ class RoutingParams:
             "viajog_wire_tolerance", "viajog_window_mm",
             "lift_max_joints", "lift_dist_mm",
             "lift_wire_tolerance",
-            "spline_pass", "spline_iters", "spline_step",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
         if strict and unknown:
@@ -359,8 +330,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "max_attempts_per_net", "max_expansions", "max_expansions_per_net", "max_terminals_per_net",
         "piecemeal_chunk_terminals", "stitch_vias_max",
         "stitch_bridges_max", "fanout_plane_vias_max", "window_margin_cells", "window_retries",
-        "refine_seeds", "refine_seed", "pair_join_max",
-        "pair_max_sharp_gain",
+        "refine_seeds", "refine_seed",
         "reflow_max_nets", "sweep_chain_span", "splfit_span_edges",
         "viajog_max_nets",
         "lift_max_joints",
@@ -380,8 +350,6 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         raise ValueError("fanout_plane_vias_max is capped at 100k")
     if params.refine_seeds > 8:
         raise ValueError("refine_seeds is capped at 8 (each seed re-routes the set)")
-    if params.pair_max_sharp_gain > 10:
-        raise ValueError("pair_max_sharp_gain is capped at 10")
     if params.reflow_max_nets > 64:
         raise ValueError("reflow_max_nets is capped at 64 (worst-first ladder)")
     if params.viajog_max_nets > 64:
@@ -406,7 +374,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         or not 0.0 <= params.smooth_effort <= 3.0
     ):
         raise ValueError("smooth_effort must be a finite number in [0, 3]")
-    for name in ("pair_wire_tolerance", "polish_wire_tolerance",
+    for name in ("polish_wire_tolerance",
                  "reflow_wire_tolerance",
                  "viajog_wire_tolerance",
                  "lift_wire_tolerance"):
@@ -415,16 +383,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
                 or not math.isfinite(value)
                 or not 1.0 <= value <= 2.0):
             raise ValueError(f"{name} must be a finite number in [1.0, 2.0]")
-    if (
-        isinstance(params.pair_uniform_tol_mm, bool)
-        or not isinstance(params.pair_uniform_tol_mm, (int, float))
-        or not math.isfinite(params.pair_uniform_tol_mm)
-        or not 0.05 <= params.pair_uniform_tol_mm <= 2.0
-    ):
-        raise ValueError("pair_uniform_tol_mm must be a finite number in [0.05, 2.0]")
-    for name, lo, hi in (("pair_spacing_mm", 0.2, 5.0),
-                         ("pair_min_length_mm", 1.0, 50.0),
-                         ("g1_max_wire_factor", 1.0, 3.0),
+    for name, lo, hi in (("g1_max_wire_factor", 1.0, 3.0),
                          ("g1_max_wire_extra_cells", 0.0, 500.0),
                          ("sweep_chain_max_deg", 1.0, 45.0),
                          ("snap_max_wire_growth", 1.0, 2.0),
@@ -444,24 +403,11 @@ def _validate_routing_params(params: "RoutingParams") -> None:
     for name in (
         "run_drc", "debug", "stitch_gnd_vias", "strip_gnd_blockers",
         "corridor", "refill_zones", "fanout_planes", "arc_fillets",
-        "retry_stages", "spline_pass", "pad_entry_relax",
+        "retry_stages", "pad_entry_relax",
         "g1_sweeps", "octilinear_snap",
     ):
         if not isinstance(getattr(params, name), bool):
             raise ValueError(f"{name} must be a boolean")
-    if (
-        isinstance(params.spline_iters, bool)
-        or not isinstance(params.spline_iters, int)
-        or not 0 <= params.spline_iters <= 64
-    ):
-        raise ValueError("spline_iters must be an integer in [0, 64]")
-    if (
-        isinstance(params.spline_step, bool)
-        or not isinstance(params.spline_step, (int, float))
-        or not math.isfinite(params.spline_step)
-        or not 0.0 < params.spline_step <= 1.0
-    ):
-        raise ValueError("spline_step must be a finite number in (0, 1]")
     if not isinstance(params.net_widths, dict) or any(
         not isinstance(v, (int, float)) or isinstance(v, bool)
         or not math.isfinite(v) or v < 0

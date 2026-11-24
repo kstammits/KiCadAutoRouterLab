@@ -130,9 +130,6 @@ def smooth_cfg_kwargs(cfg: dict) -> dict:
     all forward the same keys. Missing keys default to off/legacy.
     """
     return {
-        "spline_pass": bool(cfg.get("spline_pass", False)),
-        "spline_iters": int(cfg.get("spline_iters", 8) or 0),
-        "spline_step": float(cfg.get("spline_step", 0.5) or 0.5),
         "end_leg_scale": float(1.0 if cfg.get("end_leg_scale") is None
                                else cfg.get("end_leg_scale")),
         "chain_span_edges": int(cfg.get("chain_span_edges", 0) or 0),
@@ -156,8 +153,6 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
                    fit_arcs: bool = False, max_radius_mm: float = 1.0,
                    min_leg_mm: float = 0.3, sample_mm: float = 0.05,
                    keep_min_radius_mm: float = 0.0,
-                   spline_pass: bool = False, spline_iters: int = 8,
-                   spline_step: float = 0.5,
                    end_leg_scale: float = 1.0,
                    chain_span_edges: int = 0,
                    chain_max_deg: float = 10.0,
@@ -241,9 +236,6 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
                 keep_min_radius_cells=(keep_min_radius_mm / res_mm
                                         if res_mm > 0 else 0.0),
                 timings=timings,
-                spline_pass=spline_pass,
-                spline_iters=int(spline_iters),
-                spline_step=float(spline_step),
                 end_leg_scale=float(1.0 if end_leg_scale is None else end_leg_scale),
                 chain_span_edges=int(chain_span_edges or 0),
                 chain_max_deg=float(chain_max_deg or 10.0),
