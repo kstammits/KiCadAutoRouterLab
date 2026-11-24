@@ -11,7 +11,7 @@ from .pad_geom import _pad_half_extent_mm, drill_radius_cells, pad_halo_radius_c
 from .marking import _mark_arc, _mark_edge_keepout, _mark_keepout, _mark_pad, _mark_track, _mark_via, _mark_zone, inside_board_mask, _mark_outside_board_blocked
 from .raster import _draw_line_blocked, _mark_circular_zone, disc_cells
 
-from .obstacle_costs import (BLOCKED, COURTYARD, EDGE_KEEPOUT, FANOUT_HALO_INNER, FANOUT_HALO_OUTER, FANOUT_HALO_STEEP, FREE, HIGH_COST, POUR, THT_EXCLUSION)
+from .obstacle_costs import (BLOCKED, CONGESTION_HALO, COURTYARD, EDGE_KEEPOUT, FANOUT_HALO_INNER, FANOUT_HALO_OUTER, FANOUT_HALO_STEEP, FREE, HIGH_COST, POUR, THT_EXCLUSION)
 
 
 
@@ -226,6 +226,68 @@ def build_fanout_cost(
             # Hard exclusion: foreign copper must keep clear of the via annulus + clearance + track half-width
             _mark_circular_zone(secondary[layer_idx], row, col, inner, THT_EXCLUSION)
     return secondary
+
+
+def build_congestion_cost(
+    model,
+    grid,
+    current_net: str,
+    future_nets,
+    clearance_mm: float = 0.2,
+    track_half_mm: float = 0.125,
+    apron_mm: float = 1.0,
+) -> np.ndarray:
+    """Soft halo grid over not-yet-routed nets' pads (space awareness).
+
+    Returns a ``(n_layers, H, W)`` int16 grid with ``CONGESTION_HALO``
+    stamped over each future pad's breakout apron: the clearance +
+    track-half ring *plus* ``apron_mm`` of surrounding room those nets
+    will need to escape when their turn comes. The apron (not the
+    tight ring) is the signal — the tight ring already carries the
+    stronger fanout halos, so stamping it again would be masked to
+    zero effect. Only pads whose net is in ``future_nets`` are
+    stamped; the current net's own pads are excluded (it is routing
+    now, not in the future); already-routed nets are excluded too
+    (their copper hard-blocks the cost grid).
+
+    Same oriented-pad stamping as :func:`build_fanout_cost`. The caller
+    scales by ``congestion_weight`` and max-combines with the fanout
+    secondary; the tier sits far below ``SECONDARY_BLOCKED`` so it
+    steers without ever trapping a route. Pure function of pads — no
+    board access beyond the model.
+    """
+    n_layers = len(grid.layers)
+    H, W = grid.height_cells, grid.width_cells
+    congestion = np.zeros((n_layers, H, W), dtype=np.int16)
+    res_mm = grid.resolution_mm
+    if res_mm <= 0:
+        return congestion
+    try:
+        future = set(future_nets or ())
+    except TypeError:
+        return congestion
+    future.discard(current_net)
+    if not future:
+        return congestion
+    margin_mm = clearance_mm + track_half_mm
+    apron_mm = margin_mm + max(0.0, float(apron_mm or 0.0))
+    for fp in model.footprints:
+        for pad in fp.pads:
+            if pad.net_name not in future:
+                continue
+            if pad.is_through_hole:
+                layers = tuple(range(n_layers))
+            else:
+                idx = grid.layer_to_idx.get(fp.layer)
+                layers = (idx,) if idx is not None else ()
+            for layer_idx in layers:
+                if layer_idx >= n_layers:
+                    continue
+                _stamp_pad_zone(
+                    congestion[layer_idx], grid, pad, apron_mm,
+                    CONGESTION_HALO,
+                )
+    return congestion
 
 
 def own_net_hard_cells(

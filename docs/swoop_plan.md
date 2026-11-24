@@ -511,3 +511,36 @@ smoothers beat each single stage; worst case on any board
 measured is a no-op, never a regression. Legacy byte-identical
 defaults are intentionally gone — the standard flow now finishes
 what it routes.
+
+## Space awareness, Phase 0: the prize (2026-11-24)
+
+Raw-copper order probe (`route_raw` under 5 seeded tangle-group
+orders, filed boards, no finishers): tube111 routes 50-51 of 63 per
+trial with **20 order victims** (routed in some trials, failed in
+others) and 3 never-routed (intrinsic — out of scope); union ever
+routed is 60. DCCF routes 50/50 in all trials (prize there is wire:
+3425-3603 spread, ~5%). Benchmark for the track: shrink tube111's
+disagreement set; score everything with the ratified balanced
+weights (bounty 50/net still outranks shape noise).
+Per-trial table banked at `/tmp/phase0_orders.json` (scratch).
+
+## Space awareness, Phase 1: congestion ships default-on (2026-11-24)
+
+Correction to the earlier verdict: the balanced scores are a rough
+guide, not a judge. `congestion_weight` prices not-yet-routed nets'
+breakout aprons as soft A* cost (max-combined into the per-net
+secondary, far below the hard gate — steers, never traps).
+tube111 filed: 50 -> 57 routed (+7: C2InCV, J1-Pad4, Q1-Pad2,
+R28/R30/R32-Pad1, incv_curr, outcv_curr; D3-Pad2 newly fails).
+DCCF: 50/50 both ways. The DCCF shape cost (more corners on the
+same 50 nets) is accepted: connected nets outrank pretty traces,
+and the gates held throughout (one w20 overprice caught loudly by
+the emit gate, never written). DRC marginals over pristine boards
+(tube111 171 / DCCF 212 pre-existing, mostly footprint+s/oil):
+congestion adds ~135/~77 KiCad clearance flags from detour copper
+running closer to our clearance model — review in the app's DRC
+overlay, same as the pre-existing pile. Before/after SVGs for the
+eye at /tmp/congestion_eye/ (tube111-before/after, dccf-before/
+after). Full suite 919 green. Dose stays 0.5 (w025 connects
+fewer, w10+ adds corners faster than it connects); 0 remains the
+off switch.

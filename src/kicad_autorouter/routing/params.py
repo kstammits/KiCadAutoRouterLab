@@ -68,6 +68,7 @@ class RoutingParams:
     # a part-less sliver to the pour connects nothing.
     pour_severance_weight: float = 30.0  # Soft cost for tracks severing a pour (0 disables)
     fanout_margin_mm: float = 0.0  # Extra steering push around foreign pads (soft outer halo + smoother corridor + reservation); 0 = DRC clearance only
+    congestion_weight: float = 0.5  # Space awareness: soft cost multiplier over not-yet-routed nets' pads (future breakout room); 0 disables. Scales the CONGESTION_HALO tier, still far below the hard gate.
     window_margin_cells: int = 32  # Initial A* bbox dilation around a pair (cells)
     window_growth: float = 2.0  # Search-window expansion factor per retry
     window_retries: int = 3  # Window attempts per pair (last = full board)
@@ -181,6 +182,7 @@ class RoutingParams:
             "stitch_min_island_mm2": self.stitch_min_island_mm2,
             "pour_severance_weight": self.pour_severance_weight,
             "fanout_margin_mm": self.fanout_margin_mm,
+            "congestion_weight": self.congestion_weight,
             "window_margin_cells": self.window_margin_cells,
             "window_growth": self.window_growth,
             "window_retries": self.window_retries,
@@ -224,7 +226,7 @@ class RoutingParams:
             "max_expansions_per_net", "max_terminals_per_net",
             "piecemeal_chunk_terminals",
             "stitch_gnd_vias", "strip_gnd_blockers", "stitch_vias_max", "stitch_bridges_max",
-            "stitch_bridge_max_mm", "stitch_bridge_width_mm", "stitch_min_island_mm2", "pour_severance_weight", "fanout_margin_mm",
+            "stitch_bridge_max_mm", "stitch_bridge_width_mm", "stitch_min_island_mm2", "pour_severance_weight", "fanout_margin_mm", "congestion_weight",
             "window_margin_cells", "window_growth", "window_retries",
             "corridor", "refill_zones", "allowed_layers",
             "arc_fillets", "arc_max_radius_mm", "arc_min_leg_mm",
@@ -338,7 +340,8 @@ def _validate_routing_params(params: "RoutingParams") -> None:
                          ("viajog_window_mm", 1.0, 20.0),
                          ("lift_dist_mm", 0.5, 5.0),
                          ("reflow_mean_hold", 0.5, 1.0),
-                         ("reflow_mean_eps", 1.0, 2.0)):
+                         ("reflow_mean_eps", 1.0, 2.0),
+                         ("congestion_weight", 0.0, 2.0)):
         value = getattr(params, name)
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or not lo <= value <= hi):

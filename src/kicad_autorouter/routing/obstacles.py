@@ -5,7 +5,8 @@ this module re-exports for existing importers.
 """
 from __future__ import annotations
 from .occupancy import (
-    build_occupancy_grid, build_fanout_cost, own_net_hard_cells,
+    build_occupancy_grid, build_fanout_cost, build_congestion_cost,
+    own_net_hard_cells,
     tht_drill_cells, build_via_block_mask, _build_tht_via_mask, _block_courtyard,
 )
 from .pad_geom import (

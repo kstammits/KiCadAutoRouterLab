@@ -7,7 +7,7 @@ from typing import Callable, Collection, Dict, List, Optional, Set, Tuple
 import numpy as np
 from ..board_model import BoardModel
 from .grid import RoutingGrid, board_to_grid, create_grid_from_model, grid_to_board, mm_to_cells
-from .obstacles import BLOCKED, FREE, ObstacleCache, bresenham_cells, build_fanout_cost, build_occupancy_grid, build_via_block_mask, drill_radius_cells, own_net_hard_cells, stamp_discs, stamp_square, static_fingerprint, tht_drill_cells, track_corridor_radius_cells, via_halo_radius_cells, _build_tht_via_mask, _mark_pad
+from .obstacles import BLOCKED, FREE, ObstacleCache, bresenham_cells, build_congestion_cost, build_fanout_cost, build_occupancy_grid, build_via_block_mask, drill_radius_cells, own_net_hard_cells, stamp_discs, stamp_square, static_fingerprint, tht_drill_cells, track_corridor_radius_cells, via_halo_radius_cells, _build_tht_via_mask, _mark_pad
 from .params import MAX_GRID_CELLS_TOTAL, RoutingParams, resolve_clearance, resolve_track_width
 from .router import SECONDARY_BLOCKED, SingleNetRouter, diagnose_attempts, CostMap
 from .router import RouteResult as NetRouteResult
@@ -146,6 +146,9 @@ def _setup_flight(
     pour_nets: Collection[str] = (),
     static_fp: Optional[int] = None,
     via_ok_tracker=None,  # run-level ViaOkTracker (None = legacy one-shot mask)
+    future_nets: Collection[str] = (),  # not-yet-routed nets (space
+    # awareness): soft halos over their pads steer the search around
+    # future breakout room. Empty (gap repair, single-flight) disables.
 ) -> _FlightSetup:
     """Build the per-net search context (code-motion from _route_one_net).
 
@@ -168,6 +171,22 @@ def _setup_flight(
         track_half_mm=width_mm / 2.0,
         extra_margin_mm=margin_mm,
     )
+    congestion_weight = max(
+        0.0, float(getattr(params, "congestion_weight", 0.0) or 0.0))
+    if congestion_weight > 0.0 and future_nets:
+        # Space awareness: price (never forbid) the breakout room of
+        # nets still waiting. Max-combine keeps the stronger steer where
+        # fanout halos overlap; far below SECONDARY_BLOCKED by
+        # construction, so the search can always pay through.
+        congestion = build_congestion_cost(
+            model, routing_grid, net_name, future_nets,
+            clearance_mm=resolve_clearance(model, params, net_name),
+            track_half_mm=width_mm / 2.0,
+        )
+        if congestion.any():
+            priced = (congestion.astype(np.int32)
+                      * congestion_weight).astype(np.int16)
+            secondary = np.maximum(secondary, priced)
     # Per-net router on the punched search grid: own THT drill
     # discs read FREE so free-hole hops beat adjacent vias. The
     # shared cost grid keeps every stamp for later nets.

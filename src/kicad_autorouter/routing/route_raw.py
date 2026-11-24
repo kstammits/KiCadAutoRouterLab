@@ -372,6 +372,15 @@ def route_raw(
             nets_routed += 1
             plane_done.add(net_name)
 
+    # Space-awareness order: the actual attempt sequence (power, then
+    # ground, then signal, minus plane-fanout pre-routes). Each net's
+    # future set is the sequence tail after it — nets still waiting
+    # whose breakout room the search prices (never forbids).
+    attempt_sequence = [n for n in
+                        (requested_power + requested_ground + requested_signal)
+                        if n not in plane_done]
+    completed: Set[str] = set(plane_done)
+
     def _route_one_net(net_name: str) -> bool:
         """Route one net with its resolved width/clearance + fanout halo.
 
@@ -455,6 +464,8 @@ def route_raw(
             extra_power_nets, corridors, corridor_min_thick, pour_nets,
             static_fp=batch_static_fp,
             via_ok_tracker=via_ok_tracker,
+            future_nets=[n for n in attempt_sequence
+                         if n not in completed and n != net_name],
         )
         width_mm = setup.width_mm
         width_map[net_name] = width_mm
@@ -635,6 +646,9 @@ def route_raw(
         try:
             return _route_one_net(net_name)
         finally:
+            # Attempted = no longer future, routed or not. Retries inside
+            # one call share the same future set by construction.
+            completed.add(net_name)
             delta = {}
             for k, v in timings.items():
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
