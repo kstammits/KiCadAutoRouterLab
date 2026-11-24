@@ -486,3 +486,28 @@ phases (80102e4 / 3a75b60 / 4bfc536 / e4afcde), ~99 tests removed
   lift's refit call out of its loop scope (NameError, caught as
   error:8 vetoes) — fixed, verified bit-identical before commit.
   The per-phase commits + pre-excision branch exist for rollback.
+
+## Productization: finishing smoothers into the standard flow (2026-11-24)
+
+Jargon out, good stages in. The gallery preset is dissolved (no
+combined preset; smoothers stay individually addressable), the
+shape-only lens is `shape_score`, and `museum` is gone from code
+(f968c78). History keeps its names: banked JSONs, ballot labels,
+and the sections above are the log.
+
+Wire-in: `viajog_max_nets` 0->8, `lift_max_joints` 0->8,
+`reflow_max_nets` 0->8 with `reflow_wire_tolerance` 1.10->1.40
+(the winner pair; base reflow_8 was flat). Pipeline stages
+already gate on >0, so no pipeline edits; 0 remains the off
+switch for all three. Full suite 914 green — triage was two
+default-pinning assertions (lift/reflow) updated to the new
+defaults, plus one reflow on-vs-off test re-isolated (its `off`
+leg now disables all three smoothers explicitly).
+
+Spot checks (new-default baseline rescored vs banked baselines,
+routed parity held in all): DCCF +270.1 (was lift_8 +182.44),
+s2 +374.7 (was viajog_8 +188.93 / reflow +165.77). Combined
+smoothers beat each single stage; worst case on any board
+measured is a no-op, never a regression. Legacy byte-identical
+defaults are intentionally gone — the standard flow now finishes
+what it routes.

@@ -124,20 +124,20 @@ class RoutingParams:
     # looser wire + shape gates so smoothers engage, plus a scoped
     # room-changed retry (Stage G). 0 / legacy values = byte-identical.
     polish_wire_tolerance: float = 1.10  # Polish rung + adoption wire cap
-    # Parked-branch revival (all default-off / legacy behavior):
-    # reflow (Stage E). 0 / False = off, byte-identical.
-    reflow_max_nets: int = 0  # Shape-reflow candidates per route_nets call
+    # Parked-branch revival (standard flow): reflow (Stage E) re-smooths
+    # the worst-shaped nets with roomier fillet rungs. 0 disables reflow.
+    reflow_max_nets: int = 8  # Shape-reflow candidates per route_nets call
     # (worst-first by the swoop scorer). 0 disables reflow.
-    reflow_wire_tolerance: float = 1.10  # Per-net wire cap for reflow adoption
+    reflow_wire_tolerance: float = 1.40  # Per-net wire cap for reflow adoption
     reflow_mean_hold: float = 0.99  # Mean-radius hold when sharps drop
     # (hot softens to 0.90: accept sharps-N removal with a smaller mean)
     reflow_mean_eps: float = 1.01  # Mean-radius growth bar at equal sharps
-    # Via-jog elimination (Stage H, all default-off / legacy behavior):
+    # Via-jog elimination (Stage H, standard flow):
     # repair hidden kinks across via layer changes. Touchbacks (trace
     # dives into a via and returns along the same line) are spliced out
-    # outright; general jogs get a via-local re-smooth. 0 = off,
-    # byte-identical.
-    viajog_max_nets: int = 0  # Candidate nets per route_nets call
+    # outright; general jogs get a via-local re-smooth. 0 disables the
+    # stage entirely.
+    viajog_max_nets: int = 8  # Candidate nets per route_nets call
     # (worst-first by via-jog count). 0 disables the stage entirely.
     viajog_min_deg: float = 30.0  # Repair threshold: only jogs breaking
     # at least this hard (degrees) are attempted
@@ -147,7 +147,7 @@ class RoutingParams:
     viajog_window_mm: float = 5.0  # Look distance around the via: branch
     # waypoints within this path distance (mm) of the via form the
     # repair window, so nearby copper is in scope for the splice
-    lift_max_joints: int = 0  # Corner lifts per route_nets call
+    lift_max_joints: int = 8  # Corner lifts per route_nets call
     # (worst-first by kink angle). 0 disables the stage entirely.
     lift_dist_mm: float = 2.0  # Max outward lift of the corner
     # (largest lift attempted first; the wire cap is the backstop)

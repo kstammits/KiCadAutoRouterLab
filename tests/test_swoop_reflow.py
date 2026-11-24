@@ -96,7 +96,7 @@ class TestParams:
 
     def test_from_dict_drops_unknown(self):
         q = RoutingParams.from_dict({"reflow_max_nets": 3, "nope": 1})
-        assert (q.reflow_max_nets, q.reflow_wire_tolerance) == (3, 1.10)
+        assert (q.reflow_max_nets, q.reflow_wire_tolerance) == (3, 1.40)
 
     def test_rejects(self):
         for bad in ({"reflow_max_nets": -1}, {"reflow_max_nets": True},
@@ -138,8 +138,10 @@ def test_on_mode_never_regresses_routability():
     """Reflow on a sharp net: still routed, wire within tolerance,
     never sharper than the incoming copper."""
     from kicad_autorouter.routing.swoop import score_result_pieces
-    off = _route("C1OutCVLED")
-    on = _route("C1OutCVLED", reflow_max_nets=8)
+    off = _route("C1OutCVLED", reflow_max_nets=0, viajog_max_nets=0,
+                 lift_max_joints=0)
+    on = _route("C1OutCVLED", reflow_max_nets=8, viajog_max_nets=0,
+                lift_max_joints=0)
     assert on.total_wire_mm <= off.total_wire_mm * 1.10 + 1e-9
     res_mm = 0.5
     after = score_result_pieces(
