@@ -152,6 +152,10 @@ def candidates() -> list[tuple[str, dict]]:
                          "viajog_min_deg": 45.0}),
         ("viajog_win10", {"viajog_max_nets": 8,
                          "viajog_window_mm": 10.0}),
+        ("viajog_16", {"viajog_max_nets": 16}),
+        ("viajog_32", {"viajog_max_nets": 32}),
+        ("viajog_32_tol1.5", {"viajog_max_nets": 32,
+                              "viajog_wire_tolerance": 1.50}),
         ("congestion_w025", {"congestion_weight": 0.25}),
         ("congestion_w05", {"congestion_weight": 0.5}),
         ("congestion_w10", {"congestion_weight": 1.0}),
@@ -159,6 +163,14 @@ def candidates() -> list[tuple[str, dict]]:
         ("lift_4", {"lift_max_joints": 4}),
         ("lift_8", {"lift_max_joints": 8}),
         ("lift_far", {"lift_max_joints": 8, "lift_dist_mm": 4.0}),
+        ("lift_16", {"lift_max_joints": 16}),
+        ("lift_32", {"lift_max_joints": 32}),
+        ("lift_32_tol2.0", {"lift_max_joints": 32,
+                            "lift_wire_tolerance": 2.00}),
+        ("reflow_16", {"reflow_max_nets": 16}),
+        ("reflow_32", {"reflow_max_nets": 32}),
+        ("reflow_32_tol1.7", {"reflow_max_nets": 32,
+                              "reflow_wire_tolerance": 1.70}),
     ]
     return C
 

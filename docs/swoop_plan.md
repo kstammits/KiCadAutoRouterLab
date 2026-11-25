@@ -544,3 +544,17 @@ eye at /tmp/congestion_eye/ (tube111-before/after, dccf-before/
 after). Full suite 919 green. Dose stays 0.5 (w025 connects
 fewer, w10+ adds corners faster than it connects); 0 remains the
 off switch.
+
+## Heavy finishing doses: lift 32, viajog 16 default-on (2026-11-24)
+
+Full heavy sweep (16/32 + one tolerance step each, 5 boards):
+16 is the knee for via-jog (all 32s identical, all 9 tol-ups flat);
+lift_32 wins on filed (+3.5) and DCCF (+42.9: 12 fewer sharps, 26
+more arcs); reflow saturates at 8 everywhere; s2 flat everywhere.
+Routed counts flat on every rung (no losses). Cost ~5s per heavy
+candidate. Defaults now lift_max_joints 32, viajog_max_nets 16.
+Combined-defaults spot check vs banked baselines: DCCF +76.3,
+filed tube111 +366.4 (routed +7 from congestion era), parity held.
+Full suite 920 green. One flag: the 10-candidate single-process s3
+run hung past 30 min while the same candidates finished in small
+batches (~45s each) — cause unknown; run heavy boards in batches.

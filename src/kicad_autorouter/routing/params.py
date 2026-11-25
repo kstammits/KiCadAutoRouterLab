@@ -137,7 +137,7 @@ class RoutingParams:
     # dives into a via and returns along the same line) are spliced out
     # outright; general jogs get a via-local re-smooth. 0 disables the
     # stage entirely.
-    viajog_max_nets: int = 8  # Candidate nets per route_nets call
+    viajog_max_nets: int = 16  # Candidate nets per route_nets call
     # (worst-first by via-jog count). 0 disables the stage entirely.
     viajog_min_deg: float = 30.0  # Repair threshold: only jogs breaking
     # at least this hard (degrees) are attempted
@@ -147,7 +147,7 @@ class RoutingParams:
     viajog_window_mm: float = 5.0  # Look distance around the via: branch
     # waypoints within this path distance (mm) of the via form the
     # repair window, so nearby copper is in scope for the splice
-    lift_max_joints: int = 8  # Corner lifts per route_nets call
+    lift_max_joints: int = 32  # Corner lifts per route_nets call
     # (worst-first by kink angle). 0 disables the stage entirely.
     lift_dist_mm: float = 2.0  # Max outward lift of the corner
     # (largest lift attempted first; the wire cap is the backstop)
