@@ -615,3 +615,10 @@ count; the dose curve is flat-to-worse past 0.05.)
 DCCF 0.10 closes the dosage (same-baseline: -67.6 = 30 sharps,
 9 jogs, +95.7mm wire vs 0.05's -32.5). Routed 50/50 at all doses.
 0.10 doubles the price for nothing — 0.05 stands as the default.
+
+DCCF 0.20 closes the via_keep-away dosage: routed 49/50 (O4 fails,
+expansion budget exhausted — bigger halos cost search room until a
+net can't fit at all). 0.20 vs same-baseline: -111 (-50 bounty,
+-26 sharps, -9 jogs); vs 0.05: -78.6. Dose ladder complete:
+0.0 hold / 0.05 holds + DRC improves / 0.10 holds at double shape
+cost / 0.20 loses a net. Default 0.05 confirmed (already shipped).
