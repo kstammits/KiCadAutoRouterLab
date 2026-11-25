@@ -611,3 +611,7 @@ crossings ~7->4, unconnected 14->17 (noise). Smallest effective
 dose ships: default 0.05. Full suite 924 green. (0.10 DCCF run not
 needed: tube111 shows it doubles shape cost for the same routed
 count; the dose curve is flat-to-worse past 0.05.)
+
+DCCF 0.10 closes the dosage (same-baseline: -67.6 = 30 sharps,
+9 jogs, +95.7mm wire vs 0.05's -32.5). Routed 50/50 at all doses.
+0.10 doubles the price for nothing — 0.05 stands as the default.
