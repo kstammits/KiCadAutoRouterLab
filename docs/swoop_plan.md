@@ -600,3 +600,14 @@ session, not a margin tweak.
 Fresh s4 placement (seed 4, legal) routed 58/63, DRC: 0 crossings,
 3 marginal shorts (2 share one GND stitch via) — the placement
 pipeline + current defaults is the clean product path.
+
+## Via keep-away default 0.05 (2026-11-25)
+
+Dosage (new weights): tube111 holds 57/63 at 0.05 and 0.10
+(+34/+39 sharps — accepted shape cost); DCCF holds 50/50 at 0.05
+(+7% time, +21% expansions, +14/+9 shape). KiCad DRC at 0.05 vs 0:
+156 vs 159 violations, shorts 24->19, clearance 18->16,
+crossings ~7->4, unconnected 14->17 (noise). Smallest effective
+dose ships: default 0.05. Full suite 924 green. (0.10 DCCF run not
+needed: tube111 shows it doubles shape cost for the same routed
+count; the dose curve is flat-to-worse past 0.05.)

@@ -6,8 +6,8 @@ from kicad_autorouter.routing.pad_geom import via_halo_radius_cells
 from kicad_autorouter.routing.params import RoutingParams
 
 
-def test_default_zero_legacy_behavior():
-    assert RoutingParams().via_clearance_extra_mm == 0.0
+def test_default_is_small_positive_keep_away():
+    assert RoutingParams().via_clearance_extra_mm == 0.05
 
 
 def test_halo_grows_with_extra():

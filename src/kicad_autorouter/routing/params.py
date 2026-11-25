@@ -30,7 +30,7 @@ class RoutingParams:
     clearance_mm: float = 0.21        # Default clearance between tracks (0.2 rule + 0.01 safety)
     via_size_mm: float = 0.8          # Via outer diameter
     via_drill_mm: float = 0.4         # Via drill diameter
-    via_clearance_extra_mm: float = 0.0  # Extra keep-away around via copper (fabricator tolerance distrust); added to every via halo. 0 = legacy behavior.
+    via_clearance_extra_mm: float = 0.05  # Extra keep-away around via copper (fabricator tolerance distrust); added to every via halo. 0 = legacy behavior.
     max_attempts_per_net: int = 5     # Retry attempts per net (advance-gated: no-progress retries fail fast, so idle extra attempts cost nothing)
     run_drc: bool = False             # Run DRC after routing (slow)
     debug: bool = False               # Enable debug output (cost grid, search frontier)
