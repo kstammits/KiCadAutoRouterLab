@@ -87,6 +87,7 @@ def finish_routes(
             max_bridges=params.stitch_bridges_max,
             max_bridge_mm=params.stitch_bridge_max_mm,
             min_island_mm2=params.stitch_min_island_mm2,
+            via_extra_mm=params.via_clearance_extra_mm,
         )
         for sv in plan.vias:
             vias.append(OutputVia(

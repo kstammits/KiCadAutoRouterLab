@@ -156,6 +156,8 @@ def candidates() -> list[tuple[str, dict]]:
         ("viajog_32", {"viajog_max_nets": 32}),
         ("viajog_32_tol1.5", {"viajog_max_nets": 32,
                               "viajog_wire_tolerance": 1.50}),
+        ("viaclear_05", {"via_clearance_extra_mm": 0.05}),
+        ("viaclear_10", {"via_clearance_extra_mm": 0.10}),
         ("congestion_w025", {"congestion_weight": 0.25}),
         ("congestion_w05", {"congestion_weight": 0.5}),
         ("congestion_w10", {"congestion_weight": 1.0}),

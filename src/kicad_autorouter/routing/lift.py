@@ -325,6 +325,7 @@ def _lift_attempt(
         clearance_mm=clearance_mm,
         track_half_mm=track_half_mm,
         extra_margin_mm=margin_mm,
+        via_extra_mm=float(getattr(params, "via_clearance_extra_mm", 0.0) or 0.0),
     )
     blocked: np.ndarray = secondary >= SECONDARY_BLOCKED
     if multi_region and region_masks:
@@ -346,7 +347,8 @@ def _lift_attempt(
     clearance_radius = track_corridor_radius_cells(
         width_mm, clearance_mm + margin_mm, res_mm)
     via_radius = via_halo_radius_cells(
-        params.via_size_mm, clearance_mm, track_half_mm, res_mm)
+        params.via_size_mm, clearance_mm, track_half_mm, res_mm,
+        extra_mm=float(getattr(params, "via_clearance_extra_mm", 0.0) or 0.0))
     for other, result in cur.items():
         if other == joint["net"]:
             continue
@@ -360,7 +362,8 @@ def _lift_attempt(
                 float(other_width), clearance_mm + margin_mm, res_mm),
             via_clearance_cells=via_halo_radius_cells(
                 params.via_size_mm, clearance_mm,
-                float(other_width) / 2.0, res_mm),
+                float(other_width) / 2.0, res_mm,
+                extra_mm=float(getattr(params, "via_clearance_extra_mm", 0.0) or 0.0)),
         )
     try:
         terminals = _terminals_for_net(
@@ -530,7 +533,8 @@ def joint_lift(
         ripped = _rip_up_nets_from_model(model, pool)
         base = build_occupancy_grid(
             ripped, routing_grid,
-            default_clearance_mm=params.clearance_mm)
+            default_clearance_mm=params.clearance_mm,
+            via_extra_mm=params.via_clearance_extra_mm)
         region_masks = _board_region_masks(ripped, routing_grid)
     except Exception:
         report["skipped"] = len(joints)

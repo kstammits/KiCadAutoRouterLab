@@ -30,6 +30,7 @@ class RoutingParams:
     clearance_mm: float = 0.21        # Default clearance between tracks (0.2 rule + 0.01 safety)
     via_size_mm: float = 0.8          # Via outer diameter
     via_drill_mm: float = 0.4         # Via drill diameter
+    via_clearance_extra_mm: float = 0.0  # Extra keep-away around via copper (fabricator tolerance distrust); added to every via halo. 0 = legacy behavior.
     max_attempts_per_net: int = 5     # Retry attempts per net (advance-gated: no-progress retries fail fast, so idle extra attempts cost nothing)
     run_drc: bool = False             # Run DRC after routing (slow)
     debug: bool = False               # Enable debug output (cost grid, search frontier)
@@ -164,6 +165,7 @@ class RoutingParams:
             "clearance_mm": self.clearance_mm,
             "via_size_mm": self.via_size_mm,
             "via_drill_mm": self.via_drill_mm,
+            "via_clearance_extra_mm": self.via_clearance_extra_mm,
             "max_attempts_per_net": self.max_attempts_per_net,
             "run_drc": self.run_drc,
             "debug": self.debug,
@@ -221,7 +223,7 @@ class RoutingParams:
         valid_keys = {
             "grid_resolution_mm", "margin_mm", "via_cost_mm",
             "track_width_mm", "power_width_mm", "clearance_mm", "via_size_mm",
-            "via_drill_mm", "max_attempts_per_net", "run_drc", "debug",
+            "via_drill_mm", "via_clearance_extra_mm", "max_attempts_per_net", "run_drc", "debug",
             "net_widths", "heuristic_weight", "max_expansions",
             "max_expansions_per_net", "max_terminals_per_net",
             "piecemeal_chunk_terminals",
@@ -341,7 +343,8 @@ def _validate_routing_params(params: "RoutingParams") -> None:
                          ("lift_dist_mm", 0.5, 5.0),
                          ("reflow_mean_hold", 0.5, 1.0),
                          ("reflow_mean_eps", 1.0, 2.0),
-                         ("congestion_weight", 0.0, 2.0)):
+                         ("congestion_weight", 0.0, 2.0),
+                         ("via_clearance_extra_mm", 0.0, 0.5)):
         value = getattr(params, name)
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or not lo <= value <= hi):

@@ -290,6 +290,7 @@ def _verify_stitch_via(
     layers: Tuple[str, ...],
     clearance_mm: float,
     hole_clearance_mm: float = 0.25,
+    via_extra_mm: float = 0.0,
 ) -> bool:
     """Fast DRC-like check for a candidate stitch via.
 
@@ -321,8 +322,9 @@ def _verify_stitch_via(
             if same_net:
                 continue
             pad_outer = max(pad.size_mm) / 2.0
-            # Clearance check: via annulus + clearance vs pad copper/hole.
-            if pt.distance(pad_pt) < via_outer + clearance_mm + pad_outer:
+            # Clearance check: via annulus + clearance + explicit via
+            # keep-away vs pad copper/hole.
+            if pt.distance(pad_pt) < via_outer + clearance_mm + via_extra_mm + pad_outer:
                 return False
 
     for via in model.vias:
@@ -334,7 +336,7 @@ def _verify_stitch_via(
         if via.net_name is not None and via.net_name == net_name:
             continue
         # Via-to-via annulus clearance (foreign or net-less only).
-        if pt.distance(via_pt) < via_outer + clearance_mm + via.size_mm / 2.0:
+        if pt.distance(via_pt) < via_outer + clearance_mm + via_extra_mm + via.size_mm / 2.0:
             return False
 
     # Analytic check against foreign tracks on the via's layers.
@@ -346,7 +348,7 @@ def _verify_stitch_via(
         if _seg_dist_mm(x_mm, y_mm,
                         float(track.start.x_mm), float(track.start.y_mm),
                         float(track.end.x_mm), float(track.end.y_mm)) < \
-                via_outer + clearance_mm + track.width_mm / 2.0:
+                via_outer + clearance_mm + via_extra_mm + track.width_mm / 2.0:
             return False
 
     return True
@@ -363,6 +365,7 @@ def plan_stitches(
     max_bridges: int = 16,
     max_bridge_mm: float = 30.0,
     min_island_mm2: float = 2.0,
+    via_extra_mm: float = 0.0,
 ) -> StitchPlan:
     """Join pour islands within each board region (never across regions).
 
@@ -490,7 +493,7 @@ def plan_stitches(
         foreign = {layer: _foreign_mask(model, grid, net_name, layer, 0.0,
                                             include_drills=False)
                    for layer in layers}
-        annulus = mm_to_cells(size_mm / 2.0 + clearance_mm, res)
+        annulus = mm_to_cells(size_mm / 2.0 + clearance_mm + via_extra_mm, res)
         foreign_dil = {layer: ndimage.binary_dilation(foreign[layer], iterations=annulus)
                        for layer in layers}
         clear = {layer: copper[layer] & ~foreign_dil[layer] for layer in layers}
@@ -573,7 +576,8 @@ def plan_stitches(
                             # Fast DRC-like verification before committing
                             if _verify_stitch_via(model, grid, net_name, x_mm, y_mm,
                                                   size_mm, drill_mm, layers,
-                                                  clearance_mm, hole_clearance_mm):
+                                                  clearance_mm, hole_clearance_mm,
+                                                  via_extra_mm):
                                 all_vias.append(Via(
                                     position=Point(x_mm, y_mm),
                                     size_mm=size_mm, drill_mm=drill_mm,

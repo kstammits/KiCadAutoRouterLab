@@ -61,16 +61,18 @@ def via_halo_radius_cells(
     clearance_mm: float,
     track_half_mm: float,
     res_mm: float,
+    extra_mm: float = 0.0,
 ) -> int:
     """Halo radius in cells covering via copper + clearance + track half-width.
 
     A drilled via is an annulus of ``via_size_mm`` OD plus manufacturing
     tolerance; foreign copper must keep ``clearance_mm + track_half_mm``
-    beyond the annulus edge. Same formula as pads (half-extent +
-    clearance + track half), so it delegates.
+    beyond the annulus edge. ``extra_mm`` adds explicit keep-away
+    (fabricator tolerance distrust) on top. Same formula as pads
+    (half-extent + clearance + track half), so it delegates.
     """
     return pad_halo_radius_cells(
-        via_size_mm / 2.0, clearance_mm, track_half_mm, res_mm)
+        via_size_mm / 2.0, clearance_mm + extra_mm, track_half_mm, res_mm)
 
 
 def track_corridor_radius_cells(

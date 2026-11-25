@@ -170,6 +170,7 @@ def _setup_flight(
         clearance_mm=resolve_clearance(model, params, net_name),
         track_half_mm=width_mm / 2.0,
         extra_margin_mm=margin_mm,
+        via_extra_mm=float(getattr(params, "via_clearance_extra_mm", 0.0) or 0.0),
     )
     congestion_weight = max(
         0.0, float(getattr(params, "congestion_weight", 0.0) or 0.0))
@@ -224,6 +225,7 @@ def _setup_flight(
     router.via_clearance_cells = via_halo_radius_cells(
         params.via_size_mm, clearance_mm, width_mm / 2.0,
         params.grid_resolution_mm,
+        extra_mm=float(getattr(params, "via_clearance_extra_mm", 0.0) or 0.0),
     )
     # The window must admit at least a halo-width detour around both
     # terminals, or every pair pays a growth retry.
@@ -244,6 +246,7 @@ def _setup_flight(
     _verify_own = own_net_hard_cells(
         model, routing_grid, net_name,
         clearance_mm=clearance_mm, track_half_mm=width_mm / 2.0,
+        via_extra_mm=float(getattr(params, "via_clearance_extra_mm", 0.0) or 0.0),
     )
     try:
         _verify_vias_fp = hash(tuple(model.vias))

@@ -21,6 +21,7 @@ def build_occupancy_grid(
     net_class_clearance: dict = None,
     default_clearance_mm: float = 0.2,
     skip_copper: bool = False,
+    via_extra_mm: float = 0.0,
 ) -> np.ndarray:
     """Build occupancy cost grid from board model.
 
@@ -83,7 +84,7 @@ def build_occupancy_grid(
                 # We don't have net class info here, but track half-width is used for halo
                 # The actual track width will be resolved later during routing
                 pass
-            _mark_via(cost_grid, grid, via, clearance_mm=clearance_mm, track_half_mm=track_width_mm / 2.0)
+            _mark_via(cost_grid, grid, via, clearance_mm=clearance_mm, track_half_mm=track_width_mm / 2.0, via_extra_mm=via_extra_mm)
 
     # 5. Zones (copper pours) -> blocked on their layer
     for zone in model.zones:
@@ -113,6 +114,7 @@ def build_fanout_cost(
     clearance_mm: float = 0.2,
     track_half_mm: float = 0.125,
     extra_margin_mm: float = 0.0,
+    via_extra_mm: float = 0.0,
 ) -> np.ndarray:
     """Build the per-net secondary (fanout) cost grid for ``current_net``.
 
@@ -218,7 +220,8 @@ def build_fanout_cost(
         else:
             layers = tuple(range(n_layers))
         inner = via_halo_radius_cells(
-            via.size_mm, clearance_mm, track_half_mm, res_mm
+            via.size_mm, clearance_mm, track_half_mm, res_mm,
+            extra_mm=via_extra_mm,
         )
         for layer_idx in layers:
             if layer_idx >= n_layers:
@@ -296,6 +299,7 @@ def own_net_hard_cells(
     net_name: str,
     clearance_mm: float,
     track_half_mm: float,
+    via_extra_mm: float = 0.0,
 ) -> np.ndarray:
     """Boolean ``(n_layers, H, W)`` hard-exclusion cells of one net's own pads/vias.
 
@@ -342,7 +346,8 @@ def own_net_hard_cells(
         else:
             layers = tuple(range(n_layers))
         inner = via_halo_radius_cells(
-            via.size_mm, clearance_mm, track_half_mm, res_mm
+            via.size_mm, clearance_mm, track_half_mm, res_mm,
+            extra_mm=via_extra_mm,
         )
         for layer_idx in layers:
             if layer_idx >= n_layers:

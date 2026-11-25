@@ -48,21 +48,24 @@ class ObstacleCache:
         grid,
         clearance_mm: float = 0.2,
         track_half_mm: float = 0.125,
+        via_extra_mm: float = 0.0,
     ) -> np.ndarray:
         """Return the base occupancy grid for this model/grid/params.
 
         Rebuilds from scratch on a key miss (new board, grid, clearance,
-        or footprint/zone/outline change); otherwise stamps added copper
+        via-extra, or footprint/zone/outline change); otherwise stamps added copper
         in place and recomputes only the bbox union of removed copper.
         """
         fingerprint = static_fingerprint(model)
-        key = (grid, float(clearance_mm), float(track_half_mm), fingerprint)
+        key = (grid, float(clearance_mm), float(track_half_mm),
+               float(via_extra_mm), fingerprint)
         entry = self._lookup(key)
         if entry is None:
             entry = _ObstacleEntry(
                 grid=grid,
                 clearance_mm=clearance_mm,
                 track_half_mm=track_half_mm,
+                via_extra_mm=via_extra_mm,
                 fingerprint=fingerprint,
                 model=model,
             )
@@ -104,6 +107,7 @@ class _ObstacleEntry:
         "grid",
         "clearance_mm",
         "track_half_mm",
+        "via_extra_mm",
         "fingerprint",
         "static",
         "base",
@@ -114,7 +118,8 @@ class _ObstacleEntry:
         "via_ok_memo",
     )
 
-    def __init__(self, grid, clearance_mm, track_half_mm, fingerprint, model):
+    def __init__(self, grid, clearance_mm, track_half_mm, fingerprint,
+                 model, via_extra_mm: float = 0.0):
         self.grid = grid
         # Quantize like build_occupancy_grid (ceil to cells * res) so
         # copper stamps match a fresh rebuild exactly. At coarse grids a
@@ -128,6 +133,7 @@ class _ObstacleEntry:
             quantized = clearance_mm
         self.clearance_mm = quantized
         self.track_half_mm = track_half_mm
+        self.via_extra_mm = max(0.0, float(via_extra_mm or 0.0))
         self.fingerprint = fingerprint
         self.static = build_occupancy_grid(
             model, grid,
@@ -161,11 +167,13 @@ class _ObstacleEntry:
         self._recompute_removed(removed)
 
     def _add_item(self, item) -> None:
-        rec = _copper_bbox(item, self.grid, self.clearance_mm)
+        rec = _copper_bbox(item, self.grid, self.clearance_mm,
+                           self.via_extra_mm)
         if rec is None:
             return
         r0, r1, c0, c1, _layers = rec
-        _stamp_copper_full(self.base, self.grid, item, self.clearance_mm)
+        _stamp_copper_full(self.base, self.grid, item, self.clearance_mm,
+                           self.via_extra_mm)
         self.items[item] = (r0, r1, c0, c1)
         for br in range(r0 // _CACHE_BIN_CELLS, r1 // _CACHE_BIN_CELLS + 1):
             for bc in range(c0 // _CACHE_BIN_CELLS, c1 // _CACHE_BIN_CELLS + 1):
@@ -188,7 +196,8 @@ class _ObstacleEntry:
             self.base[:] = self.static
             for item in self.items:
                 _stamp_copper_full(
-                    self.base, self.grid, item, self.clearance_mm
+                    self.base, self.grid, item, self.clearance_mm,
+                    self.via_extra_mm,
                 )
             self._rebuild_bins()
             return
@@ -204,6 +213,7 @@ class _ObstacleEntry:
                         _stamp_copper_region(
                             scratch, self.grid, item,
                             self.clearance_mm, r0, c0,
+                            self.via_extra_mm,
                         )
         self.base[:, r0:r1 + 1, c0:c1 + 1] = scratch
         # Drop stale (removed-item) refs in the touched bins.
@@ -218,7 +228,8 @@ class _ObstacleEntry:
 
     def _bbox_of(self, item):
         # Removed items keep no record; recompute the (cheap) analytic box.
-        return _copper_bbox(item, self.grid, self.clearance_mm)[:4]
+        return _copper_bbox(item, self.grid, self.clearance_mm,
+                            self.via_extra_mm)[:4]
 
     def _rebuild_bins(self) -> None:
         """Re-index every registered item (after a full recomposite)."""
@@ -259,7 +270,7 @@ def _copper_items(model):
     return set(model.tracks) | set(model.arcs) | set(model.vias)
 
 
-def _copper_bbox(item, grid, clearance_mm):
+def _copper_bbox(item, grid, clearance_mm, via_extra_mm: float = 0.0):
     """Superset ``(r0, r1, c0, c1, layers)`` of stamped cells, or None.
 
     Covers exactly what ``_mark_track``/``_mark_arc``/``_mark_via`` would
@@ -285,7 +296,8 @@ def _copper_bbox(item, grid, clearance_mm):
         return (r0, r1_, c0, c1_, layers)
     if isinstance(item, Via):
         radius = via_halo_radius_cells(
-            item.size_mm, clearance_mm, 0.125, res)
+            item.size_mm, clearance_mm, 0.125, res,
+            extra_mm=via_extra_mm)
         col, row = board_to_grid(grid, item.position.x_mm, item.position.y_mm)
         if getattr(item, "layers", ()):
             targets = [
@@ -329,7 +341,8 @@ def _copper_bbox(item, grid, clearance_mm):
     return None
 
 
-def _stamp_copper_full(layer_grid, grid, item, clearance_mm) -> None:
+def _stamp_copper_full(layer_grid, grid, item, clearance_mm,
+                       via_extra_mm: float = 0.0) -> None:
     """Stamp one copper item on a full-shape grid (same as a fresh build)."""
     if isinstance(item, Track):
         _mark_track(layer_grid, grid, item, clearance_mm)
@@ -337,12 +350,13 @@ def _stamp_copper_full(layer_grid, grid, item, clearance_mm) -> None:
         _mark_arc(layer_grid, grid, item, clearance_mm)
     elif isinstance(item, Via):
         _mark_via(layer_grid, grid, item, clearance_mm=clearance_mm,
-                  track_half_mm=0.125)
+                  track_half_mm=0.125, via_extra_mm=via_extra_mm)
 
 
 
 
-def _stamp_copper_region(tile, grid, item, clearance_mm, ro, co) -> None:
+def _stamp_copper_region(tile, grid, item, clearance_mm, ro, co,
+                         via_extra_mm: float = 0.0) -> None:
     """Region-local twin of the ``_mark_*`` copper stampers.
 
     Stamps the same cells as :func:`_stamp_copper_full` restricted to the
@@ -371,7 +385,8 @@ def _stamp_copper_region(tile, grid, item, clearance_mm, ro, co) -> None:
         return
     if isinstance(item, Via):
         radius = via_halo_radius_cells(
-            item.size_mm, clearance_mm, 0.125, res)
+            item.size_mm, clearance_mm, 0.125, res,
+            extra_mm=via_extra_mm)
         col, row = board_to_grid(grid, item.position.x_mm, item.position.y_mm)
         if getattr(item, "layers", ()):
             targets = [

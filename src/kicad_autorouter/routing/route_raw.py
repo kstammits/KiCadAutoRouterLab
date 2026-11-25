@@ -216,6 +216,7 @@ def route_raw(
             model, routing_grid,
             clearance_mm=params.clearance_mm,
             track_half_mm=params.track_width_mm / 2.0,
+            via_extra_mm=params.via_clearance_extra_mm,
         )
         timings["occupancy_s"] = time.perf_counter() - t_occ
         timings["occupancy_cached"] = (
@@ -229,11 +230,11 @@ def route_raw(
         len(routing_grid.layers), routing_grid.height_cells, routing_grid.width_cells
     ):
         t_occ = time.perf_counter()
-        cost_grid = build_occupancy_grid(model, routing_grid, default_clearance_mm=params.clearance_mm)
+        cost_grid = build_occupancy_grid(model, routing_grid, default_clearance_mm=params.clearance_mm, via_extra_mm=params.via_clearance_extra_mm)
         timings["occupancy_s"] = time.perf_counter() - t_occ
     else:
         t_occ = time.perf_counter()
-        fresh = build_occupancy_grid(model, routing_grid, default_clearance_mm=params.clearance_mm)
+        fresh = build_occupancy_grid(model, routing_grid, default_clearance_mm=params.clearance_mm, via_extra_mm=params.via_clearance_extra_mm)
         cost_grid[:] = fresh
         timings["occupancy_s"] = time.perf_counter() - t_occ
 
@@ -348,7 +349,8 @@ def route_raw(
             clearance_mm = resolve_clearance(model, params, net_name)
             track_radius = track_corridor_radius_cells(width_mm, clearance_mm, res_mm)
             via_radius = via_halo_radius_cells(
-                params.via_size_mm, clearance_mm, width_mm / 2.0, res_mm)
+                params.via_size_mm, clearance_mm, width_mm / 2.0, res_mm,
+                extra_mm=params.via_clearance_extra_mm)
             for (x0, y0, x1, y1, layer) in stubs:
                 plane_tracks.append(OutputTrack(
                     start=(x0, y0), end=(x1, y1),

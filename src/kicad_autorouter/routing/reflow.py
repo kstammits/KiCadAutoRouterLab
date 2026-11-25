@@ -202,6 +202,7 @@ def _reflow_one(
         clearance_mm=clearance_mm,
         track_half_mm=track_half_mm,
         extra_margin_mm=margin_mm,
+        via_extra_mm=float(getattr(params, "via_clearance_extra_mm", 0.0) or 0.0),
     )
     blocked: np.ndarray = secondary >= SECONDARY_BLOCKED
     if multi_region and region_masks:
@@ -223,7 +224,8 @@ def _reflow_one(
     clearance_radius = track_corridor_radius_cells(
         width_mm, clearance_mm + margin_mm, res_mm)
     via_radius = via_halo_radius_cells(
-        params.via_size_mm, clearance_mm, track_half_mm, res_mm)
+        params.via_size_mm, clearance_mm, track_half_mm, res_mm,
+        extra_mm=float(getattr(params, "via_clearance_extra_mm", 0.0) or 0.0))
     for other, result in cur.items():
         if other == net_name:
             continue
@@ -237,7 +239,8 @@ def _reflow_one(
                 float(other_width), clearance_mm + margin_mm, res_mm),
             via_clearance_cells=via_halo_radius_cells(
                 params.via_size_mm, clearance_mm,
-                float(other_width) / 2.0, res_mm),
+                float(other_width) / 2.0, res_mm,
+                extra_mm=float(getattr(params, "via_clearance_extra_mm", 0.0) or 0.0)),
         )
     try:
         terminals = _terminals_for_net(
@@ -361,7 +364,8 @@ def reflow_routes(
     ripped = _rip_up_nets_from_model(model, pool)
     try:
         base = build_occupancy_grid(ripped, routing_grid,
-                                    default_clearance_mm=params.clearance_mm)
+                                    default_clearance_mm=params.clearance_mm,
+                                    via_extra_mm=params.via_clearance_extra_mm)
     except Exception:
         for name in pool:
             report["nets"][name] = {"status": "skipped",

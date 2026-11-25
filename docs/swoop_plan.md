@@ -558,3 +558,45 @@ filed tube111 +366.4 (routed +7 from congestion era), parity held.
 Full suite 920 green. One flag: the 10-candidate single-process s3
 run hung past 30 min while the same candidates finished in small
 batches (~45s each) — cause unknown; run heavy boards in batches.
+
+## KiCad DRC on product boards (2026-11-24, kicad-cli 10.0.7)
+
+Routed filed tube111 + DCCF with current defaults, proper `kicad-cli
+pcb drc` before/after refill. Refill matters enormously: stale zone
+fills explain ~550 tube111 / ~480 DCCF flags (clearance + hole
+clearance collapse to ~0 after refill). Refilled marginals vs
+pristine (tube111 167 / DCCF 104, mostly footprint+silk):
+clearance +14/+10, dangling tracks/vias present, unconnected DCCF
+108->14 but tube111 4->25 (rip-up removed filed copper; 6 failed
+nets + partial branches never restored it).
+SERIOUS, on the clean DCCF board where all copper is ours: ~24
+shorting + ~8 tracks_crossing, including a measured 0.1mm hard
+overlap (B.Cu VIN track vs O6 via at 231.5,208.25 — both emitted,
+no filed copper to blame). Hypothesis: stitch-then-move (finishers
+drag tracks onto stitch vias placed earlier) and/or a via-site gate
+escape; repro data in /tmp/drc_eval (boards + reports + uuids).
+Product gaps: (1) failed/partial nets should keep filed copper
+(do-no-harm); (2) emitted shorts need a debug session from the
+repro. Boards: /tmp/drc_eval/*_routed*.kicad_pcb.
+
+## Via keep-away knob + product DRC (2026-11-25)
+
+`via_clearance_extra_mm` (default 0.0) threaded through every via
+halo: pad_geom formula, marking, occupancy builders, obstacle cache
+(keyed), route/search gates, finishers, emit carve-outs, stitch
+siting + verify. 920 tests green. Dosage (0.05/0.10) started:
+tube111 holds 57/63 at both (+34/+39 sharps, accepted shape cost);
+DCCF dosage run ground on a saturated box (orphaned workers ate the
+machine — process hygiene: kill strays after tool timeouts, verify
+with ps before concluding a hang).
+DRC evaluation (kicad-cli 10.0.7, refilled): refill removes ~500
+phantom flags per board. Remaining marginals trace to a structural
+asymmetry, verified in code: foreign THT-pad hard rings stop at
+copper+trackhalf+guard (NO clearance; clearance is toll-only), so
+KiCad flags band grazes by design. The knob closes exactly that
+gap. Separately: one hard overlap (DCCF O6 via on VIN track, 0.1mm)
+is a genuine gate escape with banked repro — needs its own debug
+session, not a margin tweak.
+Fresh s4 placement (seed 4, legal) routed 58/63, DRC: 0 crossings,
+3 marginal shorts (2 share one GND stitch via) — the placement
+pipeline + current defaults is the clean product path.

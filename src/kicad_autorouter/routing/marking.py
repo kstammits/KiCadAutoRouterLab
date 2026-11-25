@@ -131,17 +131,20 @@ def _mark_via(
     via,
     clearance_mm: float = 0.2,
     track_half_mm: float = 0.125,
+    via_extra_mm: float = 0.0,
 ):
     """Mark via with full copper+clearance halo on the layers it pierces.
 
     The halo covers the via annulus (size/2) plus clearance and half the
     track width, so subsequent nets keep DRC distance to the via copper.
-    Vias with an explicit ``layers`` span only stamp intersecting grid
-    layers (an inner-only blind via never blocks the outer-only grid);
-    vias without a span (legacy/unknown) stamp every grid layer.
+    ``via_extra_mm`` adds explicit keep-away (fabricator tolerance
+    distrust) on top of clearance. Vias with an explicit ``layers`` span
+    only stamp intersecting grid layers (an inner-only blind via never
+    blocks the outer-only grid); vias without a span (legacy/unknown)
+    stamp every grid layer.
     """
     col, row = board_to_grid(grid, via.position.x_mm, via.position.y_mm)
-    radius = via_halo_radius_cells(via.size_mm, clearance_mm, track_half_mm, grid.resolution_mm)
+    radius = via_halo_radius_cells(via.size_mm, clearance_mm, track_half_mm, grid.resolution_mm, extra_mm=via_extra_mm)
     if getattr(via, "layers", ()):
         targets = [
             grid.layer_to_idx[name]
