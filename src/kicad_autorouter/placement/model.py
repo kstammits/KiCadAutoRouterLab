@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
-from ..board_model import BoardModel, Pad, is_ground_net, is_power_net_effective
+from ..board_model import BoardModel, Pad, is_ground_net, is_power_net_effective, DUMMY_NET_PREFIX
 
 
 def _collect_pad_nodes(
@@ -51,6 +51,7 @@ def _collect_pad_nodes(
         if not fp.uuid:
             continue
         if not any(pad.net_name and not is_ground_net(pad.net_name)
+                   and not pad.net_name.startswith(DUMMY_NET_PREFIX)
                    for pad in fp.pads):
             # No non-ground net (unconnected or ground-only, e.g. mounting
             # holes): no attraction edge can exist, so hold filed position
@@ -75,7 +76,7 @@ def _collect_pad_nodes(
             continue
         fp_pad_indices = []
         for local_pad_idx, pad in enumerate(fp.pads):
-            if pad.net_name is None:
+            if pad.net_name is None or pad.net_name.startswith(DUMMY_NET_PREFIX):
                 continue
             global_pad_idx = len(pads)
             fp_pad_indices.append(global_pad_idx)
@@ -114,7 +115,8 @@ def _find_decap_pad_indices(
     for fp_idx, rows in fp_to_rows.items():
         # Count netted pads only: an unconnected shield/mount pin must not
         # disqualify an otherwise exact 2-pin power+ground decap.
-        netted = [i for i in rows if pads[i].net_name]
+        netted = [i for i in rows if pads[i].net_name
+                  and not pads[i].net_name.startswith(DUMMY_NET_PREFIX)]
         if len(netted) != 2:
             continue
         ref = fp_ref_by_idx.get(fp_idx, "")

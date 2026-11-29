@@ -140,7 +140,7 @@ def finish_routes(
         nets_routed=raw.nets_routed,
         nets_failed=raw.nets_failed,
         drc_clean=drc_result.clean if drc_result else True,
-        drc_violations=drc_result.total_issues if drc_result else 0,
+        drc_violations=drc_result.filtered_total_issues() if drc_result else 0,
         drc_result=drc_result,
         pcb_tree=pcb_tree,
         stitch_vias_added=stitch_vias_added,

@@ -21,6 +21,13 @@ _POWER_KEYWORDS = (
 
 _GROUND_KEYWORDS = ("gnd", "ground", "vgnd")
 
+# Prefix for per-pad singleton nets assigned at parse to unconnected
+# pads (e.g. mounting holes). Each unconnected pad gets its own dummy
+# net so it is never routed (singletons are skipped) yet still repels
+# foreign copper as a named obstacle. Never written to files (io maps
+# it back to net 0) and never listed in model.nets (netlist skips it).
+DUMMY_NET_PREFIX = "__UNNETTED__"
+
 def is_power_net(net_name: Optional[str]) -> bool:
     """True for power-rail nets (VCC, VDD, V+/V-, +12V, 3V3, …). Pure name test."""
     if not net_name:

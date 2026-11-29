@@ -335,17 +335,27 @@ def test_emitted_fillets_become_obstacles():
 
 @pytest.mark.unit
 def test_fitter_tags_single_layer_callers_must_split():
-    """fit_branch_arcs stamps every piece with run[0]'s layer.
+    """Mixed-layer runs fail closed: split into same-layer runs first.
 
-    A run containing a layer change would get a cross-layer arc, so the
-    pipeline must split runs at vias first (see
-    test_pipeline_splits_runs_at_vias for the seam doing it).
+    The fitter used to stamp every piece with run[0]'s layer and sweep
+    across vias (the O5 short: verified on one layer, emitted on
+    another). Now both fitters raise on a layer change, and
+    ``fit_branch_runs`` (smooth_pass) is the entry point that splits
+    runs, gates each on its own layer, and re-adds via markers.
     """
+    from kicad_autorouter.routing.smooth_pass import fit_branch_runs
+
     run = [(5, 5, 0), (15, 5, 0), (15, 5, 1), (15, 15, 1)]
-    out = fit_branch_arcs(run, _clear(), None, 100, 1,
-                          max_radius_cells=10.0, min_leg_cells=3.0)
-    layers = {p[-1] for p in out}
-    assert layers == {0}  # no per-piece layer awareness here
+    with pytest.raises(ValueError):
+        fit_branch_arcs(run, _clear(), None, 100, 1,
+                        max_radius_cells=10.0, min_leg_cells=3.0)
+    with pytest.raises(ValueError):
+        fit_branch_arcs_with_sweeps(run, _clear(), None, 100, 1)
+    pieces = fit_branch_runs(run, np.zeros((2, 40, 40), dtype=np.int16))
+    assert pieces is not None
+    assert ("via", 15.0, 5.0, 0, 1) in pieces
+    layers = {p[-1] for p in pieces if p[0] in ("seg", "arc")}
+    assert layers == {0, 1}
 
 
 @pytest.mark.unit
@@ -757,3 +767,23 @@ def test_greedy_keep_cut_never_emits_unwalkable_kink():
         assert _line_walkable(a[0], a[1], b[0], b[1], cost, None, 100, 1,
                               blocked, 0), \
             f"keep-cut kink {a}->{b} is not walkable as a straight leg"
+
+
+@pytest.mark.unit
+def test_collapse_noisy_windows_wiring():
+    """Dense bumps collapse on empty grid; adopted sweeps are recorded.
+
+    Kinked meetings are the adoption veto's job (trap rule in lift),
+    not the fitter's: the sweep layer stays permissive so route-time
+    copper is untouched by fab-threshold politics.
+    """
+    import numpy as np
+    from kicad_autorouter.routing.biarc import collapse_noisy_windows
+    cost = np.zeros((40, 40), dtype=np.int16)
+    bump = [(16.0, 20.0), (18.0, 20.0), (18.5, 20.4), (19.0, 20.4),
+            (19.5, 20.8), (20.0, 20.8), (20.5, 20.4), (21.0, 20.4),
+            (21.5, 20.0), (23.0, 20.0), (25.0, 20.0)]
+    pts, mid = collapse_noisy_windows(
+        bump, set(), cost, None, 100, 1, None, None, 0.5)
+    assert len(pts) < len(bump)  # the bump collapsed
+    assert mid, "expected at least one broad sweep"

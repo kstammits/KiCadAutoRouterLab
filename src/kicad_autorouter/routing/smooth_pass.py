@@ -680,6 +680,81 @@ def smooth_branch_pieces(
     return smoothed, pieces
 
 
+def fit_branch_runs(
+    branch: List[Tuple[float, float, int]],
+    cost_grid,
+    blocked_threshold: int = 100,
+    corridor_radius: int = 0,
+    pinned: Optional[Set[Tuple[float, float]]] = None,
+    soft_mask=None,
+    blocked_mask=None,
+    hard_radius: Optional[int] = None,
+    max_radius_cells: float = 10.0,
+    min_leg_cells: float = 3.0,
+    sample_spacing_cells: float = 0.5,
+    broad_min_radius_cells: float = 0.0,
+    end_leg_scale: float = 1.0,
+    exempt_ends: bool = True,
+) -> Optional[List[tuple]]:
+    """Refit one branch through the biarc gate: the layer-split contract, in one place.
+
+    Splits ``branch`` into maximal same-layer runs (via :func:`_split_runs`,
+    so smoothing can never shortcut across a via), fits each run against
+    its own layer's grids, and re-adds ``("via", ...)`` markers at layer
+    transitions — the same piece contract as :func:`smooth_branch_pieces`.
+    Short (< 3 waypoint) runs emit straight stubs, each gated by
+    :func:`_line_walkable` since tent-moved waypoints are new copper, not
+    already-checked chords. Returns None when any span of copper fails its
+    gate: the caller treats None as a gate veto, never as an adoption.
+    Mid-branch pinned terminals force run boundaries (shared node kept in
+    both runs); every other caller of the fitter (lift joint/span) goes
+    through here, so the split cannot be bypassed by a new call site.
+    """
+    from .biarc import fit_branch_arcs_with_sweeps  # lazy: biarc gates via this module
+    if not branch:
+        return []
+    n_layers = cost_grid.shape[0]
+    pin = set(pinned or set())
+    pin.add((branch[0][0], branch[0][1]))
+    pin.add((branch[-1][0], branch[-1][1]))
+    runs = _split_runs(
+        [(b[0], b[1], b[2]) for b in branch], pin)
+    pieces: List[tuple] = []
+    for ri, run in enumerate(runs):
+        layer = run[0][2]
+        if ri > 0:
+            prev_end, cur_start = runs[ri - 1][-1], run[0]
+            pieces.append(("via", float(cur_start[0]), float(cur_start[1]),
+                           prev_end[2], cur_start[2]))
+        if not (0 <= layer < n_layers):
+            return None
+        cost_layer = cost_grid[layer]
+        soft_layer = soft_mask[layer] if soft_mask is not None else None
+        blocked_layer = blocked_mask[layer] if blocked_mask is not None else None
+        corridor_c = max(0, corridor_radius)
+        hard_c = corridor_c if hard_radius is None else max(0, hard_radius)
+        if len(run) < 3:
+            for a, b in zip(run, run[1:]):
+                if not _line_walkable(
+                    int(round(a[0])), int(round(a[1])),
+                    int(round(b[0])), int(round(b[1])),
+                    cost_layer, soft_layer, blocked_threshold,
+                    corridor_c, blocked_layer, hard_c,
+                ):
+                    return None
+                pieces.append(("seg", float(a[0]), float(a[1]),
+                               float(b[0]), float(b[1]), layer))
+            continue
+        run_pieces = fit_branch_arcs_with_sweeps(
+            run, cost_layer, soft_layer, blocked_threshold,
+            corridor_c, blocked_layer, hard_c,
+            pin, max_radius_cells, min_leg_cells, sample_spacing_cells,
+            broad_min_radius_cells, end_leg_scale, exempt_ends,
+        )
+        pieces.extend(run_pieces)
+    return pieces
+
+
 def smoothed_wire_mm(path: List[Tuple[int, int, int]], resolution_mm: float) -> float:
     """Euclidean wire length of a (possibly shortcut) grid path in mm."""
     total = 0.0

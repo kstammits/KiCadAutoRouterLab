@@ -275,10 +275,17 @@ def _window_around(branch, m: int, window_cells: float) -> Optional[Tuple[int, i
 
 
 def _dedup_consecutive(waypoints):
-    """Drop consecutive duplicate cells (keeps layer of first)."""
+    """Drop consecutive duplicate waypoints (same cell AND layer).
+
+    Same-cell different-layer pairs are via hops, not duplicates:
+    collapsing them fuses copper across layers and emission then drops
+    a midpoint via with gaps on both sides (unconnected + dangling
+    copper downstream).
+    """
     out = []
     for w in waypoints:
-        if out and out[-1][0] == w[0] and out[-1][1] == w[1]:
+        if (out and out[-1][0] == w[0] and out[-1][1] == w[1]
+                and out[-1][2] == w[2]):
             continue
         out.append(w)
     return out
@@ -301,19 +308,21 @@ def _touchback_splice(branch, ws: int, we: int, transitions: List[int],
     if transitions:
         # The surviving transition has to sit at the jog's own via
         # cell; otherwise the dropped interior hides copper we would
-        # silently erase.
+        # silently erase. Keep the full same-cell hop pair: dropping
+        # either side fuses copper across layers and emission then
+        # drops a midpoint via with gaps on both sides.
         k0 = transitions[0]
         try:
-            here = {(int(branch[k0][0]), int(branch[k0][1])),
-                    (int(branch[k0 + 1][0]), int(branch[k0 + 1][1]))}
-            entry_layer = int(branch[k0][2])
+            hop_a = tuple(branch[k0])
+            hop_b = tuple(branch[k0 + 1])
+            here = {(int(hop_a[0]), int(hop_a[1])),
+                    (int(hop_b[0]), int(hop_b[1]))}
         except (TypeError, ValueError, IndexError):
             return None
         if vc not in here:
             return None
-        v_node = (vc[0], vc[1], entry_layer)
         new_branch = _dedup_consecutive(
-            list(branch[:ws]) + [v_node] + list(branch[we:]))
+            list(branch[:ws]) + [hop_a, hop_b] + list(branch[we:]))
     else:
         new_branch = _dedup_consecutive(
             list(branch[:ws]) + list(branch[we:]))
@@ -959,7 +968,7 @@ def viajog_and_rewrite(
         try:
             drc = run_drc_on_tree(tree)
             drc_clean = bool(drc.clean)
-            drc_violations = int(drc.total_issues)
+            drc_violations = int(drc.filtered_total_issues())
             drc_result = drc
         except Exception:
             pass

@@ -240,19 +240,23 @@ def _arc_walkable(
     blocked_layer=None,
     hard_radius: Optional[int] = None,
     spacing: float = 0.5,
+    exempt_ends: bool = True,
 ) -> bool:
     """Clearance gate for one candidate arc (grid-float coords).
 
-    Samples the arc at ``spacing`` cells; samples within 1 cell of either
-    tangent end sit on routed copper and are exempt (same allowance the
-    smoother grants chord endpoints). Every other sample needs a clear
-    corridor footprint, with no soft exemption on hard exclusion.
+    Samples the arc at ``spacing`` cells; with ``exempt_ends`` (default)
+    samples within 1 cell of either tangent end sit on routed copper and
+    are exempt (same allowance the smoother grants chord endpoints).
+    Tent-moved refits (lift) must pass ``exempt_ends=False``: displaced
+    waypoints are not on routed copper, so every sample pays the gate.
+    Every other sample needs a clear corridor footprint, with no soft
+    exemption on hard exclusion.
     """
     chord = _dist(s, e)
     n = max(4, int(math.ceil(chord / max(spacing, _EPS))) + 1)
     pts = list(sample_circular_arc((s[0], s[1]), (m[0], m[1]), (e[0], e[1]), n))
     for (cf, rf) in pts:
-        if math.hypot(cf - s[0], rf - s[1]) < 1.0 or math.hypot(cf - e[0], rf - e[1]) < 1.0:
+        if exempt_ends and (math.hypot(cf - s[0], rf - s[1]) < 1.0 or math.hypot(cf - e[0], rf - e[1]) < 1.0):
             continue
         hr = corridor_radius if hard_radius is None else hard_radius
         if blocked_layer is not None and _blocked_footprint_hit(
@@ -279,6 +283,8 @@ def fit_branch_arcs(
     max_radius_cells: float = 10.0,
     min_leg_cells: float = 3.0,
     sample_spacing_cells: float = 0.5,
+    min_radius_cells: float = 0.0,
+    exempt_ends: bool = True,
 ) -> List[tuple]:
     """Fillet the sharp corners of one same-layer smoothed run.
 
@@ -286,9 +292,13 @@ def fit_branch_arcs(
     ``("arc", ...)``). Corners at pinned nodes, with a leg shorter than
     ``min_leg_cells``, or whose arc fails the clearance gate keep their
     sharp joint. Runs shorter than 3 waypoints pass through unchanged.
+    ``exempt_ends`` forwards to the arc gate (tent-moved refits pass
+    False: displaced tangent points are not on routed copper).
     """
     pts: List[Tuple[float, float]] = [(float(c), float(r)) for c, r, _ in run]
     layer = run[0][2]
+    if any(p[2] != layer for p in run):
+        raise ValueError("mixed-layer run: split into same-layer runs first")
     if len(pts) < 3:
         return [("seg", pts[0][0], pts[0][1], pts[-1][0], pts[-1][1], layer)] if len(pts) == 2 else []
     pin_f = {(float(c), float(r)) for c, r in (pinned or set())}
@@ -314,6 +324,7 @@ def fit_branch_arcs(
         if not _arc_walkable(
             t1, mid, t2, cost_layer, soft_layer, blocked_threshold,
             corridor_radius, blocked_layer, hard_radius, sample_spacing_cells,
+            exempt_ends,
         ):
             continue
         fillets[i] = (t1, mid, t2)
@@ -423,6 +434,7 @@ def collapse_noisy_windows(
     min_radius_cells: float = 0.0,
     min_leg_cells: float = 0.0,
     max_radius_cells: float = 0.0,
+    exempt_ends: bool = True,
 ) -> Tuple[List[Tuple[float, float]], Dict[Tuple[Tuple[float, float], Tuple[float, float]], Tuple[float, float]]]:
     """Collapse jagged runs into window-spanning sweeps.
 
@@ -476,7 +488,7 @@ def collapse_noisy_windows(
                 if not _arc_walkable(
                     a, mid, b, cost_layer, soft_layer, blocked_threshold,
                     corridor_radius, blocked_layer, hard_radius,
-                    sample_spacing_cells,
+                    sample_spacing_cells, exempt_ends,
                 ):
                     continue
                 best_j, best_m = j, mid
@@ -576,6 +588,7 @@ def fit_branch_arcs_with_sweeps(
     sample_spacing_cells: float = 0.5,
     broad_min_radius_cells: float = 0.0,
     end_leg_scale: float = 1.0,
+    exempt_ends: bool = True,
 ) -> List[tuple]:
     """Smooth-branch fitter: broad sweeps first, tangent fillets second.
 
@@ -591,10 +604,14 @@ def fit_branch_arcs_with_sweeps(
 
     ``end_leg_scale`` in (0, 1] relaxes the leg floor for endpoint-adjacent
     corners (pad entry/exit nubs) so short terminal legs still round;
-    values outside are clamped.
+    values outside are clamped. ``exempt_ends`` forwards to the arc gate
+    (tent-moved refits pass False: displaced tangent points are not on
+    routed copper).
     """
     pts: List[Tuple[float, float]] = [(float(c), float(r)) for c, r, _ in run]
     layer = run[0][2]
+    if any(p[2] != layer for p in run):
+        raise ValueError("mixed-layer run: split into same-layer runs first")
     if len(pts) < 3:
         return [("seg", pts[0][0], pts[0][1], pts[-1][0], pts[-1][1], layer)] if len(pts) == 2 else []
     pin_f = {(float(c), float(r)) for c, r in (pinned or set())}
@@ -612,7 +629,7 @@ def fit_branch_arcs_with_sweeps(
         collapsed, pin_f, cost_layer, soft_layer, blocked_threshold,
         corridor_radius, blocked_layer, hard_radius,
         sample_spacing_cells, broad_min_radius_cells,
-        min_leg_cells, max_radius_cells,
+        min_leg_cells, max_radius_cells, exempt_ends,
     )
     broad_mid.update(noisy_mid)
     broad_endpoints: Set[Tuple[float, float]] = set()
@@ -645,6 +662,7 @@ def fit_branch_arcs_with_sweeps(
         if not _arc_walkable(
             t1, mid, t2, cost_layer, soft_layer, blocked_threshold,
             corridor_radius, blocked_layer, hard_radius, sample_spacing_cells,
+            exempt_ends,
         ):
             continue
         fillets[i] = (t1, mid, t2)

@@ -563,8 +563,8 @@ def test_polish_prefers_roomiest_within_ten_percent():
                                base, {}, {"S": 0.25}, _xparams(), 3.0,
                                0.1, [], False, ())
 
-    assert _run([grazer, swoop], [0.21, 1.0]) is swoop
-    assert _run([grazer, detour], [0.21, 5.0]) is grazer
+    assert _run([grazer, swoop], [0.21, 1.0])[0] is swoop
+    assert _run([grazer, detour], [0.21, 5.0])[0] is grazer
 
 
 @pytest.mark.minimal
@@ -637,7 +637,7 @@ def test_polish_adopts_longer_only_with_fewer_sharps():
 
     def _run(improved):
         with mock.patch.object(polish_mod, "_polish_one",
-                               return_value=improved):
+                               return_value=(improved, {"fanout": False})):
             _, report = polish_routes(
                 results, widths, raw.model, rg,
                 _xparams(), ["X1"], 3.0)

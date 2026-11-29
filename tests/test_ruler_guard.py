@@ -209,3 +209,52 @@ def test_score_prefers_clipped_radius_when_present():
               "counts": _counts()}
     _, legacy_parts = default_score(candidate, legacy)
     assert legacy_parts["radius"] == pytest.approx(2.0 * (165.0 - 170.0))
+
+
+@pytest.mark.unit
+def test_trap_joints_count_acute_subset():
+    """A 120-deg fold is trap + sharp; 45-deg is sharp only; 20-deg neither."""
+    import math as _m
+    fold = [("seg", 0.0, 0.0, 10.0, 0.0, 0),
+            ("seg", 10.0, 0.0, 10.0 + 10.0 * _m.cos(_m.radians(120.0)),
+             10.0 * _m.sin(_m.radians(120.0)), 0)]
+    s = score_pieces_mm(fold)
+    assert s["sharp_joints"] == 1.0
+    assert s["trap_joints"] == 1.0
+    elbow = [("seg", 0.0, 0.0, 10.0, 0.0, 0),
+             ("seg", 10.0, 0.0, 10.0 + 10.0 * _m.cos(_m.radians(45.0)),
+              10.0 * _m.sin(_m.radians(45.0)), 0)]
+    s = score_pieces_mm(elbow)
+    assert s["sharp_joints"] == 1.0
+    assert s["trap_joints"] == 0.0
+    gentle = [("seg", 0.0, 0.0, 10.0, 0.0, 0),
+              ("seg", 10.0, 0.0, 10.0 + 10.0 * _m.cos(_m.radians(20.0)),
+               10.0 * _m.sin(_m.radians(20.0)), 0)]
+    s = score_pieces_mm(gentle)
+    assert s["sharp_joints"] == 0.0
+    assert s["trap_joints"] == 0.0
+
+
+@pytest.mark.unit
+def test_trap_joints_aggregate_and_never_exceed_sharps():
+    """trap_joints pools across branches and stays a subset of sharps."""
+    rr = SimpleNamespace(arc_pieces=[
+        [("seg", 0.0, 0.0, 10.0, 0.0, 0),
+         ("seg", 10.0, 0.0, 5.0, 8.66, 0)],
+        [("seg", 0.0, 0.0, 10.0, 0.0, 0),
+         ("seg", 10.0, 0.0, 17.07, 7.07, 0)],
+    ])
+    s = score_result_pieces(rr, 1.0)
+    assert s["trap_joints"] == 1.0
+    assert s["sharp_joints"] == 2.0
+
+
+@pytest.mark.unit
+def test_chain_joints_ok_tangent_vs_kinked():
+    """Tangent sweep ends pass; sharp re-entries fail the joint gate."""
+    from kicad_autorouter.routing.biarc import _chain_joints_ok
+    pts = [(-1.0, 0.0), (0.0, 0.0), (1.0, 0.05), (2.0, 0.0), (3.0, 0.0)]
+    assert _chain_joints_ok(pts, 1, 3, (1.0, 0.05)) is True
+    sharp = [(-1.0, 0.0), (0.0, 0.0), (0.5, 0.5), (1.0, 0.0), (2.0, 0.0)]
+    assert _chain_joints_ok(sharp, 1, 3, (0.5, 0.5)) is False
+    assert _chain_joints_ok(pts, 0, 2, (0.0, 0.0)) is True  # no prev check

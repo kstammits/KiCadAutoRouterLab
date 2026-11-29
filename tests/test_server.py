@@ -412,9 +412,14 @@ def test_routing_job_auto_polishes():
     trial = RoutingResult(tracks_added=0, vias_added=0, nets_routed=1,
                           nets_failed=0, drc_clean=True, drc_violations=0,
                           pcb_tree=None, failed_reasons={})
+    wb = mock.Mock()
+    wb.tracks, wb.vias, wb.arcs = [], [], []
     info = {"trial_result": trial, "refine_result": None,
             "refine_adopted": False, "repair_reports": {},
-            "shove_reports": {}, "signal_shove_reports": {}}
+            "shove_reports": {}, "signal_shove_reports": {},
+            "grid_rebuild": "caller grids",
+            "polish_report": report, "polish_changed": ["S"],
+            "polish_writeback": wb}
     job_id = "autopolish-unit"
     server_jobs._JOBS[job_id] = {
         "job_id": job_id, "state": "queued", "net_names": ["S"],
@@ -430,39 +435,25 @@ def test_routing_job_auto_polishes():
     fake_state.get_power_override_nets.return_value = ()
     fake_state.version = 0
     with mock.patch.object(server_jobs, "STATE", fake_state):
-        with mock.patch.object(server_jobs, "route_with_retry",
-                               return_value=(routed, info)) as svc:
+        with mock.patch.object(server_jobs, "run_product_flow",
+                               return_value=(routed, None, None, info)) as svc:
             with mock.patch.object(server_jobs, "board_model",
                                    return_value=mock.MagicMock()):
-                with mock.patch.object(server_jobs, "_resolve_grid_layers",
-                                       return_value=("F.Cu", "B.Cu")):
+                with mock.patch.object(
+                        server_jobs, "rip_up_nets",
+                        side_effect=lambda t, *a: t):
                     with mock.patch.object(
-                            server_jobs, "create_grid_from_model",
-                            return_value=mock.Mock()):
-                        with mock.patch.object(
-                                server_jobs, "build_occupancy_grid",
-                                return_value=mock.Mock()):
-                            with mock.patch.object(
-                                    server_jobs, "polish_routes",
-                                    return_value=({"S": net_result},
-                                                  report)) as pol:
-                                with mock.patch.object(
-                                        server_jobs, "routes_to_tracks_vias",
-                                        return_value=([], [], [])):
-                                    with mock.patch.object(
-                                            server_jobs, "rip_up_nets",
-                                            side_effect=lambda t, *a: t):
-                                        with mock.patch.object(
-                                                server_jobs, "apply_routes_to_tree",
-                                                side_effect=lambda t, *a: t):
-                                            assert server_jobs._ROUTING_JOB_LOCK.acquire(blocking=False)
-                                            try:
-                                                server_jobs._run_routing_job(job_id)
-                                            finally:
-                                                if server_jobs._ROUTING_JOB_LOCK.locked():
-                                                    server_jobs._ROUTING_JOB_LOCK.release()
+                            server_jobs, "apply_routes_to_tree",
+                            side_effect=lambda t, *a: t):
+                        assert server_jobs._ROUTING_JOB_LOCK.acquire(blocking=False)
+                        try:
+                            server_jobs._run_routing_job(job_id)
+                        finally:
+                            if server_jobs._ROUTING_JOB_LOCK.locked():
+                                server_jobs._ROUTING_JOB_LOCK.release()
     assert svc.call_count == 1
-    assert pol.call_count == 1
+    assert svc.call_args.kwargs["use_recovery"] is True  # default params
+    assert svc.call_args.kwargs["polish"] is True
     job = server_jobs._JOBS.pop(job_id)
     assert job["state"] == "done"
     assert job["result"]["polish"] == report
@@ -496,7 +487,9 @@ def test_routing_job_skips_auto_polish(params_dict, job_extra):
                           pcb_tree=None, failed_reasons={})
     info = {"trial_result": trial, "refine_result": None,
             "refine_adopted": False, "repair_reports": {},
-            "shove_reports": {}, "signal_shove_reports": {}}
+            "shove_reports": {}, "signal_shove_reports": {},
+            "grid_rebuild": "caller grids",
+            "polish_report": None, "polish_changed": []}
     job_id = "autopolish-skip-unit"
     server_jobs._JOBS[job_id] = {
         "job_id": job_id, "state": "queued", "net_names": ["S"],
@@ -513,16 +506,14 @@ def test_routing_job_skips_auto_polish(params_dict, job_extra):
     fake_state.get_power_override_nets.return_value = ()
     fake_state.version = 0
     with mock.patch.object(server_jobs, "STATE", fake_state):
-        with mock.patch.object(server_jobs, "route_with_retry",
-                               return_value=(routed, info)):
-            with mock.patch.object(server_jobs, "polish_routes") as pol:
-                assert server_jobs._ROUTING_JOB_LOCK.acquire(blocking=False)
-                try:
-                    server_jobs._run_routing_job(job_id)
-                finally:
-                    if server_jobs._ROUTING_JOB_LOCK.locked():
-                        server_jobs._ROUTING_JOB_LOCK.release()
-    assert pol.call_count == 0
+        with mock.patch.object(server_jobs, "run_product_flow",
+                               return_value=(routed, None, None, info)):
+            assert server_jobs._ROUTING_JOB_LOCK.acquire(blocking=False)
+            try:
+                server_jobs._run_routing_job(job_id)
+            finally:
+                            if server_jobs._ROUTING_JOB_LOCK.locked():
+                                server_jobs._ROUTING_JOB_LOCK.release()
     job = server_jobs._JOBS.pop(job_id)
     assert job["state"] == "done"
     assert "polish" not in job["result"]
@@ -532,7 +523,7 @@ def test_routing_job_skips_auto_polish(params_dict, job_extra):
 @pytest.mark.server
 @pytest.mark.minimal
 def test_recovery_job_uses_retry_service():
-    """Recovery jobs route via route_with_retry (headless parity)."""
+    """Recovery jobs run the product flow with recovery forced (headless parity)."""
     import json as _json
     from unittest import mock
 
@@ -544,7 +535,9 @@ def test_recovery_job_uses_retry_service():
                           pcb_tree=None, failed_reasons={})
     info = {"trial_result": trial, "refine_result": None,
             "refine_adopted": False, "repair_reports": {},
-            "shove_reports": {}, "signal_shove_reports": {}}
+            "shove_reports": {}, "signal_shove_reports": {},
+            "grid_rebuild": "ok",
+            "polish_report": None, "polish_changed": []}
     job_id = "recovery-unit"
     server_jobs._JOBS[job_id] = {
         "job_id": job_id, "state": "queued", "net_names": ["S"],
@@ -560,8 +553,8 @@ def test_recovery_job_uses_retry_service():
     fake_state.get_power_override_nets.return_value = ()
     fake_state.version = 0
     with mock.patch.object(server_jobs, "STATE", fake_state):
-        with mock.patch.object(server_jobs, "route_with_retry",
-                               return_value=(trial, info)) as svc:
+        with mock.patch.object(server_jobs, "run_product_flow",
+                               return_value=(trial, None, None, info)) as svc:
             assert server_jobs._ROUTING_JOB_LOCK.acquire(blocking=False)
             try:
                 server_jobs._run_routing_job(job_id)
@@ -569,11 +562,13 @@ def test_recovery_job_uses_retry_service():
                 if server_jobs._ROUTING_JOB_LOCK.locked():
                     server_jobs._ROUTING_JOB_LOCK.release()
     assert svc.call_count == 1
+    assert svc.call_args.kwargs["use_recovery"] is True
     sent = svc.call_args.kwargs["params"] if svc.call_args.kwargs.get("params") \
         else svc.call_args[0][4]
     # Job key wins over the payload: full staged chain runs.
     assert sent.retry_stages is True
-    for key in ("progress_cb", "stage_cb", "should_cancel"):
+    for key in ("progress_cb", "polish_progress_cb", "stage_cb",
+                "should_cancel"):
         assert key in svc.call_args.kwargs
     # Recovery builds its own grids: STATE cleared for rebuild.
     assert fake_state.cost_grid is None and fake_state.routing_grid is None
@@ -597,7 +592,9 @@ def test_normal_route_folds_recovery_when_retry_stages_on():
                           pcb_tree=None, failed_reasons={})
     info = {"trial_result": trial, "refine_result": None,
             "refine_adopted": True, "repair_reports": {},
-            "shove_reports": {}, "signal_shove_reports": {}}
+            "shove_reports": {}, "signal_shove_reports": {},
+            "grid_rebuild": "ok",
+            "polish_report": None, "polish_changed": []}
     job_id = "route-folds-recovery-unit"
     server_jobs._JOBS[job_id] = {
         "job_id": job_id, "state": "queued", "net_names": ["S"],
@@ -613,17 +610,16 @@ def test_normal_route_folds_recovery_when_retry_stages_on():
     fake_state.get_power_override_nets.return_value = ()
     fake_state.version = 0
     with mock.patch.object(server_jobs, "STATE", fake_state):
-        with mock.patch.object(server_jobs, "route_with_retry",
-                               return_value=(trial, info)) as svc:
-            with mock.patch.object(server_jobs, "route_nets") as raw:
-                assert server_jobs._ROUTING_JOB_LOCK.acquire(blocking=False)
-                try:
-                    server_jobs._run_routing_job(job_id)
-                finally:
-                    if server_jobs._ROUTING_JOB_LOCK.locked():
-                        server_jobs._ROUTING_JOB_LOCK.release()
+        with mock.patch.object(server_jobs, "run_product_flow",
+                               return_value=(trial, None, None, info)) as svc:
+            assert server_jobs._ROUTING_JOB_LOCK.acquire(blocking=False)
+            try:
+                server_jobs._run_routing_job(job_id)
+            finally:
+                if server_jobs._ROUTING_JOB_LOCK.locked():
+                    server_jobs._ROUTING_JOB_LOCK.release()
     assert svc.call_count == 1
-    assert raw.call_count == 0
+    assert svc.call_args.kwargs["use_recovery"] is True
     job = server_jobs._JOBS.pop(job_id)
     assert job["state"] == "done"
     rec = job["result"]["recovery"]
@@ -644,6 +640,11 @@ def test_normal_route_stays_single_pass_when_retry_stages_off():
     routed = RoutingResult(tracks_added=1, vias_added=0, nets_routed=1,
                            nets_failed=0, drc_clean=True, drc_violations=0,
                            pcb_tree=None, failed_reasons={})
+    info = {"trial_result": routed, "refine_result": None,
+            "refine_adopted": False, "repair_reports": {},
+            "shove_reports": {}, "signal_shove_reports": {},
+            "grid_rebuild": "caller grids",
+            "polish_report": None, "polish_changed": []}
     job_id = "route-single-pass-unit"
     server_jobs._JOBS[job_id] = {
         "job_id": job_id, "state": "queued", "net_names": ["S"],
@@ -659,17 +660,17 @@ def test_normal_route_stays_single_pass_when_retry_stages_off():
     fake_state.get_power_override_nets.return_value = ()
     fake_state.version = 0
     with mock.patch.object(server_jobs, "STATE", fake_state):
-        with mock.patch.object(server_jobs, "route_with_retry") as svc:
-            with mock.patch.object(server_jobs, "route_nets",
-                                   return_value=(routed, None, None)) as raw:
-                assert server_jobs._ROUTING_JOB_LOCK.acquire(blocking=False)
-                try:
-                    server_jobs._run_routing_job(job_id)
-                finally:
-                    if server_jobs._ROUTING_JOB_LOCK.locked():
-                        server_jobs._ROUTING_JOB_LOCK.release()
-    assert raw.call_count == 1
-    assert svc.call_count == 0
+        with mock.patch.object(server_jobs, "run_product_flow",
+                               return_value=(routed, None, None,
+                                             info)) as svc:
+            assert server_jobs._ROUTING_JOB_LOCK.acquire(blocking=False)
+            try:
+                server_jobs._run_routing_job(job_id)
+            finally:
+                if server_jobs._ROUTING_JOB_LOCK.locked():
+                    server_jobs._ROUTING_JOB_LOCK.release()
+    assert svc.call_count == 1
+    assert svc.call_args.kwargs["use_recovery"] is False
     job = server_jobs._JOBS.pop(job_id)
     assert job["state"] == "done"
     assert "recovery" not in job["result"]

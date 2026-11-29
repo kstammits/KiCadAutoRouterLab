@@ -16,10 +16,12 @@ import pytest
 from kicad_autorouter.routing.lift import (
     _lift_window,
     _piece_joint_angles,
+    _pieces_grew,
     _sharps_near,
     _span_exterior,
     _span_tent,
     _subsharp_near,
+    _wiggle_waypoints,
     rank_joints_for_lift,
     rank_spans_for_lift,
 )
@@ -162,6 +164,16 @@ def _stair_branch():
             (12, 2, 0), (16, 2, 0), (18, 3, 0)]
 
 
+def _stair_pieces():
+    # Copper matching _stair_branch: every interior joint ~26.6 deg.
+    return [("seg", 0.0, 0.0, 4.0, 0.0, 0),
+            ("seg", 4.0, 0.0, 6.0, 1.0, 0),
+            ("seg", 6.0, 1.0, 10.0, 1.0, 0),
+            ("seg", 10.0, 1.0, 12.0, 2.0, 0),
+            ("seg", 12.0, 2.0, 16.0, 2.0, 0),
+            ("seg", 16.0, 2.0, 18.0, 3.0, 0)]
+
+
 def _straight_branch():
     return [(x, 0, 0) for x in range(8)]
 
@@ -169,7 +181,8 @@ def _straight_branch():
 @pytest.mark.unit
 def test_rank_spans_finds_staircase_not_elbow():
     """A sub-sharp staircase ranks; a lone 90-degree elbow does not."""
-    results = {"st": _res(_stair_branch(), [])}
+    results = {"st": _res(_stair_branch(), _stair_pieces())}
+    assert _wiggle_waypoints(_stair_pieces(), _stair_branch()) == {1, 2, 3, 4, 5}
     ranked = rank_spans_for_lift(results, 8)
     assert len(ranked) == 1
     r = ranked[0]
@@ -187,16 +200,22 @@ def test_rank_spans_skips_layer_changes_and_caps():
     """Windows never span a via; ranking caps and suppresses overlap."""
     via = [(0, 0, 0), (4, 0, 0), (6, 1, 0), (10, 1, 1),
            (12, 2, 1), (16, 2, 1), (18, 3, 1)]
-    ranked = rank_spans_for_lift({"v": _res(via, [])}, 8)
-    for r in ranked:
-        assert r["j"] - r["i"] <= 2 or r["i"] >= 3 or r["j"] <= 3
-    assert rank_spans_for_lift({"st": _res(_stair_branch(), [])}, 8) != []
-    one = rank_spans_for_lift({"st": _res(_stair_branch(), [])}, 1)
+    via_pieces = [("seg", 10.0, 1.0, 14.0, 1.0, 1),
+                  ("seg", 14.0, 1.0, 16.0, 2.0, 1)]
+    ranked = rank_spans_for_lift({"v": _res(via, via_pieces)}, 8)
+    assert len(ranked) == 1
+    assert ranked[0]["i"] >= 3  # layer-1 run only
+    assert rank_spans_for_lift({"st": _res(_stair_branch(), _stair_pieces())}, 8) != []
+    one = rank_spans_for_lift({"st": _res(_stair_branch(), _stair_pieces())}, 1)
     assert len(one) == 1
-    assert rank_spans_for_lift({"st": _res(_stair_branch(), [])}, 0) == []
+    assert rank_spans_for_lift({"st": _res(_stair_branch(), _stair_pieces())}, 0) == []
     # Overlapping windows collapse to one repair per copper.
-    long = [(0, 0, 0)] + [(x, (x // 2) % 2, 0) for x in range(2, 22, 2)]
-    many = rank_spans_for_lift({"lg": _res(long, [])}, 64)
+    long = [(0, 0, 0)] + [(x, (x // 4) % 2, 0) for x in range(2, 22, 2)]
+    long_pieces = [("seg", float(long[k][0]), float(long[k][1]),
+                    float(long[k + 1][0]), float(long[k + 1][1]), 0)
+                   for k in range(len(long) - 1)]
+    many = rank_spans_for_lift({"lg": _res(long, long_pieces)}, 64)
+    assert len(many) >= 1
     seen = set()
     for r in many:
         span = set(range(r["i"], r["j"] + 1))
@@ -259,3 +278,21 @@ def test_subsharp_near_counts_only_wiggles():
     assert _subsharp_near(_wiggle_pieces(), (0.0, 0.0), 1.0) == 0
     assert _subsharp_near(_wiggle_pieces(), (8.0, 3.0), 1.0) == 0
     assert _subsharp_near([], (0.0, 0.0), 5.0) == 0
+
+
+@pytest.mark.unit
+def test_rank_spans_skips_copper_smooth_branch():
+    """Waypoint zigzag with already-straight copper ranks nothing."""
+    branch = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (2, 1, 0),
+              (2, 2, 0), (3, 2, 0), (3, 3, 0)]
+    straight = [("seg", 0.0, 0.0, 3.0, 3.0, 0)]
+    assert rank_spans_for_lift({"s": _res(branch, straight)}, 8) == []
+
+
+@pytest.mark.unit
+def test_pieces_grew_flags_multiplication():
+    """Span refit must not leave more pieces than it found."""
+    assert _pieces_grew([1, 2], [1, 2, 3]) is True
+    assert _pieces_grew([1, 2], [1, 2]) is False
+    assert _pieces_grew([1, 2], [1]) is False
+    assert _pieces_grew([], []) is False

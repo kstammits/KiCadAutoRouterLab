@@ -1,0 +1,326 @@
+"""Product flow: one route -> polish -> write pipeline for every caller.
+
+The GUI server and the headless scripts used to each re-implement the
+post-route tail (grid rebuild over final copper, auto-polish, polish
+writeback). This module is the single shared implementation: the server
+route jobs, the Polish button, ``scripts/route_board.py``, and the
+sweep/benchmark harnesses all run this code, so headless and GUI results
+cannot drift.
+
+Placement: this is recovery-layer orchestration, like :mod:`routing.retry`
+— it may import the retry service, and nothing in the engine core
+(``pipeline``, ``route_raw``, ``router``, ``refine``, ``finish_routes``,
+``output``) may import it back. Callers enter only through
+:func:`run_product_flow` (or :func:`apply_polished` for a standalone
+polish pass). No printing here: progress flows through the callbacks,
+outcomes ride the returned result plus the info dict; callers log.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields, replace
+from typing import Collection, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ..board_model import BoardModel, board_model
+from ..io import rip_up_nets
+from .grid import RoutingGrid, create_grid_from_model
+from .obstacles import build_occupancy_grid
+from .output import apply_routes_to_tree, routes_to_tracks_vias
+from .params import RoutingParams
+from .pipeline import RoutingResult, route_nets
+from .polish import polish_routes
+from .retry import route_with_retry
+from .stage_grid import _resolve_grid_layers, _tht_sites_by_net
+
+
+@dataclass
+class PolishWriteback:
+    """Polished copper spliced back into the board tree.
+
+    ``tree`` is the input tree with changed nets ripped and re-emitted
+    (the input tree itself when nothing changed); ``tracks``/``vias``/
+    ``arcs`` are the converted replacement copper, so callers sharing
+    mutable state (the GUI server) can rebase onto a newer tree under
+    lock instead of assigning ``tree`` wholesale; ``results`` maps every
+    input net to its (possibly improved) route result; ``report`` is the
+    :func:`polish_routes` report; ``changed`` lists adopted nets.
+    ``result`` is the input :class:`RoutingResult` with tallies, wire,
+    tree, and route map updated to the polished copper.
+    """
+
+    tree: object
+    tracks: list
+    vias: list
+    arcs: list
+    results: Dict[str, object]
+    report: dict
+    changed: List[str]
+    result: RoutingResult = field(default=None)  # type: ignore[assignment]
+
+
+def rebuild_product_grids(
+    model: BoardModel,
+    params: RoutingParams,
+) -> Tuple[np.ndarray, RoutingGrid]:
+    """Rebuild occupancy + routing grids over final copper.
+
+    Recovery builds its own grids per trial and discards them; the
+    product flow needs one grid over the adopted copper for polish,
+    debug, and the next run. Pure rebuild (raises on failure — callers
+    decide whether grids are advisory).
+    """
+    routing_grid = create_grid_from_model(
+        model,
+        params.grid_resolution_mm,
+        params.margin_mm,
+        layers=_resolve_grid_layers(model, params),
+    )
+    cost_grid = build_occupancy_grid(
+        model, routing_grid,
+        default_clearance_mm=params.clearance_mm)
+    return cost_grid, routing_grid
+
+
+def apply_polished(
+    result: RoutingResult,
+    routing_grid: RoutingGrid,
+    params: RoutingParams,
+    todo: List[str],
+    *,
+    protected_nets: Collection[str] = (),
+    extra_power_nets: Collection[str] = (),
+    effort: Optional[float] = None,
+    progress_cb=None,  # fn(net_name, done, total) — best-effort
+    should_cancel=None,  # fn() -> bool — checked between nets
+) -> PolishWriteback:
+    """Re-smooth routed nets and splice winners back (shared writeback).
+
+    Runs :func:`polish_routes` at ``effort`` (default
+    ``params.smooth_effort``) over ``todo``, converts adopted nets, rips
+    their old copper (never touching ``protected_nets``), and applies the
+    improved copper. Keep-only-if-better: nets that cannot improve keep
+    their incoming copper, so a polish pass never fails a routed net.
+    Raises on conversion failure (callers decide: the server keeps the
+    route and reports polish-skipped; harnesses record and continue).
+    """
+    stored = dict(getattr(result, "net_routes", None) or {})
+    widths = dict(getattr(result, "width_map", None) or {})
+    targets = [n for n in (todo or []) if n in stored]
+
+    def _unchanged(report: dict) -> PolishWriteback:
+        return PolishWriteback(
+            tree=result.pcb_tree, tracks=[], vias=[], arcs=[],
+            results=dict(stored),
+            report=report, changed=[], result=result,
+        )
+
+    if not targets or result.pcb_tree is None:
+        return _unchanged(
+            {"nets": {}, "polished": 0, "kept": 0, "reverted": 0,
+             "skipped": len(targets),
+             "wire_saved_mm": 0.0, "effort": float(effort or 0.0)})
+    run_effort = params.smooth_effort if effort is None else float(effort)
+    if run_effort <= 0:
+        return _unchanged(
+            {"nets": {}, "polished": 0, "kept": 0, "reverted": 0,
+             "skipped": len(targets),
+             "wire_saved_mm": 0.0, "effort": float(run_effort)})
+    model = board_model(result.pcb_tree)
+    new_results, report = polish_routes(
+        stored, widths, model, routing_grid, params, targets,
+        run_effort,
+        extra_power_nets=tuple(extra_power_nets),
+        progress_cb=progress_cb,
+        should_cancel=should_cancel,
+    )
+    changed = sorted(
+        n for n, r in report.get("nets", {}).items()
+        if r.get("status") == "polished")
+    if not changed:
+        return PolishWriteback(
+            tree=result.pcb_tree, tracks=[], vias=[], arcs=[],
+            results=dict(new_results),
+            report=report, changed=[], result=result,
+        )
+    common = dict(
+        net_class_widths=widths,
+        default_width_mm=params.track_width_mm,
+        power_width_mm=params.power_width_mm,
+        via_size_mm=params.via_size_mm,
+        via_drill_mm=params.via_drill_mm,
+        tht_sites=_tht_sites_by_net(model, routing_grid),
+        extra_power=tuple(extra_power_nets),
+    )
+    old_tracks, old_vias, old_arcs = routes_to_tracks_vias(
+        {n: stored[n] for n in changed}, routing_grid, **common)
+    new_tracks, new_vias, new_arcs = routes_to_tracks_vias(
+        {n: new_results[n] for n in changed}, routing_grid, **common)
+    tree = apply_routes_to_tree(
+        rip_up_nets(result.pcb_tree, set(changed),
+                    set(protected_nets or ())),
+        new_tracks, new_vias, new_arcs)
+    wire_delta = sum(
+        float(getattr(new_results[n], "wire_mm", 0.0) or 0.0)
+        - float(getattr(stored[n], "wire_mm", 0.0) or 0.0)
+        for n in changed)
+    out = replace(
+        result,
+        tracks_added=int(getattr(result, "tracks_added", 0) or 0)
+        + len(new_tracks) - len(old_tracks),
+        vias_added=int(getattr(result, "vias_added", 0) or 0)
+        + len(new_vias) - len(old_vias),
+        arcs_added=int(getattr(result, "arcs_added", 0) or 0)
+        + len(new_arcs) - len(old_arcs),
+        total_wire_mm=float(getattr(result, "total_wire_mm", 0.0) or 0.0)
+        + wire_delta,
+        pcb_tree=tree,
+        net_routes=dict(new_results),
+    )
+    # Carry non-field stage reports (reflow_report et al.) across the
+    # replace — harnesses read them for feature capture.
+    try:
+        _fields = {f.name for f in fields(result)}
+        for _k, _v in vars(result).items():
+            if _k not in _fields:
+                try:
+                    setattr(out, _k, _v)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return PolishWriteback(
+        tree=tree, tracks=new_tracks, vias=new_vias, arcs=new_arcs,
+        results=dict(new_results), report=report,
+        changed=changed, result=out,
+    )
+
+
+def run_product_flow(
+    model: BoardModel,
+    tree,
+    net_names: List[str],
+    protected_nets: Collection[str],
+    params: RoutingParams,
+    *,
+    extra_power_nets: Collection[str] = (),
+    cost_grid: Optional[np.ndarray] = None,
+    routing_grid: Optional[RoutingGrid] = None,
+    obstacle_cache=None,
+    use_recovery: Optional[bool] = None,  # None -> params.retry_stages
+    polish: bool = True,  # caller opt-out (route stands, polish skipped)
+    polish_effort: Optional[float] = None,  # None -> params.smooth_effort
+    progress_cb=None,  # fn(net, done, total, expansions) — best-effort
+    polish_progress_cb=None,  # fn(net, done, total) — best-effort
+    stage_cb=None,  # fn(idx, total) — refine candidate progress
+    should_cancel=None,  # fn() -> bool — cooperative cancel
+) -> Tuple[RoutingResult, Optional[np.ndarray], Optional[RoutingGrid], dict]:
+    """Route a net list through the full product pipeline.
+
+    Trial 0 is always a single ``route_nets`` pass. With recovery enabled
+    (``use_recovery``, defaulting to ``params.retry_stages``) the full
+    staged chain runs on failure (refine relay — whose winner now passes
+    the same reflow/viajog/lift finishing stack as a single trial —
+    casualty repair, GND/signal shove, each adopt-or-rollback), and grids
+    are rebuilt over the final copper. With recovery off, the single
+    pass runs on the caller's grids (incremental reuse preserved).
+
+    Auto-polish (opt out with ``polish=False`` or ``smooth_effort=0``)
+    re-smooths just-routed nets in-thread and splices winners back;
+    keep-only-if-better, so polish never fails the route. On polish
+    error the route stands and ``info`` records the skip.
+
+    Returns ``(result, cost_grid, routing_grid, info)`` where
+    ``result.pcb_tree`` is the final copper (post-polish when adopted)
+    and ``info`` carries the trial/refine/repair/shove records (recovery
+    path) or the trial record (direct path), plus ``polish_report`` /
+    ``polish_changed`` / ``polish_writeback`` (the latter only when
+    polish adopted copper) / ``grid_rebuild`` in both paths.
+    """
+    recovery = params.retry_stages if use_recovery is None else bool(use_recovery)
+    protected = set(protected_nets or ())
+    if recovery:
+        # Recovery builds its own grids per trial and discards them;
+        # rebuild one grid over the adopted copper for polish/debug/next.
+        result, info = route_with_retry(
+            model, tree, list(net_names), protected, params,
+            extra_power_nets=tuple(extra_power_nets),
+            progress_cb=progress_cb,
+            stage_cb=stage_cb,
+            should_cancel=should_cancel,
+        )
+        grid_note = "ok"
+        try:
+            if result.pcb_tree is not None:
+                cost_grid, routing_grid = rebuild_product_grids(
+                    board_model(result.pcb_tree), params)
+            else:
+                cost_grid, routing_grid = None, None
+        except Exception as exc:  # noqa: BLE001 — grids are advisory
+            grid_note = f"skipped: {exc}"
+            cost_grid, routing_grid = None, None
+        info = dict(info)
+        info["grid_rebuild"] = grid_note
+    else:
+        result, cost_grid, routing_grid = route_nets(
+            model=model,
+            net_names=list(net_names),
+            protected_nets=protected,
+            cost_grid=cost_grid,
+            routing_grid=routing_grid,
+            obstacle_cache=obstacle_cache,
+            params=params,
+            original_pcb_tree=tree,
+            extra_power_nets=tuple(extra_power_nets),
+            progress_cb=progress_cb,
+            should_cancel=should_cancel,
+        )
+        info = {
+            "trial_result": result,
+            "refine_result": None,
+            "refine_adopted": False,
+            "repair_reports": {},
+            "shove_reports": {},
+            "signal_shove_reports": {},
+            "grid_rebuild": "caller grids",
+        }
+    if (polish
+            and (polish_effort if polish_effort is not None
+                 else params.smooth_effort) > 0
+            and getattr(result, "net_routes", None)
+            and routing_grid is not None
+            and result.pcb_tree is not None):
+        todo = [n for n in net_names
+                if n in (getattr(result, "net_routes", None) or {})
+                and n not in protected]
+        if todo:
+            try:
+                wb = apply_polished(
+                    result, routing_grid, params, todo,
+                    protected_nets=protected,
+                    extra_power_nets=tuple(extra_power_nets),
+                    effort=polish_effort,
+                    progress_cb=(polish_progress_cb if polish_progress_cb
+                                 is not None else progress_cb),
+                    should_cancel=should_cancel,
+                )
+                result = wb.result
+                info["polish_report"] = wb.report
+                info["polish_changed"] = list(wb.changed)
+                # Converted copper for callers sharing mutable state
+                # (the server rebases onto the current tree under lock
+                # instead of assigning result.pcb_tree wholesale).
+                info["polish_writeback"] = wb
+            except Exception as exc:  # noqa: BLE001 — route stands
+                info["polish_report"] = {"skipped": True,
+                                        "error": str(exc)}
+                info["polish_changed"] = []
+        else:
+            # Nothing routed to polish: same as gated off (no payload key).
+            info["polish_report"] = None
+            info["polish_changed"] = []
+    else:
+        info["polish_report"] = None
+        info["polish_changed"] = []
+    return result, cost_grid, routing_grid, info

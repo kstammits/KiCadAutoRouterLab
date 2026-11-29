@@ -13,26 +13,18 @@ from typing import Optional, Set
 
 from .io import save_pair
 from .sexpr import SExpr, to_sexpr
-from .validate import find_kicad_cli, ValidationReport, KicadCliNotFound, validate_pcb
+# Re-exported: validate.py owns the set (leaf module, no import cycle).
+from .validate import (
+    DEFAULT_IGNORED_TYPES,
+    find_kicad_cli,
+    ValidationReport,
+    KicadCliNotFound,
+    validate_pcb,
+)
 
 
 TMP_DIR = Path(__file__).parent.parent.parent / "tmp"
 TMP_DIR.mkdir(parents=True, exist_ok=True)
-
-
-# Default violation types to ignore for overlay display (silkscreen, library issues)
-DEFAULT_IGNORED_TYPES: Set[str] = {
-    "silk_over_copper",
-    "silk_overlap",
-    "silk_edge_clearance",
-    "lib_footprint_issues",
-    "lib_footprint_mismatch",
-    "footprint_filters_mismatch",
-    "footprint_type_mismatch",
-    "missing_courtyard",
-    "track_not_centered_on_via",
-    "tuning_profile_track_geometries",
-}
 
 
 @dataclass
@@ -58,7 +50,10 @@ class DRCResult:
 
     @property
     def clean(self) -> bool:
-        return self.total_issues == 0 and self.error is None
+        # Clean of *actionable* findings: ignored types (silkscreen,
+        # library drift, fixture noise) never fail the board. Raw
+        # counts stay available via violation_count/total_issues.
+        return self.filtered_total_issues() == 0 and self.error is None
 
     def violations_by_type(self) -> dict[str, int]:
         """Count violations by type."""

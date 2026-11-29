@@ -28,6 +28,11 @@ _MAX_SCORED_RADIUS_MM = 50.0
 # Direction break that counts as a sharp joint, in degrees. Shared by
 # seg->seg joints and via jogs so both rulers speak the same language.
 _SHARP_JOINT_DEG = 30.0
+# Direction break that counts as an acid trap, in degrees: the interior
+# copper angle drops below 90 deg, where etchant pools and over-etches.
+# Traps are a subset of sharps (copper-only joints; via jogs are scored
+# separately and never double-counted).
+_TRAP_JOINT_DEG = 90.0
 
 
 def arc_radius_mm(
@@ -96,6 +101,7 @@ def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
     ``("arc", xs, ys, xm, ym, xe, ye, layer)`` tuples (mm units).
     Returns a JSON-safe dict: counts, wire, arc fraction, kink stats,
     radius stats. ``sharp_joints`` counts seg->seg joints >= 30 degrees;
+    ``trap_joints`` counts the acute subset >= 90 degrees (etch pools);
     arc joints report ``max_arc_kink_deg`` (G1 break, ~0 when tangent).
     ``via_jogs`` counts direction breaks >= 30 degrees across via
     markers (collinear vias with a micro-jog); ``via``-adjacent copper
@@ -128,6 +134,7 @@ def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
 
     # Joint analysis: direction out of piece k vs into piece k+1.
     sharp_joints = 0
+    trap_joints = 0
     via_jogs = 0
     max_kink_deg = 0.0
     max_arc_kink_deg = 0.0
@@ -160,6 +167,8 @@ def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
             max_arc_kink_deg = max(max_arc_kink_deg, ang)
         elif ang >= _SHARP_JOINT_DEG:
             sharp_joints += 1
+            if ang >= _TRAP_JOINT_DEG:
+                trap_joints += 1
 
     # Via jogs: a kink hidden by a layer change. For each maximal run
     # of via markers with copper on both sides, compare the direction
@@ -194,6 +203,7 @@ def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
         "n_arc": float(n_arc),
         "n_joints": float(n_joints),
         "sharp_joints": float(sharp_joints),
+        "trap_joints": float(trap_joints),
         "via_jogs": float(via_jogs),
         "max_kink_deg": max_kink_deg,
         "max_arc_kink_deg": max_arc_kink_deg,
@@ -215,7 +225,7 @@ def score_result_pieces(result, res_mm: float) -> Dict[str, float]:
     """
     agg = {
         "n_seg": 0.0, "n_arc": 0.0, "n_joints": 0.0, "sharp_joints": 0.0,
-        "via_jogs": 0.0,
+        "trap_joints": 0.0, "via_jogs": 0.0,
         "max_kink_deg": 0.0, "max_arc_kink_deg": 0.0, "max_via_jog_deg": 0.0,
         "min_radius_mm": math.inf, "mean_radius_mm": 0.0,
         "mean_radius_clipped_mm": 0.0, "n_clipped_radii": 0.0,
@@ -245,8 +255,8 @@ def score_result_pieces(result, res_mm: float) -> Dict[str, float]:
         if not scaled:
             continue
         s = score_pieces_mm(scaled)
-        for k in ("n_seg", "n_arc", "n_joints", "sharp_joints", "wire_mm",
-                  "via_jogs", "n_clipped_radii"):
+        for k in ("n_seg", "n_arc", "n_joints", "sharp_joints", "trap_joints",
+                    "wire_mm", "via_jogs", "n_clipped_radii"):
             agg[k] += s[k]
         agg["max_kink_deg"] = max(agg["max_kink_deg"], s["max_kink_deg"])
         agg["max_arc_kink_deg"] = max(agg["max_arc_kink_deg"], s["max_arc_kink_deg"])

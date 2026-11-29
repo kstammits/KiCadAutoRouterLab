@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
-from ..board_model import ArcTrack, BoardModel, Footprint, Pad, Track, Via, sample_circular_arc
+from ..board_model import ArcTrack, BoardModel, Footprint, Pad, Track, Via, sample_circular_arc, DUMMY_NET_PREFIX
 from ..board_model.query import rotate_offset
 from ._numba import njit
 from .grid import RoutingGrid, board_to_grid, mm_to_cells
@@ -49,7 +49,7 @@ def _mark_pad(
     clearance = clearance_cells.get(net_name, default_clearance) if net_name else default_clearance
 
     # NPTH mounting holes and no-net through-hole pads use hole clearance (0.25 mm)
-    if is_through_hole and (pad.pad_type == "np_thru_hole" or not net_name):
+    if is_through_hole and (pad.pad_type == "np_thru_hole" or not net_name or (net_name or "").startswith(DUMMY_NET_PREFIX)):
         # Hole clearance is 0.25 mm per board setup constraints
         hole_clearance_mm = 0.25
         hole_clearance_cells = max(1, int(math.ceil(hole_clearance_mm / grid.resolution_mm)))

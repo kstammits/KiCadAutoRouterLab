@@ -12,6 +12,10 @@ Bench preset (bounded, deterministic): route_nets single pass
 refill_zones=False, retry_stages N/A (route_with_retry not used),
 max_attempts_per_net=1. Stitch stays ON (finish_routes cost is real).
 Numba warms up on `minimal` before timing so JIT compile is excluded.
+
+NOTE: this measures the bench preset, not the product flow. For the
+shipped copper path (recovery + auto-polish, same as the GUI Route
+button) use scripts/route_board.py / routing.flow.run_product_flow.
 """
 from __future__ import annotations
 

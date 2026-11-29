@@ -18,6 +18,7 @@ import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional, Set
 
 KICAD_CLI_CANDIDATES = (
     "kicad-cli",  # on PATH
@@ -31,6 +32,24 @@ class KicadCliNotFound(Exception):
     """Raised when no kicad-cli binary can be located."""
 
 
+# Violation types excluded from the actionable-DRC lens (silkscreen,
+# library drift, fixture noise). Lives here (leaf module) so both the
+# headless reports below and ``drc.DRCResult`` share one set without an
+# import cycle.
+DEFAULT_IGNORED_TYPES: Set[str] = {
+    "silk_over_copper",
+    "silk_overlap",
+    "silk_edge_clearance",
+    "lib_footprint_issues",
+    "lib_footprint_mismatch",
+    "footprint_filters_mismatch",
+    "footprint_type_mismatch",
+    "missing_courtyard",
+    "track_not_centered_on_via",
+    "tuning_profile_track_geometries",
+}
+
+
 @dataclass
 class ValidationReport:
     kind: str  # "pcb" or "sch"
@@ -42,6 +61,29 @@ class ValidationReport:
     @property
     def ok(self) -> bool:
         return self.loaded and not self.violations
+
+    def filtered_violations(
+        self, ignored_types: Optional[Set[str]] = None
+    ) -> list:
+        """Actionable violations: ignored fixture-noise types dropped.
+
+        Entries with no ``type`` (e.g. unconnected items) are always
+        kept — connectivity findings are never fixture noise.
+        """
+        if ignored_types is None:
+            ignored_types = DEFAULT_IGNORED_TYPES
+        return [v for v in self.violations
+                if not (isinstance(v, dict) and v.get("type") in ignored_types)]
+
+    def filtered_counts(
+        self, ignored_types: Optional[Set[str]] = None
+    ) -> dict[str, int]:
+        """Per-type counts over the filtered view (the A/B table lens)."""
+        counts: dict[str, int] = {}
+        for v in self.filtered_violations(ignored_types):
+            t = v.get("type", "unknown") if isinstance(v, dict) else "unknown"
+            counts[t] = counts.get(t, 0) + 1
+        return counts
 
 
 def find_kicad_cli() -> str:

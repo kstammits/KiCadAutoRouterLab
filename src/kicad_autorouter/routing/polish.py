@@ -12,11 +12,18 @@ wider swoop beats a grazer when it costs almost nothing. Nothing is
 re-searched (no A*), via/layer topology never moves, and a net that
 cannot improve keeps its incoming copper — Polish never fails a routed
 net.
+
+Before the rung ladder, terminal exits that leave diagonally or hook
+near their pad get a short orthogonal fanout stub (row-fanout repair),
+so Polish also fixes exit direction — the defect class the shape scorer
+cannot see. The stubbed base feeds the same rungs under the same gates;
+clean exits are untouched.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Collection, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -38,6 +45,7 @@ from .stage_chunks import (
     _branch_paths,
     _rip_up_nets_from_model,
     _terminals_for_net,
+    union_paths,
 )
 from .stage_grid import _width_cells
 from .stage_smooth import _smooth_result
@@ -49,8 +57,123 @@ from .smooth import (
     resolve_config as resolve_smooth_config,
 )
 from .stitch import _region_masks as _board_region_masks
-from .swoop import score_result_pieces
+from .swoop import _SHARP_JOINT_DEG, score_result_pieces
 from .verify import fitted_pieces_violate, gate_touch_margin, share_group_key
+
+
+def _emitted_sharps(route, res_mm: float) -> int:
+    """Sharp joints of the copper emission would draw.
+
+    Fitted arc-chains where present; else straight-chord branch joints
+    (mirrors ``output.py``'s branch-by-branch selection). Without this,
+    a net with no fitted pieces scores zero sharps no matter how hooked
+    its emitted chords are, and no shape win can ever adopt.
+    """
+    try:
+        fitted = tuple(getattr(route, "arc_pieces", ()) or ())
+        branches = [list(b) for b in _branch_paths(route)]
+    except (TypeError, ValueError, AttributeError):
+        return 0
+    if fitted and len(fitted) == len(branches) and any(fitted):
+        try:
+            return int(score_result_pieces(route, res_mm).get(
+                "sharp_joints", 0) or 0)
+        except (TypeError, ValueError, AttributeError):
+            pass
+    total = 0
+    for path in branches:
+        if len(path) < 3:
+            continue
+        for a, b, c in zip(path, path[1:], path[2:]):
+            try:
+                v1 = (float(b[0]) - float(a[0]), float(b[1]) - float(a[1]))
+                v2 = (float(c[0]) - float(b[0]), float(c[1]) - float(b[1]))
+            except (TypeError, ValueError, IndexError):
+                continue
+            n1, n2 = math.hypot(*v1), math.hypot(*v2)
+            if n1 <= 1e-9 or n2 <= 1e-9:
+                continue
+            cos_a = (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)
+            if math.degrees(math.acos(max(-1.0, min(1.0, cos_a)))) >= float(
+                    _SHARP_JOINT_DEG):
+                total += 1
+    return total
+
+
+def _terminal_kinks(route) -> int:
+    """Branch ends hugging a sharp joint (pad hooks).
+
+    Counts ends with a >=_SHARP_JOINT_DEG joint within 4 cells — the
+    hook signature (a dive-and-jog right at the copper-pad junction).
+    A fanout stub's designed turn sits a full stub leg (~9 cells) out,
+    so repair can only lower this count, never raise it.
+    """
+    from .tangent import _end_kinked
+    total = 0
+    try:
+        branches = [list(b) for b in _branch_paths(route)]
+    except (TypeError, ValueError, AttributeError):
+        return 0
+    for path in branches:
+        if len(path) < 3:
+            continue
+        try:
+            if _end_kinked(path, 0, span_cells=4.0):
+                total += 1
+            if _end_kinked(path, -1, span_cells=4.0):
+                total += 1
+        except (TypeError, ValueError, AttributeError, IndexError):
+            continue
+    return total
+
+
+def _terminal_revisits(route) -> int:
+    """Branch ends the copper doubles back on.
+
+    Counts ends with a same-layer waypoint — other than the end cell
+    and its immediate neighbor — within _END_MATCH_CELLS. A fanout
+    stub opposing the local branch direction freezes a pad->stub->pad
+    hairpin into the copper (the pull cannot remove pinned doubling,
+    and the fitter chokes on it downstream as dangling dust), so such
+    candidates must never adopt.
+    """
+    from .tangent import _END_MATCH_CELLS
+    try:
+        span = int(_END_MATCH_CELLS)
+    except (TypeError, ValueError):
+        span = 3
+    total = 0
+    try:
+        branches = [list(b) for b in _branch_paths(route)]
+    except (TypeError, ValueError, AttributeError):
+        return 0
+    for path in branches:
+        if len(path) < 3:
+            continue
+        for end_idx in (0, len(path) - 1):
+            try:
+                ec = int(path[end_idx][0])
+                er = int(path[end_idx][1])
+                el = int(path[end_idx][2])
+            except (TypeError, ValueError, IndexError):
+                continue
+            for k, w in enumerate(path):
+                if k == end_idx:
+                    continue
+                if end_idx == 0 and k == 1:
+                    continue
+                if end_idx == len(path) - 1 and k == len(path) - 2:
+                    continue
+                try:
+                    same_layer = int(w[2]) == el
+                    near = (abs(int(w[0]) - ec) + abs(int(w[1]) - er)
+                            <= span)
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if same_layer and near:
+                    total += 1
+                    break
+    return total
 
 
 # Tolerance band for rung selection: among gate-clean rungs within 10% of
@@ -147,7 +270,7 @@ def polish_routes(
             continue
         wire_before = float(getattr(current, "wire_mm", 0.0) or 0.0)
         try:
-            improved = _polish_one(
+            improved, _pinfo = _polish_one(
                 net_name, current, float(width_mm), model, ripped,
                 routing_grid, base, cur, width_map, params,
                 float(effort), res_mm, region_masks, multi_region,
@@ -156,7 +279,7 @@ def polish_routes(
         except RoutingCancelled:
             raise
         except Exception:
-            improved = None
+            improved, _pinfo = None, {}
         if improved is None:
             report["nets"][net_name] = {"status": "reverted",
                                         "wire_before_mm": wire_before,
@@ -175,13 +298,29 @@ def polish_routes(
         if not adopt and wire_after <= wire_before * tol + 1e-9:
             # Longer copper may still win when it removes sharp joints:
             # never veto a solution for wire alone. Equal-or-more sharps
-            # with longer wire buys nothing — revert that.
+            # with longer wire buys nothing — revert that. Joints are
+            # counted on the emitted copper: fitted pieces where they
+            # exist, else the straight chords (a piece-less net scores
+            # zero sharps otherwise, and no shape win could ever adopt).
             try:
-                sb = int(score_result_pieces(current, res_mm).get("sharp_joints", 0) or 0)
-                sa = int(score_result_pieces(improved, res_mm).get("sharp_joints", 0) or 0)
+                sb = _emitted_sharps(current, res_mm)
+                sa = _emitted_sharps(improved, res_mm)
             except Exception:
                 sb, sa = 0, 1
             adopt = sa < sb
+            if not adopt and (_pinfo or {}).get("fanout"):
+                # Exit repair (a fanout stub fired for this net): dropping
+                # a pad-hugging kink — or a doubled-back exit the pull
+                # cannot unpin — is worth tolerance-bounded wire. The eye
+                # reads a clean fanout ray, not a tally.
+                try:
+                    tb = (_terminal_kinks(current),
+                          _terminal_revisits(current))
+                    ta = (_terminal_kinks(improved),
+                          _terminal_revisits(improved))
+                except Exception:
+                    tb, ta = (0, 0), (0, 0)
+                adopt = ta < tb
         if adopt:
             new_results[net_name] = improved
             cur[net_name] = improved
@@ -316,47 +455,116 @@ def _polish_one(
     except Exception:
         soft_mask = None
 
+    # Fanout-first exits: a terminal that leaves diagonally or hooks near
+    # its pad (row-fanout repair) gets a short orthogonal stub before the
+    # rung loop, so Polish fixes exit direction — the failure mode the
+    # shape scorer cannot see. The stubbed base feeds the same rungs and
+    # the same roomiest-within-tolerance selection; a dirty or longer
+    # stub pre-pass falls back to the incoming copper, so behavior is
+    # unchanged when no exit needs repair. Stub ends stay pinned through
+    # the rungs so the pull cannot shortcut back across the halo it
+    # just left; adoption still requires beating the incoming copper.
+    _start = current
+    _pin_extra: set = set()
+    _fanout = False
+    try:
+        from .tangent import tangent_exit_stubs as _fanout_stubs
+        _sb, _sp = _fanout_stubs(
+            current, model, net_name, routing_grid, cost,
+            soft_mask, blocked, clearance_mm, track_half_mm,
+            max(max(0, corridor - 1), max(0, clearance_radius)),
+            max(0, corridor - 1),
+            set(pinned),
+        )
+    except Exception:
+        _sb, _sp = None, set()
+    _fanout = _sb is not None
+    if _sb is not None:
+        try:
+            from .stage_smooth import smooth_cfg_kwargs as _sckw0
+            _sun = union_paths(_sb, coerce_int=True)
+            _sraw = replace(
+                current,
+                branches=tuple(tuple(b) for b in _sb),
+                path=_sun,
+            )
+            _scfg = resolve_smooth_config(2.0, params)
+            _scand = _smooth_result(
+                _sraw, cost, routing_grid, corridor,
+                pinned=set(pinned) | set(_sp),
+                soft_mask=soft_mask,
+                clearance_radius=clearance_radius,
+                blocked_mask=blocked,
+                fit_arcs=_scfg["fit_arcs"],
+                max_radius_mm=_scfg["max_radius_mm"],
+                min_leg_mm=_scfg["min_leg_mm"],
+                sample_mm=_scfg["sample_mm"],
+                keep_min_radius_mm=_scfg["keep_min_radius_mm"],
+                **_sckw0(_scfg),
+            )
+            if not fitted_pieces_violate(
+                list(_branch_paths(_scand)),
+                tuple(getattr(_scand, "arc_pieces", ()) or ()),
+                blocked, routing_grid, share=_verify_share,
+            ):
+                _start = _scand
+                _pin_extra = set(_sp)
+        except Exception:
+            pass
+
     best: Optional[NetRouteResult] = None
     best_wire = math.inf
     clean: List[Tuple[object, float, float]] = []  # (cand, wire, margin)
-    for sub in effort_rungs(effort):
-        cfg = resolve_smooth_config(sub, params)
-        from .stage_smooth import smooth_cfg_kwargs as _sckw
-        cand = _smooth_result(
-            best if best is not None else current,
-            cost, routing_grid, corridor,
-            pinned=pinned, soft_mask=soft_mask,
-            clearance_radius=clearance_radius,
-            blocked_mask=blocked,
-            fit_arcs=cfg["fit_arcs"],
-            max_radius_mm=cfg["max_radius_mm"],
-            min_leg_mm=cfg["min_leg_mm"],
-            sample_mm=cfg["sample_mm"],
-            keep_min_radius_mm=cfg["keep_min_radius_mm"],
-            **_sckw(cfg),
-        )
-        if fitted_pieces_violate(
-            list(_branch_paths(cand)),
-            tuple(getattr(cand, "arc_pieces", ()) or ()),
-            blocked, routing_grid, share=_verify_share,
-        ):
-            continue
-        if best is None:
-            best, best_wire = cand, float(getattr(cand, "wire_mm", math.inf))
-        wire = float(getattr(cand, "wire_mm", math.inf))
-        if wire < best_wire:
-            best, best_wire = cand, wire
-        try:
-            _, margin = gate_touch_margin(
+    # When a fanout stub fired, run the ladder twice: once from the
+    # incoming copper (as before) and once from the stubbed base with
+    # the stub ends pinned so the pull cannot shortcut the fresh ray
+    # back across the halo. Both chains pool into the same roomiest-
+    # within-tolerance selection, so a stub that constrains the pull
+    # badly simply loses to the unpinned chain.
+    _chains = [(current, set(pinned))]
+    if _start is not current:
+        _chains.append((_start, set(pinned) | _pin_extra))
+    for _base, _bpins in _chains:
+        best = None
+        best_wire = math.inf
+        for sub in effort_rungs(effort):
+            cfg = resolve_smooth_config(sub, params)
+            from .stage_smooth import smooth_cfg_kwargs as _sckw
+            cand = _smooth_result(
+                best if best is not None else _base,
+                cost, routing_grid, corridor,
+                pinned=set(_bpins), soft_mask=soft_mask,
+                clearance_radius=clearance_radius,
+                blocked_mask=blocked,
+                fit_arcs=cfg["fit_arcs"],
+                max_radius_mm=cfg["max_radius_mm"],
+                min_leg_mm=cfg["min_leg_mm"],
+                sample_mm=cfg["sample_mm"],
+                keep_min_radius_mm=cfg["keep_min_radius_mm"],
+                **_sckw(cfg),
+            )
+            if fitted_pieces_violate(
                 list(_branch_paths(cand)),
                 tuple(getattr(cand, "arc_pieces", ()) or ()),
-                routing_grid, model, net_name, track_half_mm,
-            )
-        except Exception:
-            margin = float("-inf")
-        clean.append((cand, wire, margin))
+                blocked, routing_grid, share=_verify_share,
+            ):
+                continue
+            if best is None:
+                best, best_wire = cand, float(getattr(cand, "wire_mm", math.inf))
+            wire = float(getattr(cand, "wire_mm", math.inf))
+            if wire < best_wire:
+                best, best_wire = cand, wire
+            try:
+                _, margin = gate_touch_margin(
+                    list(_branch_paths(cand)),
+                    tuple(getattr(cand, "arc_pieces", ()) or ()),
+                    routing_grid, model, net_name, track_half_mm,
+                )
+            except Exception:
+                margin = float("-inf")
+            clean.append((cand, wire, margin))
     if not clean:
-        return None
+        return None, {"fanout": False}
     # Roomiest within tolerance of the shortest wins, so a wider swoop
     # beats a grazer when it costs almost nothing; ties (including
     # all-clear boards where every margin is inf) fall back to the
@@ -370,8 +578,28 @@ def _polish_one(
     if not math.isfinite(_tol) or _tol < 1.0:
         _tol = POLISH_WIRE_TOLERANCE
     cap = shortest * _tol + 1e-9
+    band = [c for c in clean if c[1] <= cap]
+    # A candidate that drops a pad-hugging kink or a doubled-back exit
+    # outranks roominess: the eye reads clean exits, not margins.
+    # (No stub fired, or nothing beats the incoming copper, and selection
+    # is exactly the legacy roomiest rule — so a stub that only constrains
+    # the pull can never displace a better legacy candidate.)
+    pool = band
+    if _fanout:
+        try:
+            _tk_cur = (_terminal_kinks(current),
+                       _terminal_revisits(current))
+            _tk = {id(c): (_terminal_kinks(c[0]),
+                           _terminal_revisits(c[0])) for c in band}
+            _best_tk = min(_tk.values())
+        except (TypeError, ValueError):
+            _best_tk, _tk_cur = None, None
+        if _best_tk is not None and _best_tk < _tk_cur:
+            _fixed = [c for c in band if _tk[id(c)] <= _best_tk]
+            if _fixed:
+                pool = _fixed
     best, best_wire, _ = min(
-        (c for c in clean if c[1] <= cap),
+        pool,
         key=lambda c: (-c[2], c[1]),
     )
-    return best
+    return best, {"fanout": bool(_fanout)}

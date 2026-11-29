@@ -36,9 +36,9 @@ from kicad_autorouter.board_model.model import (  # noqa: E402
 from kicad_autorouter.board_model.query import apply_deltas  # noqa: E402
 from kicad_autorouter.io import (  # noqa: E402
     nudge_footprint_by_uuid,
-    rip_up_nets,
 )
-from kicad_autorouter.routing.pipeline import RoutingParams, route_nets  # noqa: E402
+from kicad_autorouter.routing.flow import run_product_flow  # noqa: E402
+from kicad_autorouter.routing.pipeline import RoutingParams  # noqa: E402
 from kicad_autorouter.routing.sweep import (  # noqa: E402
     collect_features,
     default_score,
@@ -182,7 +182,8 @@ def warmup() -> None:
     m = board_model(parse_file(FIXTURES / "minimal.kicad_pcb"))
     nets = routable_nets(m)
     if nets:
-        route_nets(m, nets[:1], set(), params=bench_params())
+        run_product_flow(m, parse_file(FIXTURES / "minimal.kicad_pcb"),
+                         nets[:1], set(), params=bench_params())
 
 
 def pick_moved_footprint(model):
@@ -198,85 +199,6 @@ def pick_moved_footprint(model):
     return best
 
 
-def apply_polish(result, routing_grid, params, effort: float):
-    """Harness-level auto-polish: re-smooth at effort, splice winners back.
-
-    Mirrors server auto-polish (keep-if-better, rip-up + apply). Never
-    fails the route. Returns the (possibly new) result.
-    """
-    from dataclasses import replace
-
-    from kicad_autorouter.routing.output import (  # noqa: E402
-        apply_routes_to_tree,
-        routes_to_tracks_vias,
-    )
-    from kicad_autorouter.routing.polish import polish_routes  # noqa: E402
-    from kicad_autorouter.routing.stage_grid import (  # noqa: E402
-        _tht_sites_by_net,
-    )
-
-    stored = dict(getattr(result, "net_routes", None) or {})
-    widths = dict(getattr(result, "width_map", None) or {})
-    todo = [n for n in stored if isinstance(n, str) and n]
-    if not todo or getattr(result, "pcb_tree", None) is None:
-        return result
-    copper_model = board_model(result.pcb_tree)
-    new_results, report = polish_routes(stored, widths, copper_model,
-                                        routing_grid, params, todo,
-                                        effort=effort)
-    harness_report = dict(report)
-    changed = sorted(n for n in todo
-                     if new_results.get(n) is not None
-                     and new_results.get(n) is not stored.get(n))
-    if not changed:
-        try:
-            result.polish_harness_report = harness_report  # type: ignore[attr-defined]
-        except Exception:
-            pass
-        return result
-    common = dict(
-        net_class_widths=widths,
-        default_width_mm=params.track_width_mm,
-        power_width_mm=params.power_width_mm,
-        via_size_mm=params.via_size_mm,
-        via_drill_mm=params.via_drill_mm,
-        tht_sites=_tht_sites_by_net(copper_model, routing_grid),
-        extra_power=(),
-    )
-    old_tracks, old_vias, old_arcs = routes_to_tracks_vias(
-        {n: stored[n] for n in changed}, routing_grid, **common)
-    new_tracks, new_vias, new_arcs = routes_to_tracks_vias(
-        {n: new_results[n] for n in changed}, routing_grid, **common)
-    tree = apply_routes_to_tree(
-        rip_up_nets(result.pcb_tree, set(changed)), new_tracks,
-        new_vias, new_arcs)
-    wire_delta = sum(
-        float(getattr(new_results[n], "wire_mm", 0.0) or 0.0)
-        - float(getattr(stored[n], "wire_mm", 0.0) or 0.0)
-        for n in changed)
-    out = replace(
-        result,
-        tracks_added=int(getattr(result, "tracks_added", 0) or 0)
-        + len(new_tracks) - len(old_tracks),
-        vias_added=int(getattr(result, "vias_added", 0) or 0)
-        + len(new_vias) - len(old_vias),
-        arcs_added=int(getattr(result, "arcs_added", 0) or 0)
-        + len(new_arcs) - len(old_arcs),
-        total_wire_mm=float(getattr(result, "total_wire_mm", 0.0) or 0.0)
-        + wire_delta,
-        pcb_tree=tree,
-        net_routes={**stored, **{n: new_results[n] for n in changed}},
-    )
-    try:
-        out.polish_harness_report = harness_report  # type: ignore[attr-defined]
-        for _attr in ("pair_report", "reflow_report", "hot_retry_report"):
-            if hasattr(result, _attr):
-                setattr(out, _attr, getattr(result, _attr))
-    except Exception:
-        pass
-    return out
-
-
 def run_candidate(model, net_names, base: RoutingParams, overrides: dict,
                   repeat: int, original_pcb_tree=None, *,
                   use_retry: bool = False, polish_effort: float = 0.0,
@@ -289,23 +211,22 @@ def run_candidate(model, net_names, base: RoutingParams, overrides: dict,
             merged["max_attempts_per_net"] = attempts
         params = RoutingParams.from_dict(merged)
         t0 = time.perf_counter()
-        path = "direct"
-        if use_retry:
-            from kicad_autorouter.routing.retry import (  # noqa: E402
-                route_with_retry,
-            )
-            result, _ = route_with_retry(
-                model, original_pcb_tree, list(net_names), set(),
-                params)
-            grid = None
-            path = "retry"
-        else:
-            result, _, grid = route_nets(
-                model, list(net_names), set(), params=params,
-                original_pcb_tree=original_pcb_tree)
-        if polish_effort and not use_retry:
-            result = apply_polish(result, grid, params, polish_effort)
-            path = f"direct+polish{polish_effort:g}"
+        path = "retry" if use_retry else "direct"
+        # Shared product flow: retry chain when use_retry (params decide
+        # the stages, so the noretry candidate still measures one pass),
+        # single pass otherwise; auto-polish in both paths now.
+        result, _, grid, info = run_product_flow(
+            model, original_pcb_tree, list(net_names), set(), params,
+            use_recovery=None if use_retry else False,
+            polish=bool(polish_effort),
+            polish_effort=polish_effort or None)
+        if polish_effort:
+            path += f"+polish{polish_effort:g}"
+            try:
+                result.polish_harness_report = dict(  # type: ignore[attr-defined]
+                    info.get("polish_report") or {})
+            except Exception:
+                pass
         wall = time.perf_counter() - t0
         try:
             res_mm = float(getattr(grid, "resolution_mm", 0.0) or 0.0) or 0.0
@@ -362,7 +283,8 @@ def main() -> int:
     ap.add_argument("--displace-ref", default="",
                     help="footprint ref to displace (default: max-connectivity pick)")
     ap.add_argument("--retry", action="store_true",
-                    help="route_with_retry instead of route_nets (order search + repair)")
+                    help="product-flow recovery chain instead of single pass "
+                    "(order search + repair); params still gate the stages")
     ap.add_argument("--polish", type=float, default=0.0, metavar="EFFORT",
                     help="harness auto-polish effort after route (0 disables)")
     ap.add_argument("--attempts", type=int, default=1,

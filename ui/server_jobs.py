@@ -20,20 +20,13 @@ sys.path.insert(0, str(_UI_DIR.parent))
 from kicad_autorouter.board_model import board_model
 from kicad_autorouter.drc import TMP_DIR, run_drc_on_tree
 from kicad_autorouter.io import rip_up_nets
-from kicad_autorouter.routing.output import (
-    apply_routes_to_tree,
-    routes_to_tracks_vias,
-)
-from kicad_autorouter.routing.grid import create_grid_from_model
-from kicad_autorouter.routing.obstacles import build_occupancy_grid
+from kicad_autorouter.routing.output import apply_routes_to_tree
 from kicad_autorouter.routing.pipeline import (
     RoutingParams,
+    RoutingResult,
     refine_routing,
-    route_nets,
 )
-from kicad_autorouter.routing.stage_grid import _tht_sites_by_net, _resolve_grid_layers
-from kicad_autorouter.routing.retry import route_with_retry
-from kicad_autorouter.routing.polish import polish_routes
+from kicad_autorouter.routing.flow import apply_polished, run_product_flow
 
 from ui.debug_grids import _cost_grid_to_debug
 
@@ -169,20 +162,29 @@ def _run_routing_job(job_id: str) -> None:
                 stage_cb=_on_stage,
             )
             info = None
-        elif job.get("recovery") or route_params.retry_stages:
-            # Normal Route runs the same staged recovery as the headless
-            # pipeline when trial-0 leaves failures (refine relay, repair,
-            # GND/signal shove — each adopt-or-rollback, so clean boards
-            # cost one pass). Explicit recovery jobs force the chain on.
-            use_recovery[0] = True
-            result, info = route_with_retry(
+        else:
+            # Normal Route runs the shared product flow: single trial, or
+            # the full staged chain (refine relay, repair, GND/signal
+            # shove — each adopt-or-rollback) when trial-0 leaves
+            # failures, then grid rebuild + auto-polish. Same copper the
+            # headless CLI produces. Explicit recovery jobs force the
+            # chain on.
+            use_recovery[0] = bool(
+                job.get("recovery") or route_params.retry_stages)
+            result, cost_grid, routing_grid, info = run_product_flow(
                 model=model,
                 tree=tree,
                 net_names=net_names,
                 protected_nets=set(protected_nets),
                 params=route_params,
                 extra_power_nets=extra_power,
+                cost_grid=STATE.cost_grid,
+                routing_grid=STATE.routing_grid,
+                obstacle_cache=STATE.obstacle_cache,
+                use_recovery=use_recovery[0],
+                polish=job.get("polish", True),
                 progress_cb=_on_progress,
+                polish_progress_cb=_on_polish_progress,
                 stage_cb=_on_stage,
                 should_cancel=_should_cancel,
             )
@@ -191,50 +193,13 @@ def _run_routing_job(job_id: str) -> None:
                 "routing job %s recovery done: trial %d/%d, adopted=%s, "
                 "repair/shove/sigshove fixes=%d/%d/%d",
                 job_id, rep.nets_routed, rep.nets_failed,
-                info["refine_adopted"],
-                sum(1 for r in info["repair_reports"].values() if r.routed),
-                sum(1 for r in info["shove_reports"].values() if r.routed),
-                sum(1 for r in info["signal_shove_reports"].values()
+                info.get("refine_adopted", False),
+                sum(1 for r in info.get("repair_reports", {}).values()
+                    if r.routed),
+                sum(1 for r in info.get("shove_reports", {}).values()
+                    if r.routed),
+                sum(1 for r in info.get("signal_shove_reports", {}).values()
                     if r.routed))
-            # Recovery builds its own grids and discards them; rebuild a
-            # fresh grid over the final copper so auto-polish, debug, and
-            # the next run keep working. Best-effort: routing stands when
-            # the rebuild fails (polish is skipped without a grid).
-            cost_grid, routing_grid = None, None
-            try:
-                if result.pcb_tree is not None:
-                    final_model = board_model(result.pcb_tree)
-                    routing_grid = create_grid_from_model(
-                        final_model,
-                        route_params.grid_resolution_mm,
-                        route_params.margin_mm,
-                        layers=_resolve_grid_layers(final_model,
-                                                    route_params),
-                    )
-                    cost_grid = build_occupancy_grid(
-                        final_model, routing_grid,
-                        default_clearance_mm=route_params.clearance_mm)
-            except Exception as exc:  # noqa: BLE001 — grids are advisory here
-                logger.warning("recovery grid rebuild skipped: %s", exc)
-                cost_grid, routing_grid = None, None
-        else:
-            info = None
-            route_fn = route_nets
-            kwargs = {}
-            result, cost_grid, routing_grid = route_fn(
-                model=model,
-                net_names=net_names,
-                protected_nets=protected_nets,
-                cost_grid=STATE.cost_grid,
-                routing_grid=STATE.routing_grid,
-                obstacle_cache=STATE.obstacle_cache,
-                params=route_params,
-                original_pcb_tree=tree,
-                extra_power_nets=extra_power,
-                progress_cb=_on_progress,
-                should_cancel=_should_cancel,
-                **kwargs,
-            )
     except ValueError as exc:
         with _JOBS_LOCK:
             job["state"] = "failed"
@@ -290,86 +255,59 @@ def _run_routing_job(job_id: str) -> None:
                                   getattr(result, "width_map", None) or {})
     except (AttributeError, TypeError):
         pass
-    # Automatic polish: re-smooth just-routed nets in-thread (no A*).
-    # Keep-only-if-better, so a polish failure never fails the route.
-    # Opt out with smooth_effort=0 or per-job polish:false; skipped when
-    # nothing routed or no grid survived (e.g. failed grid rebuild).
-    if (job.get("polish", True)
-            and route_params.smooth_effort > 0
-            and getattr(result, "net_routes", None)
-            and routing_grid is not None):
-        try:
-            stored = dict(getattr(result, "net_routes", None) or {})
-            widths = dict(getattr(result, "width_map", None) or {})
-            todo = [n for n in net_names
-                    if n in stored and n not in protected_nets]
-            if todo:
-                new_results, report = polish_routes(
-                    stored, widths, STATE.model, routing_grid,
-                    route_params, todo,
-                    float(route_params.smooth_effort),
-                    extra_power_nets=extra_power,
-                    progress_cb=_on_polish_progress,
-                    should_cancel=_should_cancel,
-                )
-                changed = sorted(
-                    n for n, r in report.get("nets", {}).items()
-                    if r.get("status") == "polished")
-                payload["polish"] = report
-                payload["polish_changed"] = changed
-                if changed:
-                    tracks, vias, arcs = routes_to_tracks_vias(
-                        {n: new_results[n] for n in changed},
-                        routing_grid,
-                        net_class_widths=widths,
-                        default_width_mm=route_params.track_width_mm,
-                        power_width_mm=route_params.power_width_mm,
-                        via_size_mm=route_params.via_size_mm,
-                        via_drill_mm=route_params.via_drill_mm,
-                        tht_sites=_tht_sites_by_net(STATE.model,
-                                                   routing_grid),
-                        extra_power=extra_power,
-                    )
-                    STATE.push_undo()
-                    with STATE._lock:
-                        st_tree = STATE.pcb_tree
-                        st_tree = rip_up_nets(st_tree, set(changed),
-                                             protected_nets)
-                        st_tree = apply_routes_to_tree(
-                            st_tree, tracks, vias, arcs)
-                        try:
-                            STATE.pcb_tree = st_tree
-                            STATE.model = board_model(st_tree)
-                            STATE.routing_model = STATE.model
-                        except Exception:
-                            pass
-                        STATE.cost_grid = None
-                        cost_grid = None
-                        STATE.version += 1
-                        version = STATE.version
-                    payload["version"] = version
-                    if route_params.run_drc:
-                        try:
-                            drc = run_drc_on_tree(st_tree)
-                            payload["drc_clean"] = bool(drc.clean)
-                            payload["drc_violations"] = int(
-                                drc.total_issues)
-                        except Exception as exc:
-                            logger.warning(
-                                "auto-polish DRC failed: %s", exc)
-                    try:
-                        STATE.set_last_polishable(
-                            {n: new_results.get(n, stored[n])
-                             for n in stored},
-                            widths)
-                    except (AttributeError, TypeError):
-                        pass
-        except Exception as exc:  # noqa: BLE001 — route stands, polish skipped
-            logger.warning("auto-polish skipped: %s", exc)
-            payload["polish"] = {"skipped": True, "error": str(exc)}
+    # Automatic polish ran inside the shared product flow (keep-only-if-
+    # better, so a polish failure never fails the route). Splice adopted
+    # copper onto the current tree under lock (rebase: a placement edit
+    # may have moved footprints mid-polish — rip only touches the
+    # changed nets' copper). Skipped when the flow gated it off
+    # (smooth_effort=0, per-job polish:false, nothing routed, no grid).
+    if info is not None and info.get("polish_report") is not None:
+        report = info["polish_report"]
+        changed = sorted(info.get("polish_changed") or [])
+        payload["polish"] = report
+        payload["polish_changed"] = changed
+        if changed:
+            wb = info.get("polish_writeback")
+            tracks = list(getattr(wb, "tracks", []) or [])
+            vias = list(getattr(wb, "vias", []) or [])
+            arcs = list(getattr(wb, "arcs", []) or [])
+            STATE.push_undo()
+            with STATE._lock:
+                st_tree = STATE.pcb_tree
+                st_tree = rip_up_nets(st_tree, set(changed),
+                                      protected_nets)
+                st_tree = apply_routes_to_tree(
+                    st_tree, tracks, vias, arcs)
+                try:
+                    STATE.pcb_tree = st_tree
+                    STATE.model = board_model(st_tree)
+                    STATE.routing_model = STATE.model
+                except Exception:
+                    pass
+                STATE.cost_grid = None
+                cost_grid = None
+                STATE.version += 1
+                version = STATE.version
+            payload["version"] = version
+            if route_params.run_drc:
+                try:
+                    drc = run_drc_on_tree(st_tree)
+                    payload["drc_clean"] = bool(drc.clean)
+                    payload["drc_violations"] = int(
+                        drc.filtered_total_issues())
+                except Exception as exc:
+                    logger.warning(
+                        "auto-polish DRC failed: %s", exc)
+            try:
+                STATE.set_last_polishable(
+                    dict(getattr(result, "net_routes", None) or {}),
+                    dict(getattr(result, "width_map", None) or {}))
+            except (AttributeError, TypeError):
+                pass
     if job.get("mode_warning"):
         payload["mode_warning"] = job["mode_warning"]
-    if info is not None:
+    if info is not None and (job.get("recovery")
+                             or route_params.retry_stages):
         trial = info.get("trial_result")
         payload["recovery"] = {
             "trial_routed": getattr(trial, "nets_routed", 0),
@@ -486,11 +424,20 @@ def _run_polish_job(job_id: str) -> None:
         _fail(f"nothing polishable (missing: {missing}; "
               f"protected: {skipped_protected})")
         return
+    # Shared writeback: polish + convert + splice. The stash has no
+    # RoutingResult, so synthesize the minimal carrier (tallies unused).
+    synth = RoutingResult(
+        tracks_added=0, vias_added=0, arcs_added=0, total_wire_mm=0.0,
+        nets_routed=0, nets_failed=0, drc_clean=True, drc_violations=0,
+        pcb_tree=STATE.pcb_tree,
+        net_routes=dict(stored), width_map=dict(widths),
+    )
     try:
-        new_results, report = polish_routes(
-            stored, widths, model, routing_grid, route_params, todo,
-            float(route_params.smooth_effort),
+        wb = apply_polished(
+            synth, routing_grid, route_params, todo,
+            protected_nets=protected_nets,
             extra_power_nets=extra_power,
+            effort=float(route_params.smooth_effort),
             progress_cb=_on_progress,
             should_cancel=_should_cancel,
         )
@@ -501,8 +448,7 @@ def _run_polish_job(job_id: str) -> None:
     except BaseException:
         _fail("polish job interrupted")
         raise
-    changed = sorted(n for n, r in report.get("nets", {}).items()
-                     if r.get("status") == "polished")
+    report, changed = wb.report, list(wb.changed)
     payload: dict = {
         "ok": True,
         "report": report,
@@ -514,27 +460,11 @@ def _run_polish_job(job_id: str) -> None:
     }
     version = version_at_start
     if changed:
-        try:
-            tracks, vias, arcs = routes_to_tracks_vias(
-                {n: new_results[n] for n in changed},
-                routing_grid,
-                net_class_widths=widths,
-                default_width_mm=route_params.track_width_mm,
-                power_width_mm=route_params.power_width_mm,
-                via_size_mm=route_params.via_size_mm,
-                via_drill_mm=route_params.via_drill_mm,
-                tht_sites=_tht_sites_by_net(model, routing_grid),
-                extra_power=extra_power,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("polish job %s conversion failed", job_id)
-            _fail(f"polish conversion failed: {exc}")
-            return
         STATE.push_undo()
         with STATE._lock:
             tree = STATE.pcb_tree
             tree = rip_up_nets(tree, set(changed), protected_nets)
-            tree = apply_routes_to_tree(tree, tracks, vias, arcs)
+            tree = apply_routes_to_tree(tree, wb.tracks, wb.vias, wb.arcs)
             try:
                 STATE.pcb_tree = tree
                 STATE.model = board_model(tree)
@@ -548,13 +478,11 @@ def _run_polish_job(job_id: str) -> None:
             try:
                 drc = run_drc_on_tree(tree)
                 payload["drc_clean"] = bool(drc.clean)
-                payload["drc_violations"] = int(drc.total_issues)
+                payload["drc_violations"] = int(drc.filtered_total_issues())
             except Exception as exc:  # noqa: BLE001 — DRC is advisory here
                 logger.warning("polish DRC failed: %s", exc)
         try:
-            STATE.set_last_polishable(
-                {n: new_results.get(n, stored[n]) for n in stored},
-                widths)
+            STATE.set_last_polishable(dict(wb.results), widths)
         except (AttributeError, TypeError):
             pass
     payload["version"] = version

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple, Union
 
 from .sexpr import SExpr, parse_file, to_sexpr, Symbol
-from .board_model import _net_name, _to_local, _zone_layers, copper_layers
+from .board_model import _net_name, _to_local, _zone_layers, copper_layers, DUMMY_NET_PREFIX
 
 
 @dataclass(frozen=True)
@@ -881,7 +881,7 @@ def footprint_to_sexpr(fp, footprint_library_id: str = "Test:R_0805", courtyard_
             _format_size(pad.size_mm[0], pad.size_mm[1]),
             _format_drill(pad.drill_mm) if pad.drill_mm > 0 else SExpr("drill", (0,)),
             _format_layers(pad.layers) if pad.layers else SExpr("layers", ("F.Cu",)),
-            SExpr("net", (pad.net_name,)) if pad.net_name else SExpr("net", (0,)),
+            SExpr("net", (pad.net_name,)) if pad.net_name and not pad.net_name.startswith(DUMMY_NET_PREFIX) else SExpr("net", (0,)),
             SExpr("uuid", (__import__("uuid").uuid4().hex,)),
         )))
     

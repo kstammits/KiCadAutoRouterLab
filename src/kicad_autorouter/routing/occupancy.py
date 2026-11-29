@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
-from ..board_model import ArcTrack, BoardModel, Footprint, Pad, Track, Via, sample_circular_arc
+from ..board_model import ArcTrack, BoardModel, Footprint, Pad, Track, Via, sample_circular_arc, DUMMY_NET_PREFIX
 from ..board_model.query import rotate_offset
 from ._numba import njit
 from .grid import RoutingGrid, board_to_grid, mm_to_cells
@@ -399,11 +399,14 @@ def build_via_block_mask(
     for fp in model.footprints:
         for pad in fp.pads:
             col, row = board_to_grid(grid, pad.position.x_mm, pad.position.y_mm)
-            if pad.is_through_hole:
+            # Un-netted pads (mounting holes: dummy net) never carve:
+            # their drill stays blocked so no via lands in the hole.
+            # (Netted behavior is unchanged: own THT drills carve free.)
+            if pad.is_through_hole and pad.net_name and not pad.net_name.startswith(DUMMY_NET_PREFIX):
                 carve_rows.append(row)
                 carve_cols.append(col)
                 carve_radii.append(drill_radius_cells(pad.drill_mm, res_mm))
-            else:
+            elif not pad.is_through_hole:
                 rows.append(row)
                 cols.append(col)
                 radii.append(
@@ -429,6 +432,9 @@ def _build_tht_via_mask(model, grid) -> np.ndarray:
     annulus stays protected by the per-net exclusion ring in the secondary
     grid (foreign nets) — this mask only zeroes the transition price.
 
+    Unconnected pads (dummy nets: mounting holes) are excluded — a free
+    hop there would drop a via into a hole that belongs to no net.
+
     Returns (H, W) boolean array where True = free transition site.
     """
     H, W = grid.height_cells, grid.width_cells
@@ -437,7 +443,7 @@ def _build_tht_via_mask(model, grid) -> np.ndarray:
     rows, cols, radii = [], [], []
     for fp in model.footprints:
         for pad in fp.pads:
-            if pad.is_through_hole:
+            if pad.is_through_hole and pad.net_name and not pad.net_name.startswith(DUMMY_NET_PREFIX):
                 col, row = board_to_grid(
                     grid, pad.position.x_mm, pad.position.y_mm
                 )

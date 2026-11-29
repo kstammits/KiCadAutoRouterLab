@@ -521,7 +521,7 @@ def reflow_and_rewrite(
         try:
             drc = run_drc_on_tree(tree)
             drc_clean = bool(drc.clean)
-            drc_violations = int(drc.total_issues)
+            drc_violations = int(drc.filtered_total_issues())
             drc_result = drc
         except Exception:
             pass

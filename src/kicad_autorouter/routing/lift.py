@@ -32,7 +32,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import replace
-from typing import Collection, Dict, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -65,7 +65,7 @@ from .stage_chunks import (
 )
 from .stage_grid import _tht_sites_by_net, _width_cells
 from .stitch import _region_masks as _board_region_masks
-from .swoop import _joint_angle_deg, score_result_pieces
+from .swoop import _joint_angle_deg, _TRAP_JOINT_DEG, score_result_pieces
 from .viajog import _piece_dirs
 from .verify import fitted_pieces_violate
 
@@ -165,6 +165,44 @@ _SPAN_MIN_EDGES = 3
 _SPAN_MAX_EDGES = 64
 
 
+def _wiggle_waypoints(pieces, branch_cells: List[Tuple[float, float]],
+                      hi_deg: float = 30.0) -> set:
+    """Waypoint indices near piece-level sub-sharp joints.
+
+    Maps each 1..hi-degree copper joint to its nearest branch
+    waypoint (same idiom as the joint ranker): span windows only
+    qualify where the fitted copper is actually wiggly. Without
+    this, waypoint staircases the fitter already collapsed (walkable
+    chord -> straight segs) rank as spans and die as
+    already-smooth.
+    """
+    try:
+        dirs_in, dirs_out = _piece_dirs(pieces)
+    except Exception:
+        return set()
+    copper = [m for m, p in enumerate(pieces) if p[0] != "via"]
+    locs = []
+    for a, b in zip(copper, copper[1:]):
+        if b != a + 1:
+            continue
+        try:
+            ang = _joint_angle_deg(dirs_out[a], dirs_in[b])
+        except Exception:
+            continue
+        if ang is None or not 1.0 <= ang < hi_deg:
+            continue
+        loc = _piece_end(pieces[a])
+        if loc is not None:
+            locs.append(loc)
+    cells = [(float(c), float(r)) for c, r, _l in branch_cells]
+    out = set()
+    for loc in locs:
+        w = _nearest_wp(cells, loc)
+        if w is not None:
+            out.add(w)
+    return out
+
+
 def _waypoint_angles(branch_xy: List[Tuple[float, float]]) -> List[float]:
     """Turning angle (deg) at each interior waypoint (cells plane)."""
     angs = []
@@ -194,9 +232,12 @@ def rank_spans_for_lift(
     same-layer window of ``_SPAN_MIN_EDGES.._SPAN_MAX_EDGES`` edges
     scored by cumulative sub-``min_small_deg`` turning angle (the
     hundreds-of-small-angles class the joint ranker is blind to),
-    ties toward denser spans (edges per chord). Each (net, branch)
-    window overlaps no already-kept window, so one repair owns its
-    copper. Pure function of results.
+    ties toward denser spans (edges per chord). Every window must
+    cover a piece-level wiggle (mapped through
+    :func:`_wiggle_waypoints`): waypoint staircases the fitter
+    already collapsed never rank. Each (net, branch) window overlaps
+    no already-kept window, so one repair owns its copper. Pure
+    function of results.
     """
     try:
         cap = max(0, int(max_spans))
@@ -210,9 +251,16 @@ def rank_spans_for_lift(
                 or not getattr(result, "success", False)):
             continue
         branches = [list(b) for b in _branch_paths(result)]
+        pieces_all = list(getattr(result, "arc_pieces", ()) or ())
         for bi, branch in enumerate(branches):
             if len(branch) < 5:
                 continue
+            if bi >= len(pieces_all):
+                continue  # no fitted copper: nothing to verify against
+            wiggle = _wiggle_waypoints(pieces_all[bi], branch,
+                                       hi_deg=min_small_deg)
+            if not wiggle:
+                continue  # copper already smooth here
             layers = [l for _c, _r, l in branch]
             xy = [(float(c), float(r)) for c, r, _l in branch]
             angs = _waypoint_angles(xy)
@@ -222,6 +270,8 @@ def rank_spans_for_lift(
                 for j in range(i + _SPAN_MIN_EDGES, j_cap + 1):
                     if any(l != layers[i] for l in layers[i:j + 1]):
                         break  # layer change pins the window
+                    if not any(k in wiggle for k in range(i, j + 1)):
+                        continue  # no copper wiggle in this window
                     chord = math.hypot(xy[j][0] - xy[i][0],
                                        xy[j][1] - xy[i][1])
                     if chord <= 1e-12:
@@ -288,6 +338,24 @@ def _span_exterior(result: NetRouteResult, bi: int,
     if ne <= 1e-12:
         return None
     return (ex / ne, ey / ne)
+
+
+def _hop_frozen(layers: Sequence[int]) -> Set[int]:
+    """Indices that must never move: both endpoints of every via hop.
+
+    A hop straddling a tent-window edge has one endpoint on the window
+    layer; moving it stretches the hop across cells, which breaks the
+    THT-barrel reuse in emission (a hop landing on its own pad drills
+    nothing — one dragged off it drills a via, possibly onto a
+    neighboring barrel). The stage contract is that vias never move,
+    so both endpoints freeze even when only one side is off-window.
+    """
+    frozen: Set[int] = set()
+    for k in range(len(layers) - 1):
+        if layers[k] != layers[k + 1]:
+            frozen.add(k)
+            frozen.add(k + 1)
+    return frozen
 
 
 def _span_tent(branch_mm: List[Tuple[float, float]],
@@ -618,6 +686,7 @@ def _lift_attempt(
     for i, l in enumerate(layers):
         if l != layers[w]:
             frozen.add(i)
+    frozen |= _hop_frozen(layers)
     steps = [s for s in _LIFT_STEPS if s <= max_dist_mm + 1e-9]
     if not steps:
         return "no-op", None, math.inf
@@ -649,7 +718,8 @@ def _lift_attempt(
         return "sharps", None, math.inf
     deepest = ("no-op", None, math.inf, -1)
     order = ["stale-spec", "no-op", "gate", "wire", "kink", "sharps",
-             "error", "ok"]
+             "trap", "error", "ok"]
+    kink_before = _branch_kink_max(before_pieces)
     for dist in steps:
         moved_mm, changed = _lift_window(
             branch_mm, w, joint["ext"], dist, LIFT_BLEND_MM, frozen)
@@ -662,23 +732,32 @@ def _lift_attempt(
         # manufactured room and the spanning refit below must bridge
         # freely (pinned cells would force seg-exact joints at every
         # tent waypoint). Terminals stay pinned; the gate verifies.
-        from .biarc import fit_branch_arcs_with_sweeps  # lazy: gates via smooth_pass
-        pieces_bi = fit_branch_arcs_with_sweeps(
+        from .smooth_pass import fit_branch_runs  # lazy: single layer-split refit entry
+        via_nodes = {(b[0], b[1]) for k, b in enumerate(new_branch)
+                     if (k > 0 and new_branch[k - 1][2] != b[2])
+                     or (k < len(new_branch) - 1 and new_branch[k + 1][2] != b[2])}
+        pieces_bi = fit_branch_runs(
             [tuple(p) for p in new_branch],
-            cost[layers[w]],
-            soft_mask[layers[w]] if soft_mask is not None else None,
+            cost,
             100,
             max(max(0, corridor - 1), max(0, clearance_radius)),
-            blocked[layers[w]],
+            set(pinned) | via_nodes,
+            soft_mask,
+            blocked,
             max(0, corridor - 1),
-            set(pinned),
             fit_cfg["max_radius_mm"] / res_mm if res_mm > 0 else 0.0,
             max(fit_cfg["min_leg_mm"] / res_mm if res_mm > 0 else 0.0,
                 LIFT_MIN_LEG_MM / res_mm if res_mm > 0 else 0.0),
             max(fit_cfg["sample_mm"] / res_mm, 0.25) if res_mm > 0 else 0.25,
             fit_cfg["keep_min_radius_mm"] / res_mm if res_mm > 0 else 0.0,
             fit_cfg.get("end_leg_scale", 1.0),
+            False,
         )
+        if pieces_bi is None:
+            if order.index("gate") > deepest[3]:
+                deepest = ("gate", None, math.inf,
+                           order.index("gate"))
+            continue
         new_branches = [list(b) for b in branches]
         new_branches[bi] = [tuple(p) for p in new_branch]
         old_pieces = list(getattr(current, "arc_pieces", ()) or ())
@@ -739,6 +818,14 @@ def _lift_attempt(
                 deepest = ("sharps", None, float(near_after),
                            order.index("sharps"))
             continue
+        if _branch_kink_max(old_pieces[bi]) > max(kink_before,
+                                                 _TRAP_JOINT_DEG):
+            # Joints buy radius, never acute wedges: a new >90-degree
+            # break of any kind vetoes, even when sharps drop.
+            if order.index("trap") > deepest[3]:
+                deepest = ("trap", None, float(near_after),
+                           order.index("trap"))
+            continue
         if abs(wire - wire_before) > 1e-9:
             cand = replace(cand, wire_mm=wire)
         return "ok", cand, float(near_after)
@@ -752,6 +839,47 @@ def _lift_attempt(
 # radius and sweep a wider corridor. The clearance gate is unchanged.
 _SPAN_CORRIDOR_BONUS = 1
 _SPAN_RADIUS_MULT = 2.0
+
+
+def _branch_kink_max(pieces) -> float:
+    """Worst direction break over consecutive copper, any kind (deg).
+
+    Unlike the sharp/trap counters (seg->seg only), this sees arc
+    joints too: a 150-degree G1 break at a sweep endpoint is an acute
+    copper wedge whether or not a straight stub forms it. Via-adjacent
+    pairs are topology breaks, not etch traps, and stay excluded.
+    Returns 0.0 when nothing is comparable.
+    """
+    try:
+        dirs_in, dirs_out = _piece_dirs(pieces)
+    except Exception:
+        return 0.0
+    copper = [m for m, p in enumerate(pieces) if p[0] != "via"]
+    worst = 0.0
+    for a, b in zip(copper, copper[1:]):
+        if b != a + 1:
+            continue
+        try:
+            ang = _joint_angle_deg(dirs_out[a], dirs_in[b])
+        except Exception:
+            continue
+        if ang is not None and ang > worst:
+            worst = ang
+    return worst
+
+
+def _pieces_grew(before, after) -> bool:
+    """True when a refit leaves more copper pieces than it found.
+
+    Span bunch-collapse must not multiply segments: trading N segs
+    for an arc plus more stubs than N is a veto, even when the wiggle
+    count drops. Joint corner-lifts are exempt by design (a fillet is
+    an arc plus two stubs by construction) — this gate is span-only.
+    """
+    try:
+        return len(list(after or ())) > len(list(before or ()))
+    except TypeError:
+        return False
 
 
 def _span_attempt(
@@ -770,8 +898,9 @@ def _span_attempt(
     Bows the window outward along its mean exterior (both chord
     normals when the window has no net direction), refits through the
     widened biarc gate, and adopts only when the local sub-sharp
-    wiggle count strictly drops, the fitted copper is gate-clean and
-    within the wire cap, and no net-wide new sharps appear.
+    wiggle count strictly drops, the refit leaves no more pieces than
+    it found, the fitted copper is gate-clean and within the wire
+    cap, and no net-wide new sharps appear.
     Returns ``(status, cand, subsharp_near, subsharp_before)``.
     """
     branches = _branch_paths(current)
@@ -785,7 +914,6 @@ def _span_attempt(
     layers = [l for _c, _r, l in branch]
     if any(l != layers[i] for l in layers[i:j + 1]):
         return "stale-spec", None, math.inf, math.inf
-    layer = layers[i]
     origin = routing_grid.origin_mm
     branch_mm = _cells_to_mm(branch, origin, res_mm)
     win_xy = [(float(branch[k][0]), float(branch[k][1]))
@@ -799,6 +927,7 @@ def _span_attempt(
     all_pieces = list(getattr(current, "arc_pieces", ()) or ())
     before_pieces = all_pieces[bi] if bi < len(all_pieces) else ()
     sub_before = _subsharp_near(before_pieces, (cx, cy), near_cells)
+    kink_before = _branch_kink_max(before_pieces)
     if sub_before < 1:
         # No sub-sharp wiggle in the window: nothing to buy.
         return "already-smooth", None, 0.0, float(sub_before)
@@ -806,6 +935,7 @@ def _span_attempt(
     for k, l in enumerate(layers):
         if l != layers[i]:
             frozen.add(k)
+    frozen |= _hop_frozen(layers)
     steps = [s for s in _LIFT_STEPS if s <= max_dist_mm + 1e-9]
     if not steps:
         return "no-op", None, math.inf, float(sub_before)
@@ -839,7 +969,7 @@ def _span_attempt(
         return "sharps", None, math.inf, float(sub_before)
     deepest = ("no-op", None, math.inf, -1)
     order = ["stale-spec", "no-op", "already-smooth", "gate", "wire",
-             "wiggle", "sharps", "error", "ok"]
+             "wiggle", "pieces", "sharps", "trap", "error", "ok"]
     corridor, clearance_radius = gate["corridor"], gate["clearance_radius"]
     wide_corridor = (max(max(0, corridor), max(0, clearance_radius))
                      + _SPAN_CORRIDOR_BONUS)
@@ -852,16 +982,19 @@ def _span_attempt(
             moved_cells = _mm_to_cells(moved_mm, origin, res_mm)
             new_branch = [(c, r, layers[k])
                           for k, (c, r) in enumerate(moved_cells)]
-            from .biarc import fit_branch_arcs_with_sweeps  # lazy: gates via smooth_pass
-            pieces_bi = fit_branch_arcs_with_sweeps(
+            from .smooth_pass import fit_branch_runs  # lazy: single layer-split refit entry
+            via_nodes = {(b[0], b[1]) for k, b in enumerate(new_branch)
+                         if (k > 0 and new_branch[k - 1][2] != b[2])
+                         or (k < len(new_branch) - 1 and new_branch[k + 1][2] != b[2])}
+            pieces_bi = fit_branch_runs(
                 [tuple(p) for p in new_branch],
-                cost[layer],
-                soft_mask[layer] if soft_mask is not None else None,
+                cost,
                 100,
                 wide_corridor,
-                blocked[layer],
+                set(pinned) | via_nodes,
+                soft_mask,
+                blocked,
                 max(0, corridor - 1),
-                set(pinned),
                 _SPAN_RADIUS_MULT * fit_cfg["max_radius_mm"] / res_mm
                 if res_mm > 0 else 0.0,
                 max(fit_cfg["min_leg_mm"] / res_mm if res_mm > 0 else 0.0,
@@ -869,7 +1002,13 @@ def _span_attempt(
                 max(fit_cfg["sample_mm"] / res_mm, 0.25) if res_mm > 0 else 0.25,
                 fit_cfg["keep_min_radius_mm"] / res_mm if res_mm > 0 else 0.0,
                 fit_cfg.get("end_leg_scale", 1.0),
+                False,
             )
+            if pieces_bi is None:
+                if order.index("gate") > deepest[3]:
+                    deepest = ("gate", None, math.inf,
+                               order.index("gate"))
+                continue
             new_branches = [list(b) for b in branches]
             new_branches[bi] = [tuple(p) for p in new_branch]
             old_pieces = list(getattr(current, "arc_pieces", ()) or ())
@@ -917,6 +1056,14 @@ def _span_attempt(
                     deepest = ("wiggle", None, float(near_after),
                                order.index("wiggle"))
                 continue
+            if _pieces_grew(before_pieces, pieces_bi):
+                # Bunch-collapse must not multiply copper: joints buy
+                # curves with extra stubs, spans must leave no more
+                # pieces than they found.
+                if order.index("pieces") > deepest[3]:
+                    deepest = ("pieces", None, float(near_after),
+                               order.index("pieces"))
+                continue
             try:
                 sharps_after = int(score_result_pieces(
                     cand, res_mm).get("sharp_joints", 0) or 0)
@@ -929,6 +1076,15 @@ def _span_attempt(
                 if order.index("sharps") > deepest[3]:
                     deepest = ("sharps", None, float(near_after),
                                order.index("sharps"))
+                continue
+            kink_after = _branch_kink_max(old_pieces[bi])
+            if kink_after > max(kink_before, _TRAP_JOINT_DEG):
+                # Never manufacture an acute wedge: a new >90-degree
+                # break of any kind (seg or arc joint) vetoes, even
+                # when the sharp count drops elsewhere on the net.
+                if order.index("trap") > deepest[3]:
+                    deepest = ("trap", None, float(near_after),
+                               order.index("trap"))
                 continue
             if abs(wire - wire_before) > 1e-9:
                 cand = replace(cand, wire_mm=wire)

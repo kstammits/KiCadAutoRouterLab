@@ -13,7 +13,7 @@ from typing import Collection, Dict, List, Optional, Set, Tuple
 import numpy as np
 from shapely.geometry import Polygon
 
-from ..board_model import BoardRegion, Footprint, Pad, _to_board, _to_local, is_ground_net, is_power_net_effective
+from ..board_model import BoardRegion, Footprint, Pad, _to_board, _to_local, is_ground_net, is_power_net_effective, DUMMY_NET_PREFIX
 from ..mass import courtyard_bbox_area_m2, footprint_mass_kg
 from .contact import (
     _courtyard_outline_polygon,
@@ -1072,7 +1072,7 @@ def _run_region_simulation(
         fp_uuid_to_region=fp_uuid_to_region,
         cy_cache=cy_cache,
         pad_charged=np.array(
-            [p.net_name is not None for p in region_pads], dtype=bool
+            [p.net_name is not None and not p.net_name.startswith(DUMMY_NET_PREFIX) for p in region_pads], dtype=bool
         ),
     )
 

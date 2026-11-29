@@ -166,15 +166,37 @@ def route_nets(
     if params is None:
         params = RoutingParams()
     finished, cost_grid, routing_grid = finish_routes(raw, params)
+    finished = _finish_with_stages(
+        finished, routing_grid, params,
+        extra_power_nets=extra_power_nets,
+        should_cancel=should_cancel,
+    )
+    return finished, cost_grid, routing_grid
+
+
+def _finish_with_stages(
+    finished: RoutingResult,
+    routing_grid,
+    params: RoutingParams,
+    extra_power_nets: Collection[str] = (),
+    should_cancel=None,  # fn() -> bool — cooperative cancel
+) -> RoutingResult:
+    """Apply shape-finishing stages E (reflow), H (viajog), L (lift).
+
+    The same stage stack for single trials and refine winners: finishing
+    is a property of the result, not of the trial that found it. Each
+    stage splices improved copper back into the tree and never fails
+    the route — any error keeps the incoming copper; a cancel marks the
+    result cancelled instead.
+    """
     if (
         int(getattr(params, "reflow_max_nets", 0) or 0) > 0
         and finished.pcb_tree is not None
         and getattr(finished, "net_routes", None)
     ):
         # Stage E (shape reflow): re-smooth the worst-shaped nets
-        # against the pinned final matrix and splice improved copper back
-        # into the tree. Never fails the route — any error keeps the
-        # finished copper; a cancel marks the result cancelled instead.
+        # against the pinned final matrix and splice improved copper
+        # back into the tree.
         try:
             finished = reflow_and_rewrite(
                 finished, routing_grid, params,
@@ -191,9 +213,8 @@ def route_nets(
         and getattr(finished, "net_routes", None)
     ):
         # Stage H (via-jog elimination): repair hidden kinks
-        # across via layer changes and splice improved copper back into
-        # the tree. Never fails the route — any error keeps the
-        # finished copper; a cancel marks the result cancelled instead.
+        # across via layer changes and splice improved copper back
+        # into the tree.
         try:
             finished = viajog_and_rewrite(
                 finished, routing_grid, params,
@@ -211,9 +232,7 @@ def route_nets(
     ):
         # Stage L (corner-lift): lift sharp corners outward
         # for radius, spending wire up to the per-net cap, and splice
-        # improved copper back into the tree. Never fails the route —
-        # any error keeps the finished copper; a cancel marks the
-        # result cancelled instead.
+        # improved copper back into the tree.
         try:
             finished = lift_and_rewrite(
                 finished, routing_grid, params,
@@ -224,4 +243,4 @@ def route_nets(
             finished = replace(finished, cancelled=True)
         except Exception:  # noqa: BLE001 — route stands, lift skipped
             pass
-    return finished, cost_grid, routing_grid
+    return finished

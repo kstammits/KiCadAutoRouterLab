@@ -7,7 +7,7 @@ import uuid as uuid_module
 from typing import Collection, Dict, List, Optional, Set, Tuple
 
 from ..sexpr import SExpr, get_generator_version
-from .model import ArcTrack, BoardModel, BoardRegion, EdgeCutArc, FilledPolygon, Footprint, KeepoutZone, NetClass, NetConnection, Pad, Point, Segment, SilkLabel, SilkSegment, Track, Via, Zone
+from .model import ArcTrack, BoardModel, BoardRegion, EdgeCutArc, FilledPolygon, Footprint, KeepoutZone, NetClass, NetConnection, Pad, Point, Segment, SilkLabel, SilkSegment, Track, Via, Zone, DUMMY_NET_PREFIX
 from .query import _assign_board_regions, _extract_board_polygons, _polygon_bbox, _to_board, sample_circular_arc
 
 def _point(node: SExpr) -> Point:
@@ -69,12 +69,24 @@ def _is_locked(node: SExpr) -> bool:
     return True
 
 def _pad(
-    node: SExpr, x_mm: float, y_mm: float, angle_deg: float, layer: str
+    node: SExpr, x_mm: float, y_mm: float, angle_deg: float, layer: str,
+    fp_tag: str = "", pad_idx: int = 0,
 ) -> Pad:
-    """Pad node -> Pad with board-space position; missing fields fall back to smd/circle/1mm."""
+    """Pad node -> Pad with board-space position; missing fields fall back to smd/circle/1mm.
+
+    Pads without a net get a per-pad dummy net
+    (``__UNNETTED__<fp>.<pad>#<index>``): the trailing index keeps
+    footprints with duplicated/empty pad numbers (e.g. four "MP"
+    mounting tabs, unnumbered switch pins) from collapsing into one
+    net. Singletons are never routed, yet each pad still repels foreign
+    copper as a named obstacle.
+    """
     number = str(node.args[0]) if node.args else ""
     pad_type = str(node.args[1]) if len(node.args) > 1 else "smd"
     shape = str(node.args[2]) if len(node.args) > 2 else "circle"
+    net_name = _net_name(node.find("net"))
+    if net_name is None:
+        net_name = "%s%s.%s#%d" % (DUMMY_NET_PREFIX, fp_tag, number or "?", pad_idx)
     at = node.find("at")
     px = py = pangle = 0.0
     if at is not None and len(at.args) >= 2:
@@ -109,7 +121,7 @@ def _pad(
         )
     return Pad(
         number=number,
-        net_name=_net_name(node.find("net")),
+        net_name=net_name,
         position=_to_board(px, py, x_mm, y_mm, angle_deg, layer),
         size_mm=size,
         shape=shape,
@@ -433,7 +445,10 @@ def footprints(tree: SExpr) -> list[Footprint]:
             if uuid_node is not None and uuid_node.args
             else ""
         )
-        pads = tuple(_pad(p, x, y, angle, layer) for p in node.children("pad"))
+        pads = tuple(
+            _pad(p, x, y, angle, layer, uuid or ref or "%s,%s" % (x, y), k)
+            for k, p in enumerate(node.children("pad"))
+        )
         result.append(
             Footprint(
                 ref=ref,
@@ -745,7 +760,7 @@ def netlist(tree: SExpr) -> Dict[str, Tuple[NetConnection, ...]]:
     nets: Dict[str, list[NetConnection]] = {}
     for fp in footprints(tree):
         for pad in fp.pads:
-            if pad.net_name is None:
+            if pad.net_name is None or pad.net_name.startswith(DUMMY_NET_PREFIX):
                 continue
             nets.setdefault(pad.net_name, []).append(NetConnection(fp.ref, pad.number))
     return {name: tuple(sorted(conns)) for name, conns in sorted(nets.items())}

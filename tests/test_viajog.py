@@ -93,23 +93,58 @@ def test_window_transitions_counts_layer_changes():
 
 @pytest.mark.unit
 def test_touchback_splice_keeps_surviving_transition():
-    """Splice drops the excursion but keeps the via at its cell."""
+    """Splice drops the excursion but keeps the via hop pair.
+
+    Dropping either side of the same-cell hop would fuse copper
+    across layers (emission then drops a midpoint via with gaps on
+    both sides), so both hop waypoints survive the splice.
+    """
     branch = [(0, 0, 0), (5, 0, 0), (5, 3, 0), (5, 3, 1), (5, 6, 1)]
     out = _touchback_splice(branch, 1, 4, [2], (5.0, 3.0))
-    assert out == [(0, 0, 0), (5, 3, 0), (5, 6, 1)]
+    assert out == [(0, 0, 0), (5, 3, 0), (5, 3, 1), (5, 6, 1)]
     # A different transition hiding inside: splice declined.
     assert _touchback_splice(branch, 0, 4, [2], (9.0, 9.0)) is None
-    # Pseudo-via (no transition): plain chord drops the window (the
-    # same-cell hop dedups, keeping the layer jump as one via).
+    # Pseudo-via (no transition): plain chord drops the window but the
+    # unrelated hop pair downstream is preserved as-is.
     assert _touchback_splice(branch, 0, 2, [], (5.0, 0.0)) == [
-        (5, 3, 0), (5, 6, 1)]
+        (5, 3, 0), (5, 3, 1), (5, 6, 1)]
 
 
 @pytest.mark.unit
-def test_dedup_consecutive_keeps_first_layer():
-    """Splice cleanup drops zero-length segs without moving copper."""
+def test_dedup_consecutive_keeps_via_hops():
+    """Splice cleanup drops true dupes but never a via hop side.
+
+    Same-cell different-layer pairs are layer transitions, not
+    zero-length segs: collapsing them fuses copper across layers.
+    """
+    assert _dedup_consecutive([(0, 0, 0), (0, 0, 0), (5, 5, 0)]) == [
+        (0, 0, 0), (5, 5, 0)]
     assert _dedup_consecutive([(0, 0, 0), (0, 0, 1), (5, 5, 1)]) == [
-        (0, 0, 0), (5, 5, 1)]
+        (0, 0, 0), (0, 0, 1), (5, 5, 1)]
+
+
+def _cross_cell_jumps(branch):
+    """Consecutive waypoints changing layer off-cell (un-emittable)."""
+    bad = []
+    for a, b in zip(branch, branch[1:]):
+        if a[2] != b[2] and (a[0], a[1]) != (b[0], b[1]):
+            bad.append((a, b))
+    return bad
+
+
+@pytest.mark.unit
+def test_splice_outputs_never_teleport_across_layers():
+    """Every layer change in a spliced branch is a same-cell hop.
+
+    Regression: the O4 disconnect came from splice paths dropping one
+    side of a via hop, leaving a cross-layer edge that emission turns
+    into a floating midpoint via (later removed as a kicad duplicate).
+    """
+    branch = [(0, 0, 0), (5, 0, 0), (5, 3, 0), (5, 3, 1), (5, 6, 1)]
+    assert _cross_cell_jumps(
+        _touchback_splice(branch, 1, 4, [2], (5.0, 3.0))) == []
+    assert _cross_cell_jumps(
+        _dedup_consecutive(branch[:2] + branch[2:])) == []
 
 
 def _fake_result(pieces):

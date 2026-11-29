@@ -4,9 +4,10 @@ Order-space search: re-route the nets under several seeded orders. Trial 0 runs
 the input order; trials 1..N permute within tangle groups. The best trial goes
 straight to :func:`finish_routes` — no re-route replay.
 
-:func:`refine_routing` calls :func:`route_raw`, :func:`finish_routes`, and
-:func:`_tangle_groups` through the :mod:`routing.pipeline` namespace (resolved
-at call time) so that callers/tests can monkeypatch ``pipeline.route_raw`` etc.
+:func:`refine_routing` calls :func:`route_raw`, :func:`finish_routes`,
+:func:`_finish_with_stages`, and :func:`_tangle_groups` through the
+:mod:`routing.pipeline` namespace (resolved at call time) so that callers /
+tests can monkeypatch ``pipeline.route_raw`` etc.
 """
 
 from __future__ import annotations
@@ -47,19 +48,24 @@ def refine_routing(
     tangle groups (nets whose pad boxes overlap; isolated nets hold their
     positions). Each trial relays the previous trial's failed nets first
     (failure-first ordering). The best trial by (nets routed, then
-    ``total_wire_mm + via_cost_mm * vias``) goes straight to
-    ``finish_routes`` — no re-route replay. Stitching runs once on the
-    winner, never per trial, so trials compare raw routing alone. If every
-    trial fails to route anything, the incoming copper is kept untouched
-    (``winner_seed == -1``).
+    ``total_wire_mm + via_cost_mm * vias``) goes straight through the
+    finish + shape-finishing stages (``finish_routes`` then
+    ``_finish_with_stages`` — reflow/viajog/lift, same stack
+    :func:`route_nets` applies) — no re-route replay. Stitching runs once
+    on the winner, never per trial, so trials compare raw routing alone. If
+    every trial fails to route anything, the incoming copper is kept
+    untouched (``winner_seed == -1``).
+
 
     Refused nets (protected, or over ``max_terminals_per_net``) are left
     untouched and reported in ``failed_reasons``.
     """
     # Resolved at call time so ``monkeypatch.setattr(pipeline, "route_raw", …)``
-    # (and the same for finish_routes / _tangle_groups) takes effect.
+    # (and the same for finish_routes / _finish_with_stages / _tangle_groups)
+    # takes effect.
     from .pipeline import route_raw as _route_raw, finish_routes as _finish_routes
     from .pipeline import _tangle_groups as _tangle_groups
+    from .pipeline import _finish_with_stages as _finish_stages
 
     if params is None:
         params = RoutingParams()
@@ -176,10 +182,16 @@ def refine_routing(
         )
         return kept, cost_grid, routing_grid
 
-    # Winner goes straight to the finish stage (stitch/tree/refill/DRC) —
-    # no replay pass.
+    # Winner goes straight through the finish + shape-finishing stages
+    # (stitch/tree/refill/DRC, then reflow/viajog/lift — the same stack a
+    # single trial gets) — no replay pass.
     _report_stage(seeds + 1, seeds + 1)
     final, final_cost, final_grid = _finish_routes(best_raw, params)
+    final = _finish_stages(
+        final, final_grid, params,
+        extra_power_nets=extra_power_nets,
+        should_cancel=should_cancel,
+    )
     final.failed_reasons.update(refused)
     final.nets_failed += len(refused)
     final.candidates = tuple(candidates)

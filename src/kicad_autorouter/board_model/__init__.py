@@ -26,6 +26,7 @@ from .model import (
     Zone,
     _GROUND_KEYWORDS,
     _POWER_KEYWORDS,
+    DUMMY_NET_PREFIX,
     is_ground_net,
     is_power_net,
     is_power_net_effective,
