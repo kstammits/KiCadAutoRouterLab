@@ -712,8 +712,9 @@ def _lift_attempt(
         float(params.smooth_effort), fit_params)
     wire_before = float(getattr(current, "wire_mm", math.inf))
     try:
-        sharps_before = int(score_result_pieces(
-            current, res_mm).get("sharp_joints", 0) or 0)
+        _scored_before = score_result_pieces(current, res_mm)
+        sharps_before = int(_scored_before.get("sharp_joints", 0) or 0)
+        traps_before = int(_scored_before.get("trap_joints", 0) or 0)
     except Exception:
         return "sharps", None, math.inf
     deepest = ("no-op", None, math.inf, -1)
@@ -806,8 +807,9 @@ def _lift_attempt(
                            order.index("kink"))
             continue
         try:
-            sharps_after = int(score_result_pieces(
-                cand, res_mm).get("sharp_joints", 0) or 0)
+            _scored_after = score_result_pieces(cand, res_mm)
+            sharps_after = int(_scored_after.get("sharp_joints", 0) or 0)
+            traps_after = int(_scored_after.get("trap_joints", 0) or 0)
         except Exception:
             if order.index("sharps") > deepest[3]:
                 deepest = ("sharps", None, float(near_after),
@@ -818,8 +820,17 @@ def _lift_attempt(
                 deepest = ("sharps", None, float(near_after),
                            order.index("sharps"))
             continue
+        if traps_after > traps_before:
+            # A new acute wedge of the counted kind (seg->seg >= 90 deg)
+            # vetoes even when the kink-maximum gate passes it: the kink
+            # gate compares any-copper maxima, so a fresh 90-degree stub
+            # joint can hide under a pre-existing arc break.
+            if order.index("trap") > deepest[3]:
+                deepest = ("trap", None, float(near_after),
+                           order.index("trap"))
+            continue
         if _branch_kink_max(old_pieces[bi]) > max(kink_before,
-                                                 _TRAP_JOINT_DEG):
+                                                  _TRAP_JOINT_DEG):
             # Joints buy radius, never acute wedges: a new >90-degree
             # break of any kind vetoes, even when sharps drop.
             if order.index("trap") > deepest[3]:
@@ -963,8 +974,9 @@ def _span_attempt(
         float(params.smooth_effort), params)
     wire_before = float(getattr(current, "wire_mm", math.inf))
     try:
-        sharps_before = int(score_result_pieces(
-            current, res_mm).get("sharp_joints", 0) or 0)
+        _scored_before = score_result_pieces(current, res_mm)
+        sharps_before = int(_scored_before.get("sharp_joints", 0) or 0)
+        traps_before = int(_scored_before.get("trap_joints", 0) or 0)
     except Exception:
         return "sharps", None, math.inf, float(sub_before)
     deepest = ("no-op", None, math.inf, -1)
@@ -1065,8 +1077,9 @@ def _span_attempt(
                                order.index("pieces"))
                 continue
             try:
-                sharps_after = int(score_result_pieces(
-                    cand, res_mm).get("sharp_joints", 0) or 0)
+                _scored_after = score_result_pieces(cand, res_mm)
+                sharps_after = int(_scored_after.get("sharp_joints", 0) or 0)
+                traps_after = int(_scored_after.get("trap_joints", 0) or 0)
             except Exception:
                 if order.index("sharps") > deepest[3]:
                     deepest = ("sharps", None, float(near_after),
@@ -1076,6 +1089,14 @@ def _span_attempt(
                 if order.index("sharps") > deepest[3]:
                     deepest = ("sharps", None, float(near_after),
                                order.index("sharps"))
+                continue
+            if traps_after > traps_before:
+                # Same hole as the joint path: a fresh counted trap can
+                # hide under a pre-existing arc break in the kink-maximum
+                # comparison, so the count itself is gated too.
+                if order.index("trap") > deepest[3]:
+                    deepest = ("trap", None, float(near_after),
+                               order.index("trap"))
                 continue
             kink_after = _branch_kink_max(old_pieces[bi])
             if kink_after > max(kink_before, _TRAP_JOINT_DEG):

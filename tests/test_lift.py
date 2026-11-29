@@ -14,6 +14,7 @@ import math
 import pytest
 
 from kicad_autorouter.routing.lift import (
+    _branch_kink_max,
     _lift_window,
     _piece_joint_angles,
     _pieces_grew,
@@ -26,6 +27,7 @@ from kicad_autorouter.routing.lift import (
     rank_spans_for_lift,
 )
 from kicad_autorouter.routing.params import RoutingParams
+from kicad_autorouter.routing.swoop import score_result_pieces
 
 
 def _grid():
@@ -296,3 +298,29 @@ def test_pieces_grew_flags_multiplication():
     assert _pieces_grew([1, 2], [1, 2]) is False
     assert _pieces_grew([1, 2], [1]) is False
     assert _pieces_grew([], []) is False
+
+
+@pytest.mark.unit
+def test_trap_count_gate_catches_wedge_under_arc_max():
+    """A fresh 90-degree stub joint must veto under a worse arc break.
+
+    The kink-maximum gate compares any-copper maxima, so a new counted
+    trap (seg->seg >= 90 deg) hides under a pre-existing arc joint
+    (O1 b1 joint_span grew a trap this way). The adoption rule gates
+    the trap count itself: traps_after > traps_before vetoes even when
+    kink_after <= max(kink_before, 90).
+    """
+    arc_heavy = [("seg", 0.0, 0.0, 10.0, 0.0, 0),
+                 ("arc", 10.0, 0.0, 16.0, 2.0, 12.0, 8.0, 0),
+                 ("seg", 12.0, 8.0, 12.0, 18.0, 0)]
+    seg_trap = [("seg", 0.0, 0.0, 10.0, 0.0, 0),
+                ("seg", 10.0, 0.0, 10.0, 10.0, 0)]
+    before = score_result_pieces(_res([], arc_heavy), 1.0)
+    after = score_result_pieces(_res([], seg_trap), 1.0)
+    assert before["trap_joints"] == 0.0
+    assert after["trap_joints"] == 1.0
+    # The kink gate alone passes this regression (90 < max(150.7, 90)).
+    assert _branch_kink_max(seg_trap) <= max(
+        _branch_kink_max(arc_heavy), 90.0)
+    # So the count gate must fire: traps_after > traps_before.
+    assert after["trap_joints"] > before["trap_joints"]
