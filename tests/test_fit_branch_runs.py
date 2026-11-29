@@ -126,3 +126,72 @@ def test_hop_frozen_covers_window_layer_side():
     assert frozen == {3, 4}
     # Single-layer branches freeze nothing extra.
     assert _hop_frozen([1, 1, 1, 1]) == set()
+
+
+def _cost2(stamps=(), shape=(2, 24, 24)):
+    import numpy as np
+    cost = np.zeros(shape, dtype=np.int32)
+    for (lay, c, r, v) in stamps:
+        cost[lay, r, c] = v
+    return cost
+
+
+@pytest.mark.unit
+def test_final_gate_catches_wrong_layer_arc():
+    """The O5 hole, closed: copper verified on one layer but emitted on
+    another trips the final gate (hard exclusion alone cannot see it)."""
+    from kicad_autorouter.routing.verify import fitted_copper_violate
+    branches = [[(0, 12, 0), (16, 12, 0)]]
+    arc0 = [[("arc", 8.0, 12.0, 12.0, 14.0, 16.0, 12.0, 0)]]
+    cost = _cost2([(0, 12, 13, 100)])
+    hits = fitted_copper_violate(branches, arc0, cost, None)
+    assert len(hits) == 1
+    assert "@0" in hits[0] and "foreign copper" in hits[0]
+
+
+@pytest.mark.unit
+def test_final_gate_is_layer_specific():
+    """Foreign copper on another layer is not a hit (the O5 arc was
+    clean on layer 1 and dirty on layer 0 — the gate must agree)."""
+    from kicad_autorouter.routing.verify import fitted_copper_violate
+    branches = [[(0, 12, 0), (16, 12, 0)]]
+    arc0 = [[("arc", 8.0, 12.0, 12.0, 14.0, 16.0, 12.0, 0)]]
+    assert fitted_copper_violate(branches, arc0, _cost2([(1, 12, 13, 100)]),
+                                 None) == []
+    assert fitted_copper_violate(branches, arc0, _cost2(), None) == []
+
+
+@pytest.mark.unit
+def test_final_gate_covers_segs_and_chord_fallback():
+    """Straight stubs are checked too, as is the legacy chord fallback
+    when a branch carries no fitted pieces."""
+    from kicad_autorouter.routing.verify import fitted_copper_violate
+    branches = [[(8, 12, 0), (16, 12, 0)]]
+    seg = [[("seg", 8.0, 12.0, 16.0, 12.0, 0)]]
+    cost = _cost2([(0, 12, 12, 100)])
+    assert fitted_copper_violate(branches, seg, cost, None) != []
+    assert fitted_copper_violate(branches, [], cost, None) != []
+    assert fitted_copper_violate(branches, seg, _cost2(), None) == []
+
+
+@pytest.mark.unit
+def test_final_gate_soft_exempts_own_pads_and_fails_closed():
+    """Own-pad cells are fully exempt; bad layer tags can never pass.
+
+    The gate is overlap-only: a penalized halo cell (75) is not a hit
+    with or without soft, while a foreign core (100) trips unless the
+    cell is soft-covered (own copper)."""
+    from kicad_autorouter.routing.verify import fitted_copper_violate
+    branches = [[(0, 12, 0), (16, 12, 0)]]
+    arc0 = [[("arc", 8.0, 12.0, 12.0, 14.0, 16.0, 12.0, 0)]]
+    soft = np.zeros((2, 24, 24), dtype=bool)
+    soft[0, 13, 12] = True
+    assert fitted_copper_violate(branches, arc0, _cost2([(0, 12, 13, 100)]),
+                                 soft) == []
+    assert fitted_copper_violate(branches, arc0, _cost2([(0, 12, 13, 100)]),
+                                 None) != []
+    assert fitted_copper_violate(branches, arc0, _cost2([(0, 12, 13, 75)]),
+                                 None) == []
+    bad_layer = [[("arc", 8.0, 12.0, 12.0, 14.0, 16.0, 12.0, 5)]]
+    assert fitted_copper_violate(branches, bad_layer,
+                                 _cost2([(0, 12, 13, 100)]), None) != []

@@ -16,6 +16,8 @@ of whatever the search/smoother decided.
 
 from __future__ import annotations
 
+
+import math
 import time
 from collections import OrderedDict
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -478,6 +480,187 @@ def fitted_pieces_violate(
                             f"crosses hard exclusion")
                         if not full_scan:
                             break
+    return problems
+
+
+def fitted_copper_violate(
+    branches,
+    arc_pieces,
+    cost_grid,
+    soft_mask=None,
+    blocked_threshold: int = 100,
+) -> List[str]:
+    """Overlap gate: does emitted copper sit on foreign copper cores?
+
+    The hard-exclusion gate (:func:`fitted_pieces_violate`) is blind to
+    track-vs-track: foreign copper cores live in the cost grid, not the
+    blocked mask, so a fitter bug that emits copper on the wrong layer
+    (verified on one layer, emitted on another) sails through it — this
+    is how the O5 short shipped. This check samples the emitted copper
+    (:func:`_emitted_segs`: same-layer chords plus fitted segs plus
+    densely flattened arcs) cell by cell against each piece's *tagged*
+    layer and trips on foreign cores — cost >= ``blocked_threshold``
+    outside the soft mask. Own-net copper must be ripped from
+    ``cost_grid`` and own pads soft-exempt via ``soft_mask``.
+
+    Deliberately overlap-only, not corridor-scale: corridor clearance
+    belongs to the fitter gates and the DRC audit (both flat on every
+    recorded cell), and real pipeline copper routinely runs inside the
+    corridor near its own pads. A corridor-scale final gate vetoes
+    honest copper — verified against the input boards before choosing
+    this contract. Layer confusion always manifests as core overlap,
+    never as a mere graze, so nothing real escapes.
+
+    Empty list means clean. Any malformed input (bad layer tag,
+    non-finite coords, out-of-grid samples) is a violation, never a
+    pass.
+    """
+    problems: List[str] = []
+    try:
+        n_layers = int(cost_grid.shape[0])
+    except (AttributeError, TypeError, ValueError, IndexError):
+        return ["unusable cost grid"]
+    if n_layers <= 0:
+        return ["unusable cost grid"]
+    try:
+        threshold = int(blocked_threshold)
+    except (TypeError, ValueError):
+        threshold = 100
+
+    def layer_ok(layer) -> tuple:
+        try:
+            lay = int(layer)
+        except (TypeError, ValueError):
+            return None
+        if not 0 <= lay < n_layers:
+            return None
+        try:
+            cost_layer = cost_grid[lay]
+            soft_layer = (soft_mask[lay] if soft_mask is not None
+                          else None)
+        except (TypeError, ValueError, IndexError):
+            return None
+        return lay, cost_layer, soft_layer
+
+    def check_cell(cf, rf, lay, cost_layer, soft_layer) -> Optional[str]:
+        """None when one sample point is overlap-clean, else a reason."""
+        try:
+            x, y = float(cf), float(rf)
+        except (TypeError, ValueError):
+            return "malformed coords"
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return "non-finite coords"
+        c, r = int(math.floor(x)), int(math.floor(y))
+        try:
+            h, w = cost_layer.shape[0], cost_layer.shape[1]
+        except (AttributeError, TypeError, ValueError, IndexError):
+            return "unusable layer grid"
+        if not (0 <= r < h and 0 <= c < w):
+            return "sample outside grid"
+        try:
+            if soft_layer is not None and bool(soft_layer[r, c]):
+                return None
+            if int(cost_layer[r, c]) < threshold:
+                return None
+            return f"foreign core at ({c},{r})"
+        except (TypeError, ValueError, IndexError):
+            return "unreadable grid cell"
+
+    def check_seg(c1, r1, c2, r2, layer, what, step=0.5) -> None:
+        try:
+            x1, y1, x2, y2 = (float(c1), float(r1),
+                              float(c2), float(r2))
+        except (TypeError, ValueError):
+            problems.append(f"{what}: malformed piece")
+            return
+        if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+            problems.append(f"{what}: non-finite coords")
+            return
+        grids = layer_ok(layer)
+        if grids is None:
+            problems.append(f"{what}: layer {layer!r} unusable")
+            return
+        lay, cost_layer, soft_layer = grids
+        dist = math.hypot(x2 - x1, y2 - y1)
+        n = max(2, int(math.ceil(dist / step)) + 1)
+        for k in range(n):
+            t = k / (n - 1)
+            reason = check_cell(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t,
+                                lay, cost_layer, soft_layer)
+            if reason is not None:
+                problems.append(
+                    f"{what} ({x1:.1f},{y1:.1f})->({x2:.1f},{y2:.1f})"
+                    f"@{lay} overlaps foreign copper ({reason})")
+                return
+
+    def check_arc(cs, rs, cm, rm, ce, re, layer, what) -> None:
+        try:
+            s = (float(cs), float(rs))
+            m = (float(cm), float(rm))
+            e = (float(ce), float(re))
+        except (TypeError, ValueError):
+            problems.append(f"{what}: malformed arc")
+            return
+        if not all(math.isfinite(v) for p in (s, m, e) for v in p):
+            problems.append(f"{what}: non-finite coords")
+            return
+        grids = layer_ok(layer)
+        if grids is None:
+            problems.append(f"{what}: layer {layer!r} unusable")
+            return
+        lay, cost_layer, soft_layer = grids
+        try:
+            pts = _flatten_arc(s[0], s[1], m[0], m[1], e[0], e[1])
+        except Exception:
+            problems.append(f"{what}: gate error")
+            return
+        for (ax, ay) in pts:
+            reason = check_cell(ax, ay, lay, cost_layer, soft_layer)
+            if reason is not None:
+                problems.append(
+                    f"{what} ({s[0]:.1f},{s[1]:.1f})->"
+                    f"({e[0]:.1f},{e[1]:.1f})@{lay} "
+                    f"overlaps foreign copper ({reason})")
+                return
+
+    branches = list(branches or ())
+    per_branch = list(arc_pieces or ())
+    for bi, branch in enumerate(branches):
+        pieces = [p for p in (per_branch[bi] if bi < len(per_branch)
+                              else ()) if p]
+        if pieces:
+            # Fitted copper present: the emitter draws pieces, never
+            # chords — checking chords too would veto good refits whose
+            # tent waypoints merely span a halo the arc routes around.
+            for pi, p in enumerate(pieces):
+                kind = p[0]
+                if kind == "seg":
+                    _, c1, r1, c2, r2, layer = p
+                    check_seg(c1, r1, c2, r2, layer,
+                              f"branch {bi} fitted seg {pi}")
+                elif kind == "arc":
+                    _, c1, r1, cm, rm, c2, r2, layer = p
+                    check_arc(c1, r1, cm, rm, c2, r2, layer,
+                              f"branch {bi} fitted arc {pi}")
+                elif kind == "via":
+                    pass
+                else:
+                    problems.append(
+                        f"branch {bi} piece {pi}: unknown kind {kind!r}")
+                    return problems
+                if problems:
+                    return problems
+        else:
+            # No fitted copper: emission falls back to branch chords.
+            pts = list(branch)
+            for k in range(len(pts) - 1):
+                c1, r1, l1 = pts[k]
+                c2, r2, l2 = pts[k + 1]
+                if l1 == l2 and not (c1 == c2 and r1 == r2):
+                    check_seg(c1, r1, c2, r2, l1,
+                              f"branch {bi} chord {k}")
+                    if problems:
+                        return problems
     return problems
 
 

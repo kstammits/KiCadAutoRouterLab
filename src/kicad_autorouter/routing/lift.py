@@ -67,7 +67,7 @@ from .stage_grid import _tht_sites_by_net, _width_cells
 from .stitch import _region_masks as _board_region_masks
 from .swoop import _joint_angle_deg, _TRAP_JOINT_DEG, score_result_pieces
 from .viajog import _piece_dirs
-from .verify import fitted_pieces_violate
+from .verify import fitted_copper_violate, fitted_pieces_violate
 
 
 # Blend-back length past each lift-window end (taper 1 -> 0).
@@ -805,6 +805,23 @@ def _lift_attempt(
                 deepest = ("gate", None, math.inf,
                            order.index("gate"))
             continue
+        if fitted_copper_violate(
+            _branch_paths(cand),
+            tuple(getattr(cand, "arc_pieces", ()) or ()),
+            cost, soft_mask,
+        ):
+            # Copper-vs-copper overlap gate: the hard-exclusion check
+            # above cannot see foreign tracks, so a refit that emits
+            # copper on the wrong layer would sail through it (the O5
+            # short). Overlap-only by design — corridor clearance belongs
+            # to the refit gates and the DRC audit, and real pipeline
+            # copper routinely runs inside the corridor near its own
+            # pads. A hit here means emitted copper sits on foreign
+            # copper: fail closed.
+            if order.index("gate") > deepest[3]:
+                deepest = ("gate", None, math.inf,
+                           order.index("gate"))
+            continue
         wire = _cand_wire_mm(cand, res_mm)
         if not math.isfinite(wire):
             if order.index("wire") > deepest[3]:
@@ -1063,6 +1080,16 @@ def _span_attempt(
                 tuple(getattr(cand, "arc_pieces", ()) or ()),
                 blocked, routing_grid,
             ):
+                if order.index("gate") > deepest[3]:
+                    deepest = ("gate", None, math.inf,
+                               order.index("gate"))
+                continue
+            if fitted_copper_violate(
+                _branch_paths(cand),
+                tuple(getattr(cand, "arc_pieces", ()) or ()),
+                cost, soft_mask,
+            ):
+                # Same overlap gate as the joint path (see above).
                 if order.index("gate") > deepest[3]:
                     deepest = ("gate", None, math.inf,
                                order.index("gate"))
