@@ -156,6 +156,9 @@ class RoutingParams:
     # (lifts buy copper for radius — authorized to spend it)
     lift_max_spans: int = 0  # Span-tent attempts per route_nets call
     # (worst-first by sub-sharp jaggedness). 0 disables span mode.
+    lift_include_ground: bool = False  # Rank ground nets for lift/span.
+    # Pours carry ground, so GND traces buy nothing: both rankers skip
+    # ground nets by default. Opt-in only for pour-less boards.
 
     def to_dict(self) -> dict:
         return {
@@ -218,6 +221,7 @@ class RoutingParams:
             "lift_dist_mm": self.lift_dist_mm,
             "lift_wire_tolerance": self.lift_wire_tolerance,
             "lift_max_spans": self.lift_max_spans,
+            "lift_include_ground": self.lift_include_ground,
         }
 
     @classmethod
@@ -246,6 +250,7 @@ class RoutingParams:
             "viajog_wire_tolerance", "viajog_window_mm",
             "lift_max_joints", "lift_dist_mm",
             "lift_wire_tolerance", "lift_max_spans",
+            "lift_include_ground",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
         if strict and unknown:
@@ -359,6 +364,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "run_drc", "debug", "stitch_gnd_vias", "strip_gnd_blockers",
         "corridor", "refill_zones", "fanout_planes", "arc_fillets",
         "retry_stages", "pad_entry_relax",
+        "lift_include_ground",
     ):
         if not isinstance(getattr(params, name), bool):
             raise ValueError(f"{name} must be a boolean")

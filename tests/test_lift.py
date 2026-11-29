@@ -324,3 +324,21 @@ def test_trap_count_gate_catches_wedge_under_arc_max():
         _branch_kink_max(arc_heavy), 90.0)
     # So the count gate must fire: traps_after > traps_before.
     assert after["trap_joints"] > before["trap_joints"]
+
+
+@pytest.mark.unit
+def test_rank_joints_skips_ground_by_default():
+    """Ground nets never rank for lift: pours carry GND, traces buy nothing."""
+    results = {"GND": _res(_l_branch(), _l_pieces_sharp()),
+               "na": _res(_l_branch(), _l_pieces_sharp())}
+    assert [r["net"] for r in rank_joints_for_lift(results, 64)] == ["na"]
+    assert len(rank_joints_for_lift(results, 64, include_ground=True)) == 2
+
+
+@pytest.mark.unit
+def test_rank_spans_skips_ground_by_default():
+    """Ground nets never rank for spans either (same pour rationale)."""
+    results = {"GND": _res(_stair_branch(), _stair_pieces()),
+               "st": _res(_stair_branch(), _stair_pieces())}
+    assert [r["net"] for r in rank_spans_for_lift(results, 8)] == ["st"]
+    assert len(rank_spans_for_lift(results, 8, include_ground=True)) == 2

@@ -36,7 +36,7 @@ from typing import Collection, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
-from ..board_model import BoardModel, board_model
+from ..board_model import BoardModel, board_model, is_ground_net
 from ..drc import run_drc_on_tree
 from ..io import rip_up_nets
 from .grid import RoutingGrid
@@ -95,6 +95,7 @@ def rank_joints_for_lift(
     all_results: Dict[str, NetRouteResult],
     max_joints: int,
     min_deg: float = 30.0,
+    include_ground: bool = False,
 ) -> List[dict]:
     """Worst-first joint ranking across all routed nets.
 
@@ -102,6 +103,8 @@ def rank_joints_for_lift(
     cells): each sharp piece-joint maps back to its nearest branch
     waypoint, which must have same-layer neighbours and room for the
     tent (2..n-3). Each (net, branch, waypoint) appears at most once.
+    Ground nets are skipped by default (pours carry ground; GND traces
+    buy nothing) — opt in with ``include_ground`` for pour-less boards.
     Pure function of results.
     """
     try:
@@ -115,6 +118,12 @@ def rank_joints_for_lift(
         if (not isinstance(net, str) or not net
                 or not getattr(result, "success", False)):
             continue
+        if not include_ground:
+            try:
+                if is_ground_net(net):
+                    continue
+            except Exception:
+                pass
         branches = [list(b) for b in _branch_paths(result)]
         pieces = list(getattr(result, "arc_pieces", ()) or ())
         for bi, branch in enumerate(branches):
@@ -225,6 +234,7 @@ def rank_spans_for_lift(
     all_results: Dict[str, NetRouteResult],
     max_spans: int,
     min_small_deg: float = 30.0,
+    include_ground: bool = False,
 ) -> List[dict]:
     """Worst-first jagged-span ranking across all routed nets.
 
@@ -236,8 +246,9 @@ def rank_spans_for_lift(
     cover a piece-level wiggle (mapped through
     :func:`_wiggle_waypoints`): waypoint staircases the fitter
     already collapsed never rank. Each (net, branch) window overlaps
-    no already-kept window, so one repair owns its copper. Pure
-    function of results.
+    no already-kept window, so one repair owns its copper. Ground nets
+    are skipped by default (pours carry ground) — opt in with
+    ``include_ground`` for pour-less boards. Pure function of results.
     """
     try:
         cap = max(0, int(max_spans))
@@ -250,6 +261,12 @@ def rank_spans_for_lift(
         if (not isinstance(net, str) or not net
                 or not getattr(result, "success", False)):
             continue
+        if not include_ground:
+            try:
+                if is_ground_net(net):
+                    continue
+            except Exception:
+                pass
         branches = [list(b) for b in _branch_paths(result)]
         pieces_all = list(getattr(result, "arc_pieces", ()) or ())
         for bi, branch in enumerate(branches):
@@ -1152,7 +1169,8 @@ def span_lift(
         return new_results, report
     spans = rank_spans_for_lift(
         {n: all_results[n] for n in pool if n in all_results},
-        int(getattr(params, "lift_max_spans", 0) or 0))
+        int(getattr(params, "lift_max_spans", 0) or 0),
+        include_ground=bool(getattr(params, "lift_include_ground", False)))
     if (float(getattr(params, "smooth_effort", 0.0) or 0.0) <= 0.0
             or not spans):
         report["skipped"] = len(spans)
@@ -1293,7 +1311,8 @@ def joint_lift(
         return new_results, report
     joints = rank_joints_for_lift(
         {n: all_results[n] for n in pool if n in all_results},
-        int(getattr(params, "lift_max_joints", 0) or 0))
+        int(getattr(params, "lift_max_joints", 0) or 0),
+        include_ground=bool(getattr(params, "lift_include_ground", False)))
     if (float(getattr(params, "smooth_effort", 0.0) or 0.0) <= 0.0
             or not joints):
         report["skipped"] = len(joints)
