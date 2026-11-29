@@ -17,7 +17,11 @@ from kicad_autorouter.routing.lift import (
     _lift_window,
     _piece_joint_angles,
     _sharps_near,
+    _span_exterior,
+    _span_tent,
+    _subsharp_near,
     rank_joints_for_lift,
+    rank_spans_for_lift,
 )
 from kicad_autorouter.routing.params import RoutingParams
 
@@ -149,3 +153,109 @@ def test_lift_params_round_trip_and_caps():
     assert RoutingParams().lift_wire_tolerance == 1.50
     with pytest.raises(ValueError):
         RoutingParams.from_dict({"lift_max_joints": 65}, strict=True)
+
+
+def _stair_branch():
+    # Gentle zigzag: every interior joint turns ~26.6 deg (sub-sharp),
+    # same layer — the class the joint ranker cannot see.
+    return [(0, 0, 0), (4, 0, 0), (6, 1, 0), (10, 1, 0),
+            (12, 2, 0), (16, 2, 0), (18, 3, 0)]
+
+
+def _straight_branch():
+    return [(x, 0, 0) for x in range(8)]
+
+
+@pytest.mark.unit
+def test_rank_spans_finds_staircase_not_elbow():
+    """A sub-sharp staircase ranks; a lone 90-degree elbow does not."""
+    results = {"st": _res(_stair_branch(), [])}
+    ranked = rank_spans_for_lift(results, 8)
+    assert len(ranked) == 1
+    r = ranked[0]
+    assert r["net"] == "st" and r["branch"] == 0
+    assert r["edges"] >= 3
+    assert r["small_deg"] == pytest.approx(5 * 26.565, abs=0.5)
+    assert r["dens"] == pytest.approx(r["edges"] / r["chord_cells"])
+    elbow = {"el": _res(_l_branch(), _l_pieces_sharp())}
+    assert rank_spans_for_lift(elbow, 8) == []
+    assert rank_spans_for_lift({"none": _res(_straight_branch(), [])}, 8) == []
+
+
+@pytest.mark.unit
+def test_rank_spans_skips_layer_changes_and_caps():
+    """Windows never span a via; ranking caps and suppresses overlap."""
+    via = [(0, 0, 0), (4, 0, 0), (6, 1, 0), (10, 1, 1),
+           (12, 2, 1), (16, 2, 1), (18, 3, 1)]
+    ranked = rank_spans_for_lift({"v": _res(via, [])}, 8)
+    for r in ranked:
+        assert r["j"] - r["i"] <= 2 or r["i"] >= 3 or r["j"] <= 3
+    assert rank_spans_for_lift({"st": _res(_stair_branch(), [])}, 8) != []
+    one = rank_spans_for_lift({"st": _res(_stair_branch(), [])}, 1)
+    assert len(one) == 1
+    assert rank_spans_for_lift({"st": _res(_stair_branch(), [])}, 0) == []
+    # Overlapping windows collapse to one repair per copper.
+    long = [(0, 0, 0)] + [(x, (x // 2) % 2, 0) for x in range(2, 22, 2)]
+    many = rank_spans_for_lift({"lg": _res(long, [])}, 64)
+    seen = set()
+    for r in many:
+        span = set(range(r["i"], r["j"] + 1))
+        assert not span & seen
+        seen |= span
+
+
+@pytest.mark.unit
+def test_span_exterior_direction_and_degenerate():
+    """Mean exterior points away from the zigzag; straight is None."""
+    res = _res(_stair_branch(), [])
+    ext = _span_exterior(res, 0, 0, 6)
+    assert ext is not None
+    assert math.hypot(*ext) == pytest.approx(1.0)
+    assert _span_exterior(_res(_straight_branch(), []), 0, 0, 7) is None
+
+
+@pytest.mark.unit
+def test_span_params_round_trip_and_cap():
+    """Span knob rides to_dict/from_dict and is capped like joints."""
+    p = RoutingParams(lift_max_spans=8)
+    assert RoutingParams.from_dict(p.to_dict()).lift_max_spans == 8
+    assert RoutingParams().lift_max_spans == 0  # span mode is opt-in
+    with pytest.raises(ValueError):
+        RoutingParams.from_dict({"lift_max_spans": 65}, strict=True)
+
+
+def _wiggle_pieces():
+    # seg joints: 0 deg (straight), ~14 deg (sub-sharp), 90 deg (sharp).
+    return [("seg", 0.0, 0.0, 4.0, 0.0, 0),
+            ("seg", 4.0, 0.0, 8.0, 1.0, 0),
+            ("seg", 8.0, 1.0, 8.0, 5.0, 0)]
+
+
+@pytest.mark.unit
+def test_span_tent_peaks_midspan():
+    """Span tent peaks at mid-span, feathers out, never moves frozen."""
+    mm = [(float(x), 0.0) for x in range(11)]
+    moved, changed = _span_tent(mm, 3, 7, (0.0, 1.0), 2.0,
+                                frozen={0, len(mm) - 1})
+    assert 0 not in changed and len(mm) - 1 not in changed
+    def _disp(k):
+        return math.hypot(moved[k][0] - mm[k][0],
+                          moved[k][1] - mm[k][1])
+    mid = 5
+    assert moved[mid][1] == pytest.approx(2.0)
+    assert 0.0 < _disp(3) < _disp(mid)
+    assert _disp(0) == pytest.approx(0.0)
+    assert _disp(10) == pytest.approx(0.0)
+    _, none = _span_tent(mm, 3, 7, (0.0, 1.0), 0.0)
+    assert none == []
+    _, bad = _span_tent(mm, 7, 3, (0.0, 1.0), 1.0)
+    assert bad == []
+
+
+@pytest.mark.unit
+def test_subsharp_near_counts_only_wiggles():
+    """Only 1-30 deg joints near center count; straights/sharps don't."""
+    assert _subsharp_near(_wiggle_pieces(), (6.0, 0.5), 5.0) == 1
+    assert _subsharp_near(_wiggle_pieces(), (0.0, 0.0), 1.0) == 0
+    assert _subsharp_near(_wiggle_pieces(), (8.0, 3.0), 1.0) == 0
+    assert _subsharp_near([], (0.0, 0.0), 5.0) == 0

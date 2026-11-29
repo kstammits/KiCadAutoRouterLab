@@ -154,6 +154,8 @@ class RoutingParams:
     # (largest lift attempted first; the wire cap is the backstop)
     lift_wire_tolerance: float = 1.50  # Per-net wire cap for adoption
     # (lifts buy copper for radius — authorized to spend it)
+    lift_max_spans: int = 0  # Span-tent attempts per route_nets call
+    # (worst-first by sub-sharp jaggedness). 0 disables span mode.
 
     def to_dict(self) -> dict:
         return {
@@ -215,6 +217,7 @@ class RoutingParams:
             "lift_max_joints": self.lift_max_joints,
             "lift_dist_mm": self.lift_dist_mm,
             "lift_wire_tolerance": self.lift_wire_tolerance,
+            "lift_max_spans": self.lift_max_spans,
         }
 
     @classmethod
@@ -242,7 +245,7 @@ class RoutingParams:
             "viajog_max_nets", "viajog_min_deg",
             "viajog_wire_tolerance", "viajog_window_mm",
             "lift_max_joints", "lift_dist_mm",
-            "lift_wire_tolerance",
+            "lift_wire_tolerance", "lift_max_spans",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
         if strict and unknown:
@@ -293,6 +296,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "reflow_max_nets",
         "viajog_max_nets",
         "lift_max_joints",
+        "lift_max_spans",
     ):
         value = getattr(params, name)
         if isinstance(value, bool) or not isinstance(value, int):
@@ -315,6 +319,8 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         raise ValueError("viajog_max_nets is capped at 64 (worst-first ladder)")
     if params.lift_max_joints > 64:
         raise ValueError("lift_max_joints is capped at 64 (worst-first ladder)")
+    if params.lift_max_spans > 64:
+        raise ValueError("lift_max_spans is capped at 64 (worst-first ladder)")
     if (
         not isinstance(params.window_growth, (int, float))
         or isinstance(params.window_growth, bool)
