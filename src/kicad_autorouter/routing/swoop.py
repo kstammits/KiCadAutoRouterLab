@@ -109,6 +109,46 @@ def _turn_angle_deg(v1: Tuple[float, float], v2: Tuple[float, float],
     return math.degrees(math.acos(cos_a))
 
 
+def _piece_dirs(pieces) -> Tuple[list, list]:
+    """Per-piece in/out unit directions (None where degenerate)."""
+    dirs_in, dirs_out = [], []
+    for p in pieces:
+        if p[0] == "seg":
+            d = _seg_dir((p[1], p[2]), (p[3], p[4]))
+            dirs_in.append(d)
+            dirs_out.append(d)
+        elif p[0] == "arc":
+            s, m, e = (p[1], p[2]), (p[3], p[4]), (p[5], p[6])
+            dirs_in.append(_arc_tangent(s, m, e, True))
+            dirs_out.append(_arc_tangent(s, m, e, False))
+        else:
+            dirs_in.append(None)
+            dirs_out.append(None)
+    return dirs_in, dirs_out
+
+
+def _iter_copper_joints(pieces):
+    """Yield ``(a, b, ang)`` for consecutive copper piece pairs.
+
+    Via markers and via-adjacent pairs are topology breaks, never
+    joints; ``ang`` is None when either side is degenerate. Pure
+    geometry — thresholds and locations stay with callers.
+    """
+    try:
+        dirs_in, dirs_out = _piece_dirs(pieces)
+    except Exception:
+        return
+    copper = [m for m, p in enumerate(pieces) if p[0] != "via"]
+    for a, b in zip(copper, copper[1:]):
+        if b != a + 1:
+            continue
+        try:
+            ang = _joint_angle_deg(dirs_out[a], dirs_in[b])
+        except Exception:
+            continue
+        yield a, b, ang
+
+
 def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
     """Score fitted pieces in mm coords.
 
@@ -155,20 +195,9 @@ def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
     max_arc_kink_deg = 0.0
     max_via_jog_deg = 0.0
     n_joints = 0
-    dirs_out: List[Tuple[float, float] | None] = []
-    dirs_in: List[Tuple[float, float] | None] = []
-    for p in pieces:
-        if p[0] == "seg":
-            d = _seg_dir((p[1], p[2]), (p[3], p[4]))
-            dirs_in.append(d)
-            dirs_out.append(d)
-        elif p[0] == "arc":
-            s, m, e = (p[1], p[2]), (p[3], p[4]), (p[5], p[6])
-            dirs_in.append(_arc_tangent(s, m, e, True))
-            dirs_out.append(_arc_tangent(s, m, e, False))
-        else:  # "via" markers: topology break, not a joint.
-            dirs_in.append(None)
-            dirs_out.append(None)
+    # "via" markers are topology breaks, not joints (_piece_dirs maps
+    # them to None).
+    dirs_in, dirs_out = _piece_dirs(pieces)
     for k in range(len(pieces) - 1):
         if pieces[k][0] == "via" or pieces[k + 1][0] == "via":
             continue

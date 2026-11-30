@@ -7,7 +7,9 @@ import pytest
 
 from kicad_autorouter.routing.swoop import (
     _arc_tangent,
+    _iter_copper_joints,
     _joint_angle_deg,
+    _piece_dirs,
     _seg_dir,
     _xy,
     arc_radius_mm,
@@ -409,3 +411,39 @@ def test_degenerate_arc_scores_chord_without_radii():
     assert s["wire_mm"] == pytest.approx(20.0)
     assert s["min_radius_mm"] == 0.0 and s["mean_radius_mm"] == 0.0
     assert s["arc_fraction"] == pytest.approx(0.5)
+
+
+@pytest.mark.unit
+def test_iter_copper_joints_skips_vias_and_degenerates():
+    """Consecutive copper pairs only; via gaps skipped, degenerate None."""
+    pieces = [("seg", 0.0, 0.0, 10.0, 0.0, 0),
+              ("seg", 10.0, 0.0, 10.0, 10.0, 0),
+              ("via", 10.0, 10.0, 0, 1),
+              ("seg", 10.0, 10.0, 20.0, 10.0, 1),
+              ("seg", 30.0, 30.0, 30.0, 30.0, 1)]
+    got = list(_iter_copper_joints(pieces))
+    assert [(a, b) for a, b, _ in got] == [(0, 1), (3, 4)]
+    assert got[0][2] == pytest.approx(90.0)
+    assert got[1][2] is None  # zero-length seg: degenerate, not a joint
+
+
+@pytest.mark.unit
+def test_iter_copper_joints_matches_inline_loop():
+    """The generator yields exactly what the old inline loop computed."""
+    rng = [("seg", 0.0, 0.0, 10.0, 0.0, 0),
+           ("arc", 10.0, 0.0, 15.0, 1.0, 20.0, 0.0, 0),
+           ("seg", 20.0, 0.0, 20.0, 10.0, 0),
+           ("via", 20.0, 10.0, 0, 1),
+           ("seg", 20.0, 10.0, 28.0, 16.0, 1)]
+    dirs_in, dirs_out = _piece_dirs(rng)
+    copper = [m for m, p in enumerate(rng) if p[0] != "via"]
+    expected = []
+    for a, b in zip(copper, copper[1:]):
+        if b != a + 1:
+            continue
+        expected.append((a, b, _joint_angle_deg(dirs_out[a], dirs_in[b])))
+    got = list(_iter_copper_joints(rng))
+    assert len(got) == len(expected)
+    for (a, b, ang), (ea, eb, eang) in zip(got, expected):
+        assert (a, b) == (ea, eb)
+        assert (ang is None and eang is None) or ang == pytest.approx(eang)

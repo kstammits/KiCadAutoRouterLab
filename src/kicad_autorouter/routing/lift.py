@@ -65,8 +65,7 @@ from .stage_chunks import (
 )
 from .stage_grid import _tht_sites_by_net, _width_cells
 from .stitch import _region_masks as _board_region_masks
-from .swoop import _joint_angle_deg, _TRAP_JOINT_DEG, _turn_angle_deg, score_result_pieces
-from .viajog import _piece_dirs
+from .swoop import _iter_copper_joints, _TRAP_JOINT_DEG, _turn_angle_deg, score_result_pieces
 from .verify import fitted_copper_violate, fitted_pieces_violate
 
 
@@ -185,19 +184,8 @@ def _wiggle_waypoints(pieces, branch_cells: List[Tuple[float, float]],
     chord -> straight segs) rank as spans and die as
     already-smooth.
     """
-    try:
-        dirs_in, dirs_out = _piece_dirs(pieces)
-    except Exception:
-        return set()
-    copper = [m for m, p in enumerate(pieces) if p[0] != "via"]
     locs = []
-    for a, b in zip(copper, copper[1:]):
-        if b != a + 1:
-            continue
-        try:
-            ang = _joint_angle_deg(dirs_out[a], dirs_in[b])
-        except Exception:
-            continue
+    for a, b, ang in _iter_copper_joints(pieces):
         if ang is None or not 1.0 <= ang < hi_deg:
             continue
         loc = _piece_end(pieces[a])
@@ -423,19 +411,8 @@ def _subsharp_near(pieces, center_cells: Tuple[float, float],
     only the small-angle wiggles the span tent must remove. Everything
     is grid cells, like :func:`_sharps_near`.
     """
-    try:
-        dirs_in, dirs_out = _piece_dirs(pieces)
-    except Exception:
-        return 0
-    copper = [m for m, p in enumerate(pieces) if p[0] != "via"]
     n = 0
-    for a, b in zip(copper, copper[1:]):
-        if b != a + 1:
-            continue
-        try:
-            ang = _joint_angle_deg(dirs_out[a], dirs_in[b])
-        except Exception:
-            continue
+    for a, b, ang in _iter_copper_joints(pieces):
         if ang is None or not 1.0 <= ang < hi_deg:
             continue
         loc = _piece_end(pieces[a])
@@ -507,19 +484,8 @@ def _piece_joint_angles(pieces,
     emitted copper (mm) — this is the level the ruler scores, so
     detection here can never disagree with the verdict.
     """
-    try:
-        dirs_in, dirs_out = _piece_dirs(pieces)
-    except Exception:
-        return []
-    copper = [m for m, p in enumerate(pieces) if p[0] != "via"]
     out = []
-    for a, b in zip(copper, copper[1:]):
-        if b != a + 1:
-            continue
-        try:
-            ang = _joint_angle_deg(dirs_out[a], dirs_in[b])
-        except Exception:
-            continue
+    for a, b, ang in _iter_copper_joints(pieces):
         if ang is None or ang < min_deg:
             continue
         loc = _piece_end(pieces[a])
@@ -539,19 +505,8 @@ def _sharps_near(pieces, center_cells: Tuple[float, float],
     cell scale) — it gives the fitter room, and the fitter removes
     piece kinks. So the adoption check lives here, not on angles.
     """
-    try:
-        dirs_in, dirs_out = _piece_dirs(pieces)
-    except Exception:
-        return 0
-    copper = [m for m, p in enumerate(pieces) if p[0] != "via"]
     n = 0
-    for a, b in zip(copper, copper[1:]):
-        if b != a + 1:
-            continue
-        try:
-            ang = _joint_angle_deg(dirs_out[a], dirs_in[b])
-        except Exception:
-            continue
+    for a, b, ang in _iter_copper_joints(pieces):
         if ang is None or ang < min_deg:
             continue
         loc = _piece_end(pieces[a])
@@ -894,19 +849,8 @@ def _branch_kink_max(pieces) -> float:
     pairs are topology breaks, not etch traps, and stay excluded.
     Returns 0.0 when nothing is comparable.
     """
-    try:
-        dirs_in, dirs_out = _piece_dirs(pieces)
-    except Exception:
-        return 0.0
-    copper = [m for m, p in enumerate(pieces) if p[0] != "via"]
     worst = 0.0
-    for a, b in zip(copper, copper[1:]):
-        if b != a + 1:
-            continue
-        try:
-            ang = _joint_angle_deg(dirs_out[a], dirs_in[b])
-        except Exception:
-            continue
+    for _, _, ang in _iter_copper_joints(pieces):
         if ang is not None and ang > worst:
             worst = ang
     return worst

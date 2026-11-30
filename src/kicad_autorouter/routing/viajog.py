@@ -59,7 +59,7 @@ from .stage_chunks import (
 )
 from .stage_grid import _tht_sites_by_net, _width_cells
 from .stitch import _region_masks as _board_region_masks
-from .swoop import _arc_tangent, _joint_angle_deg, _seg_dir
+from .swoop import _iter_copper_joints, _joint_angle_deg, _piece_dirs
 from .verify import fitted_pieces_violate
 
 
@@ -67,24 +67,6 @@ from .verify import fitted_pieces_violate
 # the branch reverses through the via instead of turning, so the stub
 # between the window ends is pure waste and spliced outright.
 _TOUCHBACK_DEG = 170.0
-
-
-def _piece_dirs(pieces) -> Tuple[list, list]:
-    """Per-piece in/out unit directions (None where degenerate)."""
-    dirs_in, dirs_out = [], []
-    for p in pieces:
-        if p[0] == "seg":
-            d = _seg_dir((p[1], p[2]), (p[3], p[4]))
-            dirs_in.append(d)
-            dirs_out.append(d)
-        elif p[0] == "arc":
-            s, m, e = (p[1], p[2]), (p[3], p[4]), (p[5], p[6])
-            dirs_in.append(_arc_tangent(s, m, e, True))
-            dirs_out.append(_arc_tangent(s, m, e, False))
-        else:
-            dirs_in.append(None)
-            dirs_out.append(None)
-    return dirs_in, dirs_out
 
 
 def _jog_spots(branch_pieces, min_deg: float = 30.0) -> List[dict]:
@@ -188,12 +170,8 @@ def _result_wire_mm(branches, all_pieces, res_mm: float) -> float:
 def _shape_of_pieces(branch_pieces) -> Tuple[int, float, int]:
     """(via_jogs, max_jog_deg, sharp_joints) for one branch's pieces."""
     jogs, maxjog = _branch_jogs(branch_pieces)
-    dirs_in, dirs_out = _piece_dirs(branch_pieces)
     sharps = 0
-    for k in range(len(branch_pieces) - 1):
-        if branch_pieces[k][0] == "via" or branch_pieces[k + 1][0] == "via":
-            continue
-        ang = _joint_angle_deg(dirs_out[k], dirs_in[k + 1])
+    for _, _, ang in _iter_copper_joints(branch_pieces):
         if ang is not None and ang >= 30.0:
             sharps += 1
     return jogs, maxjog, sharps
