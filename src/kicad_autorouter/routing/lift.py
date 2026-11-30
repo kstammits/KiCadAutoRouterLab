@@ -240,10 +240,11 @@ def rank_spans_for_lift(
 
     Detection runs on branch waypoints (grid cells): a span is a
     same-layer window of ``_SPAN_MIN_EDGES.._SPAN_MAX_EDGES`` edges
-    scored by cumulative sub-``min_small_deg`` turning angle (the
-    hundreds-of-small-angles class the joint ranker is blind to),
-    ties toward denser spans (edges per chord). Every window must
-    cover a piece-level wiggle (mapped through
+    scored by total turning angle in the window (the hundreds-of-small-angles
+    class the joint ranker is blind to, plus the sharp breaks mixed into
+    the same wiggle runs — ranking sub-sharp turning alone buries mixed
+    staircases below pure wiggles). Ties toward denser spans (edges per
+    chord). Every window must cover a piece-level wiggle (mapped through
     :func:`_wiggle_waypoints`): waypoint staircases the fitter
     already collapsed never rank. Each (net, branch) window overlaps
     no already-kept window, so one repair owns its copper. Ground nets
@@ -302,8 +303,9 @@ def rank_spans_for_lift(
                                   "i": i, "j": j, "edges": edges,
                                   "chord_cells": chord,
                                   "small_deg": small,
+                                  "total_deg": sum(angs[i:j - 1]),
                                   "dens": edges / chord})
-    cands.sort(key=lambda c: (-c["small_deg"], -c["dens"],
+    cands.sort(key=lambda c: (-c["total_deg"], -c["dens"],
                               c["net"], c["branch"], c["i"]))
     # One repair per copper: suppress windows sharing a waypoint with
     # an already-kept window on the same (net, branch).
@@ -770,6 +772,7 @@ def _lift_attempt(
             fit_cfg["keep_min_radius_mm"] / res_mm if res_mm > 0 else 0.0,
             fit_cfg.get("end_leg_scale", 1.0),
             False,
+            changed,
         )
         if pieces_bi is None:
             if order.index("gate") > deepest[3]:
@@ -1049,6 +1052,7 @@ def _span_attempt(
                 fit_cfg["keep_min_radius_mm"] / res_mm if res_mm > 0 else 0.0,
                 fit_cfg.get("end_leg_scale", 1.0),
                 False,
+                changed,
             )
             if pieces_bi is None:
                 if order.index("gate") > deepest[3]:

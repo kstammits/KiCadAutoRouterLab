@@ -480,18 +480,38 @@ def collapse_noisy_windows(
                     continue  # would erase a pinned joint
                 if min(legs[i:j]) >= _BROAD_JAGGED_FRACTION * straight:
                     continue  # clean span — leave it alone
-                m = pts[(i + j) // 2]
-                cand = broad_arc_for_window(a, m, b, min_radius_cells)
-                if cand is None:
+                mid0 = (i + j) // 2
+                # Mid family: the middle waypoint is one guess at the
+                # sweep's bow; neighbors bow differently through the same
+                # endpoints. Middle first (identical to the old single
+                # try when it walks), then alternates — the first
+                # walkable wins, so this only ever ADDS adoptions, never
+                # changes one. A blocked middle bow no longer vetoes
+                # the whole window when a flatter neighbor fits.
+                order = [mid0]
+                for d in range(1, max(j - mid0, mid0 - i) + 1):
+                    if mid0 + d < j:
+                        order.append(mid0 + d)
+                    if mid0 - d > i:
+                        order.append(mid0 - d)
+                found = None
+                for mk in order:
+                    m = pts[mk]
+                    cand = broad_arc_for_window(a, m, b, min_radius_cells)
+                    if cand is None:
+                        continue
+                    _, mid, _ = cand
+                    if not _arc_walkable(
+                        a, mid, b, cost_layer, soft_layer, blocked_threshold,
+                        corridor_radius, blocked_layer, hard_radius,
+                        sample_spacing_cells, exempt_ends,
+                    ):
+                        continue
+                    found = mid
+                    break
+                if found is None:
                     continue
-                _, mid, _ = cand
-                if not _arc_walkable(
-                    a, mid, b, cost_layer, soft_layer, blocked_threshold,
-                    corridor_radius, blocked_layer, hard_radius,
-                    sample_spacing_cells, exempt_ends,
-                ):
-                    continue
-                best_j, best_m = j, mid
+                best_j, best_m = j, found
                 break  # longest walkable wins from this anchor
             if best_j is not None and best_m is not None:
                 a, b = pts[i], pts[best_j]

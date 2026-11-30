@@ -26,7 +26,7 @@ Safety rules:
 
 import math
 import time
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Collection, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -695,6 +695,7 @@ def fit_branch_runs(
     broad_min_radius_cells: float = 0.0,
     end_leg_scale: float = 1.0,
     exempt_ends: bool = True,
+    moved: Optional[Collection[int]] = None,
 ) -> Optional[List[tuple]]:
     """Refit one branch through the biarc gate: the layer-split contract, in one place.
 
@@ -702,9 +703,14 @@ def fit_branch_runs(
     so smoothing can never shortcut across a via), fits each run against
     its own layer's grids, and re-adds ``("via", ...)`` markers at layer
     transitions — the same piece contract as :func:`smooth_branch_pieces`.
-    Short (< 3 waypoint) runs emit straight stubs, each gated by
-    :func:`_line_walkable` since tent-moved waypoints are new copper, not
-    already-checked chords. Returns None when any span of copper fails its
+    Short (< 3 waypoint) runs emit straight stubs; stubs with a moved
+    endpoint (per ``moved``, the tent's changed-index list) are new
+    copper and pay the same :func:`_line_walkable` gate the smoother's
+    own shortcuts pay, while fully unmoved stubs pass through exactly
+    like the pipeline's own short runs, which are never re-gated —
+    re-gating them at full corridor vetoes honest input copper that the
+    router threaded at DRC clearance. ``moved=None`` gates everything
+    (fail closed). Returns None when any span of new copper fails its
     gate: the caller treats None as a gate veto, never as an adoption.
     Mid-branch pinned terminals force run boundaries (shared node kept in
     both runs); every other caller of the fitter (lift joint/span) goes
@@ -719,6 +725,20 @@ def fit_branch_runs(
     pin.add((branch[-1][0], branch[-1][1]))
     runs = _split_runs(
         [(b[0], b[1], b[2]) for b in branch], pin)
+    moved_set = set(moved) if moved is not None else None
+    pieces: List[tuple] = []
+    # Global waypoint index of each run's first node (shared pinned
+    # nodes belong to both runs: a split at a shared node does not
+    # advance the index).
+    run_base: List[int] = []
+    _pos = 0
+    for ri, run in enumerate(runs):
+        if ri > 0:
+            if run[0] == runs[ri - 1][-1]:
+                _pos = run_base[ri - 1] + len(runs[ri - 1]) - 1
+            else:
+                _pos = run_base[ri - 1] + len(runs[ri - 1])
+        run_base.append(_pos)
     pieces: List[tuple] = []
     for ri, run in enumerate(runs):
         layer = run[0][2]
@@ -734,7 +754,16 @@ def fit_branch_runs(
         corridor_c = max(0, corridor_radius)
         hard_c = corridor_c if hard_radius is None else max(0, hard_radius)
         if len(run) < 3:
-            for a, b in zip(run, run[1:]):
+            base = run_base[ri]
+            for k, (a, b) in enumerate(zip(run, run[1:])):
+                if moved_set is not None and (base + k) not in moved_set \
+                        and (base + k + 1) not in moved_set:
+                    # Untouched copper (no tent movement at either end):
+                    # emit as-is, exactly like the pipeline's own short
+                    # runs, which are never re-gated.
+                    pieces.append(("seg", float(a[0]), float(a[1]),
+                                   float(b[0]), float(b[1]), layer))
+                    continue
                 if not _line_walkable(
                     int(round(a[0])), int(round(a[1])),
                     int(round(b[0])), int(round(b[1])),

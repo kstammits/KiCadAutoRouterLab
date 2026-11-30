@@ -787,3 +787,30 @@ def test_collapse_noisy_windows_wiring():
         bump, set(), cost, None, 100, 1, None, None, 0.5)
     assert len(pts) < len(bump)  # the bump collapsed
     assert mid, "expected at least one broad sweep"
+
+
+@pytest.mark.unit
+def test_broad_sweep_falls_back_to_offset_mid():
+    """A blocked middle bow doesn't veto the window when a flatter
+    neighbor mid walks: the family tries middle first (unchanged
+    behavior on clear grids), then alternates."""
+    import numpy as np
+    from kicad_autorouter.routing.biarc import (
+        broad_arc_for_window, collapse_noisy_windows, _arc_walkable,
+    )
+    pts = [(5.0, 15.0), (9.0, 15.5), (13.0, 18.0),
+           (17.0, 15.5), (21.0, 15.0), (25.0, 15.5)]
+    a, b = pts[0], pts[5]
+    cost = np.zeros((1, 40, 40), dtype=np.int32)
+    cost[0, 18, 16] = 100  # on the middle-mid arc only
+    # Middle mid is genuinely blocked...
+    _, mid_mid, _ = broad_arc_for_window(a, pts[2], b, 0.0)
+    assert not _arc_walkable(a, mid_mid, b, cost[0], None, 100, 2,
+                             None, 1, 0.5)
+    # ...yet the window still collapses to a full-span arc.
+    out, broad = collapse_noisy_windows(
+        list(pts), set(), cost[0], None, 100, 2, None, 1, 0.5)
+    assert broad, "expected a fallback sweep"
+    (A, B), M = next(iter(broad.items()))
+    assert A == pts[0] and B == pts[5]
+    assert M != (13.0, 18.0), "must not use the blocked middle bow"

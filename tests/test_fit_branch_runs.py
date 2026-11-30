@@ -195,3 +195,23 @@ def test_final_gate_soft_exempts_own_pads_and_fails_closed():
     bad_layer = [[("arc", 8.0, 12.0, 12.0, 14.0, 16.0, 12.0, 5)]]
     assert fitted_copper_violate(branches, bad_layer,
                                  _cost2([(0, 12, 13, 100)]), None) != []
+
+
+@pytest.mark.unit
+def test_short_runs_skip_gate_when_unmoved():
+    """Untouched short-run stubs pass through even on blocked grids;
+    moved ones pay the line gate. Re-gating frozen input copper at
+    full corridor vetoes honest router output (s2 VIN b1 tail)."""
+    import numpy as np
+    from kicad_autorouter.routing.smooth_pass import fit_branch_runs
+    branch = [(0, 0, 0), (4, 0, 0),
+              (4, 0, 1),
+              (5, 1, 1), (6, 0, 1), (7, 0, 1)]
+    cost = np.full((2, 24, 24), 100, dtype=np.int32)
+    cost[:, :, :] = 0
+    cost[0, 0, 0:5] = 100  # hostile row under the layer-0 stub
+    out = fit_branch_runs(branch, cost, moved=[])
+    assert out is not None
+    assert ("via", 4.0, 0.0, 0, 1) in out
+    out2 = fit_branch_runs(branch, cost, moved=[0, 1])
+    assert out2 is None

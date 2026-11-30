@@ -342,3 +342,44 @@ def test_rank_spans_skips_ground_by_default():
                "st": _res(_stair_branch(), _stair_pieces())}
     assert [r["net"] for r in rank_spans_for_lift(results, 8)] == ["st"]
     assert len(rank_spans_for_lift(results, 8, include_ground=True)) == 2
+
+
+@pytest.mark.unit
+def test_rank_spans_orders_by_total_turning():
+    """Mixed staircases (sharp + sub-sharp) outrank pure wiggles with
+    more sub-sharp sum: the old sub-only currency buried them below
+    the pool cap (s2 VIN b1 ranked 7th, never attempted).
+
+    Pure net: five 20-degree joints (sub = total = 100).
+    Mixed net: one 90-degree elbow flanked by two 20-degree wiggles
+    (sub = 40, total = 130). Sub-only ordering puts pure first;
+    total ordering puts the mixed staircase first.
+    """
+    import math as _math
+    pure_xy = [(0.0, 0.0)]
+    for k in range(6):
+        h = _math.radians(20.0 * k)
+        pure_xy.append((pure_xy[-1][0] + 4.0 * _math.cos(h),
+                        pure_xy[-1][1] + 4.0 * _math.sin(h)))
+    pure_branch = [(c, r, 0) for c, r in pure_xy]
+    pure_pieces = [("seg", pure_xy[k][0], pure_xy[k][1],
+                    pure_xy[k + 1][0], pure_xy[k + 1][1], 0)
+                   for k in range(len(pure_xy) - 1)]
+    h70 = _math.radians(70.0)
+    h50 = _math.radians(50.0)
+    mix_xy = [(0.0, 0.0), (10.0, 0.0), (10.0, 2.0),
+              (10.0 + 4.0 * _math.cos(h70), 2.0 + 4.0 * _math.sin(h70))]
+    p3 = mix_xy[3]
+    mix_xy += [(p3[0] + 4.0 * _math.cos(h50), p3[1] + 4.0 * _math.sin(h50))]
+    p4 = mix_xy[4]
+    mix_xy += [(p4[0] + 4.0 * _math.cos(h50), p4[1] + 4.0 * _math.sin(h50)),
+               (p4[0] + 8.0 * _math.cos(h50), p4[1] + 8.0 * _math.sin(h50))]
+    mix_branch = [(c, r, 0) for c, r in mix_xy]
+    mix_pieces = [("seg", mix_xy[k][0], mix_xy[k][1],
+                   mix_xy[k + 1][0], mix_xy[k + 1][1], 0)
+                  for k in range(len(mix_xy) - 1)]
+    results = {"pure": _res(pure_branch, pure_pieces),
+               "mix": _res(mix_branch, mix_pieces)}
+    ranked = rank_spans_for_lift(results, 8)
+    assert ranked, "expected ranked windows"
+    assert ranked[0]["net"] == "mix"
