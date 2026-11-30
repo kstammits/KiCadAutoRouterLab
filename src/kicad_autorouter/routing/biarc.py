@@ -27,8 +27,8 @@ import math
 from typing import Dict, List, Optional, Set, Tuple
 
 from ..board_model import sample_circular_arc
-from .smooth import _blocked_footprint_hit, _footprint_clear
-from .swoop import _joint_angle_deg
+from .smooth import _blocked_footprint_hit, _footprint_clear, _line_walkable
+from .swoop import _SHARP_JOINT_DEG, _joint_angle_deg, _turn_angle_deg
 
 # Piece kinds in grid-float coordinates, layer-tagged:
 # ("seg", c1, r1, c2, r2, layer), ("arc", cs, rs, cm, rm, ce, re, layer),
@@ -363,6 +363,13 @@ def fit_branch_arcs(
 # ("pass twice" to walk around corners).
 # ---------------------------------------------------------------------------
 
+# Maximum sweep flatness as a multiple of the window chord: arcs flatter
+# than this (subtended angle under ~2.3 deg) are straight lines for every
+# manufacturing and numerical purpose, so the window collapses to its
+# chord instead. This is what keeps near-collinear middles from emitting
+# giant-radius arcs that clearance checks cannot see (and that kicad-cli
+# DRC hallucinates shorts on).
+_SWEEP_MAX_R_PER_CHORD = 25.0
 # Minimum edges a broad window must span (single corners stay tangent).
 _BROAD_MIN_EDGES = 3
 # A window is jagged when its shortest leg is well below its chord:
@@ -411,6 +418,9 @@ def broad_arc_for_window(
     same cosine thresholds as `_corner_frame`, and nubs below
     ``min_radius_cells`` so only visibly broad arcs are attempted. The
     clearance gate stays the caller's job (`_arc_walkable`, same as fillets).
+    Near-collinear triples that pass the frame with an absurd radius are
+    the caller's problem to route to a chord (see `collapse_noisy_windows`,
+    which caps radius per chord length).
     """
     if _corner_frame(a, m, b) is None:
         return None
@@ -448,9 +458,12 @@ def collapse_noisy_windows(
 
     Candidacy is density-driven, not fillet-failure-driven: a window must
     span >=3 edges and contain a jagged step (shortest leg well below the
-    window chord). Clean sparse chains — roomy kept corners and tidy elbows
-    with legs on the chord scale — are never respanned and keep their
-    tangent fillets exactly.
+    window chord) or be a dust run (every interior leg below the refit
+    leg floor, so no single corner could ever fillet). Clean sparse
+    chains — roomy kept corners and tidy elbows with legs on the chord
+    scale — are never respanned and keep their tangent fillets exactly.
+    Uniform staircases read as clean to the ratio test at short spans,
+    so the dust rule carries them.
     """
     pts = list(pts)
     broad_mid: Dict[
@@ -479,7 +492,10 @@ def collapse_noisy_windows(
                     continue  # no span to sweep
                 if any(p in pin_f for p in pts[i + 1:j]):
                     continue  # would erase a pinned joint
-                if min(legs[i:j]) >= _BROAD_JAGGED_FRACTION * straight:
+                jagged = min(legs[i:j]) < _BROAD_JAGGED_FRACTION * straight
+                dusty = (min_leg_cells > 0 and all(
+                    leg < min_leg_cells for leg in legs[i:j]))
+                if not jagged and not dusty:
                     continue  # clean span — leave it alone
                 mid0 = (i + j) // 2
                 # Mid family: the middle waypoint is one guess at the
@@ -502,6 +518,14 @@ def collapse_noisy_windows(
                     if cand is None:
                         continue
                     _, mid, _ = cand
+                    sweep_r = _circumradius(a, mid, b)
+                    if (sweep_r is not None and straight > _EPS
+                            and sweep_r > _SWEEP_MAX_R_PER_CHORD * straight):
+                        # Too flat to arc (giant radius for the chord):
+                        # leave it for the chord fallback below rather
+                        # than emitting a near-straight circle the
+                        # clearance model cannot see.
+                        continue
                     if not _arc_walkable(
                         a, mid, b, cost_layer, soft_layer, blocked_threshold,
                         corridor_radius, blocked_layer, hard_radius,
@@ -511,12 +535,44 @@ def collapse_noisy_windows(
                     found = mid
                     break
                 if found is None:
-                    continue
+                    # No bow walks: fall back to the straight chord when it
+                    # is walkable. The chord needs no more room than the
+                    # copper already occupies, so dust runs collapse even
+                    # where arcs cannot. The chord ends must not introduce
+                    # sharp joints of their own: a new sharp at either end
+                    # vetoes the whole candidate at adoption, turning a
+                    # partial win into a total loss.
+                    if not _line_walkable(
+                        int(round(a[0])), int(round(a[1])),
+                        int(round(b[0])), int(round(b[1])),
+                        cost_layer, soft_layer, blocked_threshold,
+                        corridor_radius, blocked_layer, hard_radius,
+                    ):
+                        continue
+                    sharp_end = False
+                    if i > 0:
+                        ang = _turn_angle_deg(
+                            (a[0] - pts[i - 1][0], a[1] - pts[i - 1][1]),
+                            (b[0] - a[0], b[1] - a[1]))
+                        sharp_end = sharp_end or (
+                            ang is not None and ang >= _SHARP_JOINT_DEG)
+                    if j + 1 < len(pts):
+                        nxt = pts[j + 1]
+                        ang = _turn_angle_deg(
+                            (b[0] - a[0], b[1] - a[1]),
+                            (nxt[0] - b[0], nxt[1] - b[1]))
+                        sharp_end = sharp_end or (
+                            ang is not None and ang >= _SHARP_JOINT_DEG)
+                    if sharp_end:
+                        continue
+                    best_j, best_m = j, None
+                    break  # longest walkable wins from this anchor
                 best_j, best_m = j, found
                 break  # longest walkable wins from this anchor
-            if best_j is not None and best_m is not None:
+            if best_j is not None:
                 a, b = pts[i], pts[best_j]
-                broad_mid[(a, b)] = best_m
+                if best_m is not None:
+                    broad_mid[(a, b)] = best_m
                 pts = pts[: i + 1] + pts[best_j:]
                 changed = True
                 i += 1

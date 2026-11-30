@@ -816,3 +816,87 @@ def test_broad_sweep_falls_back_to_offset_mid():
     (A, B), M = next(iter(broad.items()))
     assert A == pts[0] and B == pts[5]
     assert M != (13.0, 18.0), "must not use the blocked middle bow"
+
+
+@pytest.mark.unit
+def test_dust_run_collapses_uniform_staircase():
+    """Even 2-cell jogs collapse: sub-floor legs are un-arceable anywhere.
+
+    The ratio test reads this as clean (min leg >= 0.25 * chord at short
+    spans); the dust rule carries it. Long anchors on both sides."""
+    import numpy as np
+    from kicad_autorouter.routing.biarc import collapse_noisy_windows
+    pts = [(20.0, 50.0), (50.0, 50.0)]
+    x, y, d = 50.0, 50.0, 1.0
+    for _ in range(8):
+        x += 2.0
+        y += d * 2.0
+        pts.append((x, y))
+        d = -d
+    pts.append((x + 30.0, y))
+    cost = np.zeros((160, 160), dtype=np.int16)
+    out, broad = collapse_noisy_windows(
+        list(pts), set(), cost, None, 100, 2, None, 0,
+        0.5, 0.0, 5.0, 100.0, True)
+    assert len(out) < len(pts), "dust staircase must collapse"
+    assert out[0] == pts[0] and out[-1] == pts[-1]
+    # No sub-floor jog may survive inside the collapsed run.
+    for a, b in zip(out, out[1:]):
+        assert math.hypot(b[0] - a[0], b[1] - a[1]) >= 5.0 - 1e-9
+
+
+@pytest.mark.unit
+def test_dust_run_ignores_clean_elbow():
+    """Arceable legs never qualify as dust, however sharp the elbow."""
+    import numpy as np
+    from kicad_autorouter.routing.biarc import collapse_noisy_windows
+    pts = [(0.0, 0.0), (30.0, 0.0), (30.0, 30.0)]
+    cost = np.zeros((60, 60), dtype=np.int16)
+    out, broad = collapse_noisy_windows(
+        list(pts), set(), cost, None, 100, 2, None, 0,
+        0.5, 0.0, 5.0, 100.0, True)
+    assert out == pts and not broad
+
+
+@pytest.mark.unit
+def test_giant_radius_sweep_becomes_chord():
+    """A near-collinear window collapses straight, never to a giant arc.
+
+    Regression test: a 1353-cell circumcircle through a 0.002mm bow once
+    emitted a phantom arc that made kicad-cli DRC hallucinate shorts."""
+    import numpy as np
+    from kicad_autorouter.routing.biarc import (
+        broad_arc_for_window, collapse_noisy_windows,
+    )
+    from kicad_autorouter.routing.biarc import (
+        _circumradius, _SWEEP_MAX_R_PER_CHORD, _dist,
+    )
+    a, m, b = (86.9, 80.4), (87.0, 96.7), (87.0, 97.0)
+    assert broad_arc_for_window(a, m, b, 0.0) is not None
+    assert (_circumradius(a, m, b) / _dist(a, b)
+            > _SWEEP_MAX_R_PER_CHORD), "degenerate sweep must trip the cap"
+    pts = [(86.9, 80.4), (86.95, 85.0), (87.0, 90.0),
+           (87.0, 96.7), (87.0, 97.0), (87.5, 110.0)]
+    cost = np.zeros((160, 160), dtype=np.int16)
+    out, broad = collapse_noisy_windows(
+        list(pts), set(), cost, None, 100, 2, None, 0,
+        0.5, 0.0, 5.0, 100.0, True)
+    assert len(out) < len(pts), "flat window must still collapse"
+    for (s, e), mid in broad.items():
+        assert (_circumradius(s, mid, e) / _dist(s, e)
+                <= _SWEEP_MAX_R_PER_CHORD), "no emitted arc may be giant"
+
+
+@pytest.mark.unit
+def test_dust_chord_vetoed_when_blocked():
+    """A dust window whose chord is blocked stays exactly as routed."""
+    import numpy as np
+    from kicad_autorouter.routing.biarc import collapse_noisy_windows
+    pts = [(10.0, 10.0), (12.0, 10.0), (12.0, 12.0),
+           (14.0, 12.0), (30.0, 12.0)]
+    cost = np.zeros((40, 40), dtype=np.int16)
+    cost[10:13, 10:15] = 100  # wall across the chord
+    out, broad = collapse_noisy_windows(
+        list(pts), set(), cost, None, 100, 2, None, 0,
+        0.5, 0.0, 5.0, 100.0, True)
+    assert out == pts and not broad
