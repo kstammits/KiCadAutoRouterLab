@@ -36,11 +36,11 @@ Reference: `~/Desktop/912662162_1187914420576505_7124105002284607051_n.jpg`
 ## W1 — Pad tangents + octilinear snap (`feature/swoop-tangent`)
 
 - Tangent stubs: generalize `_terminal_exit_stubs`
-  (`stage_flight.py:287`, today only fires for crowded sibling pads)
+  (legacy crowded-sibling-only copy in `stage_flight.py`, since removed)
   into direction-aware stubs for all terminals — direction from pad long
   axis (`pad_geom.py`) or away-from-footprint-center, length to clear the
   halo, walkability-gated, added to the pinned set so the pull starts at
-  the stub end. Param: `tangent_stubs`.
+  the stub end. Param: `tangent_stubs`. (Done: `tangent.tangent_exit_stubs`.)
 - Octilinear snap: new pass in `smooth_pass.py` between `_smooth_run` /
   relax and `fit_branch_arcs_with_sweeps` — quantize run headings to 45°
   multiples, each snapped segment clearance-gated, reject falls back to

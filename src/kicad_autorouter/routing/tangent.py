@@ -1,12 +1,11 @@
 """Tangent pad exits (post-processing repair only).
 
 A trace should leave an elongated pad along the pad's long axis, not
-graze out sideways. This generalizes the crowded-sibling repair
-(``stage_flight._terminal_exit_stubs``) with an along-axis case, and
-the emit-gate retry calls it instead of the legacy crowded-only
-version — same adoption discipline (gate-clean and no longer than the
-raw fallback), so the extra repair candidates can only rescue dirty
-exits, never reroute clean nets.
+graze out sideways. This generalizes the crowded-sibling repair with an
+along-axis case, and the emit-gate retry calls it instead of the legacy
+crowded-only version — same adoption discipline (gate-clean and no
+longer than the raw fallback), so the extra repair candidates can only
+rescue dirty exits, never reroute clean nets.
 
 Round pads get the same treatment via the pad row: an exit leaving in
 the graze band (diagonal to both row and normal) gets a short
@@ -39,7 +38,7 @@ _AXIS_MIN_ASPECT = 1.3
 # egregiously off-axis exits; the crowded-sibling repair below has no
 # threshold and still catches grazes.
 _AXIS_DEVIATION_DEG = 45.0
-# Branch-end to pad-center match window, mirroring _terminal_exit_stubs.
+# Branch-end to pad-center match window (3 cells).
 _END_MATCH_CELLS = 3
 # Row-fanout (round pads in a footprint row): fire when the exit leaves
 # in the graze band — diagonal to both the row and its normal — instead
@@ -226,8 +225,7 @@ def tangent_exit_stubs(
 ):
     """Insert tangent exit stubs at branch ends leaving pads off-axis.
 
-    Returns     ``(branches, extra_pinned)`` like
-    ``stage_flight._terminal_exit_stubs`` (``(None, set())`` when nothing
+    Returns ``(branches, extra_pinned)`` (``(None, set())`` when nothing
     fires). Each end of each branch is handled independently:
 
     - crowded sibling pad (gap too tight for a track between): straight

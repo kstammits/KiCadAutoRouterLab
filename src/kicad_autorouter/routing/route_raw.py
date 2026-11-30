@@ -25,7 +25,7 @@ from .stitch import plan_stitches
 from .stage_grid import _default_cost_map, _default_transition_masks, _resolve_grid_layers, _disallowed_terminal_layers, _supply_root_cell, _punched_search_grid, _tht_sites_by_net, _seeded_coverage, _width_cells, _inner_plane_layers_for_net, _plan_plane_stubs
 from .stage_chunks import _terminals_for_net, terminals_for_net, _group_terminals_by_region, _branch_paths, _apply_route_to_grid, _chunk_terminals, union_paths, _merge_chunk_results, _branch_cells, _flood_cover, _check_chunk_coverage, _resume_progress, _rip_up_nets_from_model, _strip_gnd_blockers_from_model, _mark_line_blocked, _stamp_fitted_pieces
 from .stage_smooth import _resolve_gate_trip, _route_escapes_board, _smooth_result
-from .stage_flight import _chunk_failure_diag, _FlightSetup, _setup_flight, _terminal_exit_stubs, _route_chunk, route_gap_terminals
+from .stage_flight import _chunk_failure_diag, _FlightSetup, _setup_flight, _route_chunk, route_gap_terminals
 
 
 @dataclass
