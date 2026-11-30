@@ -66,7 +66,7 @@ from .stage_chunks import (
 from .stage_grid import _tht_sites_by_net, _width_cells
 from .stitch import _region_masks as _board_region_masks
 from .swoop import _iter_copper_joints, _TRAP_JOINT_DEG, _turn_angle_deg, score_result_pieces
-from .verify import fitted_copper_violate, fitted_pieces_violate
+from .verify import copper_violate_is_graze, fitted_copper_violate, fitted_pieces_violate
 
 
 # Blend-back length past each lift-window end (taper 1 -> 0).
@@ -711,7 +711,7 @@ def _lift_attempt(
             [tuple(p) for p in new_branch],
             cost,
             100,
-            max(max(0, corridor - 1), max(0, clearance_radius)),
+            max(0, corridor),
             set(pinned) | via_nodes,
             soft_mask,
             blocked,
@@ -771,11 +771,23 @@ def _lift_attempt(
             # to the refit gates and the DRC audit, and real pipeline
             # copper routinely runs inside the corridor near its own
             # pads. A hit here means emitted copper sits on foreign
-            # copper: fail closed.
-            if order.index("gate") > deepest[3]:
-                deepest = ("gate", None, math.inf,
-                           order.index("gate"))
-            continue
+            # copper: fail closed — unless exact geometry proves it is
+            # only a halo graze (blocked cells carry the full clearance
+            # halo, so the raster gate cannot tell 0.44mm of air from a
+            # real touch; kicad-cli DRC arbitrates the final board).
+            try:
+                _graze_ok, _ = copper_violate_is_graze(
+                    _branch_paths(cand),
+                    tuple(getattr(cand, "arc_pieces", None) or ()),
+                    routing_grid, model, joint["net"],
+                    gate["track_half_mm"], gate["clearance_mm"])
+            except Exception:
+                _graze_ok = False
+            if not _graze_ok:
+                if order.index("gate") > deepest[3]:
+                    deepest = ("gate", None, math.inf,
+                              order.index("gate"))
+                continue
         wire = _cand_wire_mm(cand, res_mm)
         if not math.isfinite(wire):
             if order.index("wire") > deepest[3]:
@@ -833,10 +845,6 @@ def _lift_attempt(
     return "no-op", None, math.inf
 
 
-# Span refit gets a wider search than joint refits (approved): the
-# tent displaces whole windows, so the fitter may reach further for
-# radius and sweep a wider corridor. The clearance gate is unchanged.
-_SPAN_CORRIDOR_BONUS = 1
 _SPAN_RADIUS_MULT = 2.0
 
 
@@ -873,6 +881,7 @@ def _pieces_grew(before, after) -> bool:
 def _span_attempt(
     span: dict,
     current: NetRouteResult,
+    model: BoardModel,
     width_mm: float,
     gate: dict,
     params: RoutingParams,
@@ -975,8 +984,12 @@ def _span_attempt(
     order = ["stale-spec", "no-op", "already-smooth", "gate", "wire",
              "wiggle", "pieces", "sharps", "trap", "error", "ok"]
     corridor, clearance_radius = gate["corridor"], gate["clearance_radius"]
-    wide_corridor = (max(max(0, corridor), max(0, clearance_radius))
-                     + _SPAN_CORRIDOR_BONUS)
+    # Refit corridor covers the emitted track's own half-width plus raster
+    # guard only: clearance to foreign copper already lives in the blocked
+    # grid, so counting clearance_radius again here double-charges every
+    # refit and vetoes DRC-legal copper in dense pockets. kicad-cli DRC
+    # remains the final arbiter.
+    refit_corridor = max(0, corridor)
     for direction in attempt_dirs:
         for dist in ([0.0] if direction is None else steps):
             if direction is None:
@@ -999,7 +1012,7 @@ def _span_attempt(
                 [tuple(p) for p in new_branch],
                 cost,
                 100,
-                wide_corridor,
+                refit_corridor,
                 set(pinned) | via_nodes,
                 soft_mask,
                 blocked,
@@ -1053,11 +1066,22 @@ def _span_attempt(
                 tuple(getattr(cand, "arc_pieces", ()) or ()),
                 cost, soft_mask,
             ):
-                # Same overlap gate as the joint path (see above).
-                if order.index("gate") > deepest[3]:
-                    deepest = ("gate", None, math.inf,
-                               order.index("gate"))
-                continue
+                # Same overlap gate as the joint path (see above):
+                # blocked cells carry the full clearance halo, so exact
+                # geometry arbitrates halo graze vs real copper touch.
+                try:
+                    _graze_ok, _ = copper_violate_is_graze(
+                        _branch_paths(cand),
+                        tuple(getattr(cand, "arc_pieces", None) or ()),
+                        routing_grid, model, span["net"],
+                        gate["track_half_mm"], gate["clearance_mm"])
+                except Exception:
+                    _graze_ok = False
+                if not _graze_ok:
+                    if order.index("gate") > deepest[3]:
+                        deepest = ("gate", None, math.inf,
+                                  order.index("gate"))
+                    continue
             wire = _cand_wire_mm(cand, res_mm)
             if not math.isfinite(wire):
                 if order.index("wire") > deepest[3]:
@@ -1219,7 +1243,7 @@ def span_lift(
                 continue
             try:
                 status, improved, near_after, sub_before = _span_attempt(
-                    span, current, float(width_mm), gate, params,
+                    span, current, model, float(width_mm), gate, params,
                     res_mm, routing_grid, tolerance, max_dist,
                 )
             except RoutingCancelled:

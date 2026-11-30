@@ -12,8 +12,11 @@ import pytest
 
 from types import SimpleNamespace
 
-from kicad_autorouter.board_model.model import Footprint, Pad, Point, Via
+from kicad_autorouter.board_model.model import (
+    BoardRegion, Footprint, Pad, Point, Track, Via,
+)
 from kicad_autorouter.routing.verify import (
+    copper_violate_is_graze,
     fitted_pieces_violate,
     gate_touch_margin,
 )
@@ -278,3 +281,81 @@ def test_resolve_gate_trip_mid_route_dust_still_falls_back():
     assert failure is None
     assert fell_back
     assert result is raw
+
+
+def _tiebreak(model, clearance_mm=0.21):
+    # Emitted track: row 5 centerline y=0.55, copper edge at 0.675.
+    return copper_violate_is_graze(
+        [[(0, 5, 0), (12, 5, 0)]], [()], _BoardGrid(), model,
+        "X1", 0.125, clearance_mm)
+
+
+@pytest.mark.unit
+def test_tiebreaker_adopts_halo_pad_graze():
+    # R16 shape: 1x1 foreign pad edge 0.44mm off the emitted copper —
+    # halo rasterization trips the gate, exact geometry adopts.
+    ok, margin = _tiebreak(_smd_model(0.65, 1.615, "X2"))
+    assert ok
+    assert margin == pytest.approx(0.44, abs=1e-6)
+
+
+@pytest.mark.unit
+def test_tiebreaker_vetoes_real_touch():
+    # Centerline over foreign pad copper: a real touch, veto stands.
+    ok, margin = _tiebreak(_smd_model(0.65, 0.55, "X2"))
+    assert not ok
+    assert margin == pytest.approx(0.0, abs=1e-9)
+
+
+@pytest.mark.unit
+def test_tiebreaker_vetoes_rule_dirty_graze():
+    # 0.10mm edge gap trips the 0.21 rule: graze, but not DRC-clean.
+    ok, margin = _tiebreak(_smd_model(0.65, 1.275, "X2"))
+    assert not ok
+    assert margin == pytest.approx(0.10, abs=1e-6)
+
+
+def _track_model(y_mm, net="X2", width_mm=0.5):
+    return SimpleNamespace(
+        footprints=(), vias=(), copper_layers=("F.Cu", "B.Cu"),
+        tracks=(Track(start=Point(-1.0, y_mm), end=Point(2.0, y_mm),
+                      width_mm=width_mm, layer="F.Cu",
+                      net_name=net),),
+    )
+
+
+@pytest.mark.unit
+def test_tiebreaker_sees_foreign_tracks():
+    # Parallel 0.5mm foreign track, copper edge gap 0.275: adopts, and
+    # the margin subtracts BOTH half widths (0.65 - 0.125 - 0.25).
+    ok, margin = _tiebreak(_track_model(1.2))
+    assert ok
+    assert margin == pytest.approx(0.275, abs=1e-6)
+    # Same track on the centerline: real touch, veto stands.
+    ok, margin = _tiebreak(_track_model(0.55))
+    assert not ok
+    assert margin == pytest.approx(0.0, abs=1e-9)
+    # Own-net track is excluded: nothing foreign near, margin infinite.
+    ok, margin = _tiebreak(_track_model(0.55, net="X1"))
+    assert ok
+    assert margin == float("inf")
+
+
+def _region_model(x2):
+    poly = (Point(0.0, 0.0), Point(x2, 0.0), Point(x2, 2.0),
+            Point(0.0, 2.0), Point(0.0, 0.0))
+    region = BoardRegion(uuid="r1", polygon=poly, bbox=(0.0, x2, 0.0, 2.0))
+    base = _smd_model(0.65, 1.615, "X2")
+    return SimpleNamespace(footprints=base.footprints, vias=(),
+                           copper_layers=("F.Cu", "B.Cu"),
+                           board_regions=(region,))
+
+
+@pytest.mark.unit
+def test_tiebreaker_vetoes_outside_board():
+    # Halo graze inside a roomy outline: adopts (inside path proceeds).
+    ok, _ = _tiebreak(_region_model(2.0))
+    assert ok
+    # Same copper sticking out past the outline edge: veto stands.
+    ok, _ = _tiebreak(_region_model(0.3))
+    assert not ok

@@ -953,6 +953,168 @@ def _rescue_margin(branches, arc_pieces, grid, model, net_name,
     return min_margin
 
 
+def _emit_inside_board(branches, arc_pieces, grid, model) -> bool:
+    """True when emitted copper stays inside the board outline.
+
+    Unknown outline (no board regions on the model) counts as inside:
+    the cost grid derives its out-of-board blocks from the same
+    regions, so a trip cannot be edge-caused without them. Any
+    unreadable outline fails closed.
+    """
+    try:
+        regions = list(getattr(model, "board_regions", ()) or ())
+    except Exception:
+        return False
+    if not regions:
+        return True
+    try:
+        polys = []
+        for rg in regions:
+            pts = [(float(p.x_mm), float(p.y_mm))
+                   for p in (getattr(rg, "polygon", ()) or ())]
+            if len(pts) >= 3:
+                polys.append(Polygon(pts))
+        if not polys:
+            return False
+        from shapely.ops import unary_union
+        board = unary_union(polys)
+    except Exception:
+        return False
+    try:
+        ox, oy = grid.origin_mm
+        res = grid.resolution_mm
+        if not (res and res > 0):
+            return False
+    except Exception:
+        return False
+    try:
+        for c1, r1, c2, r2, layer in _emitted_segs(branches, arc_pieces):
+            x1, y1 = ox + (c1 + 0.5) * res, oy + (r1 + 0.5) * res
+            x2, y2 = ox + (c2 + 0.5) * res, oy + (r2 + 0.5) * res
+            if not board.covers(LineString([(x1, y1), (x2, y2)])):
+                return False
+    except Exception:
+        return False
+    return True
+
+
+def copper_violate_is_graze(branches, arc_pieces, grid, model, net_name,
+                            track_half_mm: float,
+                            clearance_mm: float) -> tuple:
+    """Second opinion after :func:`fitted_copper_violate` trips.
+
+    The raster overlap gate cannot tell a halo graze from copper on
+    copper: blocked cells carry the full clearance halo, so DRC-clean
+    copper near foreign shapes trips it like a real short. Exact
+    geometry arbitrates here: returns ``(True, margin_mm)`` when every
+    emitted edge clears ``clearance_mm`` against all foreign copper
+    (pads, vias, tracks, arcs, no-tracks keepouts) *and* stays inside
+    the board outline, i.e. the trip was halo rasterization, not
+    copper. Anything else — real touch, keepout/board violation,
+    unreadable geometry, exceptions — returns ``(False, margin)`` and
+    the veto stands. Never invents an adoption: callers only skip the
+    veto, every later adoption check still runs.
+    """
+    try:
+        if not _emit_inside_board(branches, arc_pieces, grid, model):
+            return False, 0.0
+        margin = _rescue_margin(branches, arc_pieces, grid, model,
+                                net_name, track_half_mm)
+    except Exception:
+        return False, 0.0
+    try:
+        rule = float(clearance_mm)
+    except (TypeError, ValueError):
+        return False, 0.0
+    if not math.isfinite(margin):
+        return True, margin
+    if margin >= rule:
+        return True, margin
+    return False, margin
+
+
+def _emit_inside_board(branches, arc_pieces, grid, model) -> bool:
+    """True when all emitted copper stays inside the board outline.
+
+    Unknown outline (no board regions on the model) counts as inside:
+    the cost grid derives its out-of-board blocks from the same
+    regions, so the gate could not have tripped on the edge without
+    them. Any unreadable outline fails closed.
+    """
+    try:
+        regions = list(getattr(model, "board_regions", ()) or ())
+    except Exception:
+        return False
+    if not regions:
+        return True
+    try:
+        polys = []
+        for rg in regions:
+            pts = [(float(p.x_mm), float(p.y_mm))
+                   for p in (getattr(rg, "polygon", ()) or ())]
+            if len(pts) >= 3:
+                polys.append(Polygon(pts))
+        if not polys:
+            return False
+        from shapely.ops import unary_union
+        board = unary_union(polys)
+        ox, oy = grid.origin_mm
+        res = grid.resolution_mm
+        if not (res and res > 0):
+            return False
+    except Exception:
+        return False
+    try:
+        for c1, r1, c2, r2, _ in _emitted_segs(branches, arc_pieces):
+            seg = LineString([(ox + (c1 + 0.5) * res,
+                               oy + (r1 + 0.5) * res),
+                              (ox + (c2 + 0.5) * res,
+                               oy + (r2 + 0.5) * res)])
+            if seg.is_empty:
+                continue
+            if not board.covers(seg):
+                return False
+    except Exception:
+        return False
+    return True
+
+
+def copper_violate_is_graze(branches, arc_pieces, grid, model, net_name,
+                            track_half_mm: float,
+                            clearance_mm: float) -> tuple:
+    """Second opinion after :func:`fitted_copper_violate` trips.
+
+    The raster overlap gate cannot tell a halo graze from copper on
+    copper: blocked cells carry the full clearance halo, so DRC-clean
+    copper near foreign shapes trips it like a real short. Exact
+    geometry arbitrates here: returns ``(True, margin_mm)`` when every
+    emitted edge clears ``clearance_mm`` against all foreign copper
+    (pads, vias, tracks, arcs, no-tracks keepouts) and stays inside the
+    board outline — i.e. the trip was halo rasterization, not copper.
+    Anything else (real touch, keepout/board violation, unreadable
+    geometry, exceptions) returns ``(False, margin)`` and the veto
+    stands. Never invents an adoption: callers only skip the veto,
+    every later adoption check still runs, and kicad DRC arbitrates
+    the final board.
+    """
+    try:
+        if not _emit_inside_board(branches, arc_pieces, grid, model):
+            return False, 0.0
+        margin = _rescue_margin(branches, arc_pieces, grid, model,
+                                net_name, track_half_mm)
+    except Exception:
+        return False, 0.0
+    try:
+        rule = float(clearance_mm)
+    except (TypeError, ValueError):
+        return False, 0.0
+    if not math.isfinite(margin):
+        return True, margin
+    if margin >= rule:
+        return True, margin
+    return False, margin
+
+
 def rescue_eligible(hit_cells, branches, arc_pieces, grid, model, net_name,
                     track_half_mm: float, clearance_mm: float) -> bool:
     """Whether a gate trip is endpoint-local dust the smoothed copper may
