@@ -94,6 +94,21 @@ def _joint_angle_deg(
     return math.degrees(math.acos(cos_a))
 
 
+def _turn_angle_deg(v1: Tuple[float, float], v2: Tuple[float, float],
+                    eps: float = 1e-9) -> float | None:
+    """Turning angle (deg) between raw vectors; None when degenerate.
+
+    Same clamp/acos core as :func:`_joint_angle_deg`, plus length
+    normalization: one helper for every vector-pair joint in the
+    pipeline (waypoints, piece dirs, stub legs).
+    """
+    n1, n2 = math.hypot(*v1), math.hypot(*v2)
+    if n1 <= eps or n2 <= eps:
+        return None
+    cos_a = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)))
+    return math.degrees(math.acos(cos_a))
+
+
 def score_pieces_mm(pieces: Sequence[tuple]) -> Dict[str, float]:
     """Score fitted pieces in mm coords.
 

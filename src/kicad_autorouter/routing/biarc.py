@@ -28,6 +28,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from ..board_model import sample_circular_arc
 from .smooth import _blocked_footprint_hit, _footprint_clear
+from .swoop import _joint_angle_deg
 
 # Piece kinds in grid-float coordinates, layer-tagged:
 # ("seg", c1, r1, c2, r2, layer), ("arc", cs, rs, cm, rm, ce, re, layer),
@@ -588,8 +589,7 @@ def _chain_joints_ok(
             return False
         checks.append((((nxt[0] - b[0]) / n, (nxt[1] - b[1]) / n), t_end))
     for leg, tangent in checks:
-        cos_a = max(-1.0, min(1.0, leg[0] * tangent[0] + leg[1] * tangent[1]))
-        if math.degrees(math.acos(cos_a)) > max_deg:
+        if (_joint_angle_deg(leg, tangent) or 0.0) > max_deg:
             return False
     return True
 

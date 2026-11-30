@@ -28,6 +28,7 @@ from .smooth_core import (
     _footprint_clear,
     _line_walkable,
 )
+from .swoop import _turn_angle_deg
 
 # Pads need at least this length/width aspect to own an exit axis; rounder
 # pads keep legacy behavior (crowded-sibling stubs only).
@@ -200,11 +201,8 @@ def _end_kinked(branch, end_idx: int,
             break
         v1 = (float(b[0]) - float(a[0]), float(b[1]) - float(a[1]))
         v2 = (float(c[0]) - float(b[0]), float(c[1]) - float(b[1]))
-        n1, n2 = math.hypot(*v1), math.hypot(*v2)
-        if n1 <= 1e-9 or n2 <= 1e-9:
-            continue
-        cos_a = (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)
-        if math.degrees(math.acos(max(-1.0, min(1.0, cos_a)))) >= min_deg:
+        ang = _turn_angle_deg(v1, v2)
+        if ang is not None and ang >= min_deg:
             return True
     return False
 

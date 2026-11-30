@@ -65,7 +65,7 @@ from .stage_chunks import (
 )
 from .stage_grid import _tht_sites_by_net, _width_cells
 from .stitch import _region_masks as _board_region_masks
-from .swoop import _joint_angle_deg, _TRAP_JOINT_DEG, score_result_pieces
+from .swoop import _joint_angle_deg, _TRAP_JOINT_DEG, _turn_angle_deg, score_result_pieces
 from .viajog import _piece_dirs
 from .verify import fitted_copper_violate, fitted_pieces_violate
 
@@ -221,12 +221,8 @@ def _waypoint_angles(branch_xy: List[Tuple[float, float]]) -> List[float]:
         cx, cy = branch_xy[k + 1]
         ux, uy = bx - ax, by - ay
         vx, vy = cx - bx, cy - by
-        nu, nv = math.hypot(ux, uy), math.hypot(vx, vy)
-        if nu <= 1e-12 or nv <= 1e-12:
-            angs.append(0.0)
-            continue
-        cos_a = max(-1.0, min(1.0, (ux * vx + uy * vy) / (nu * nv)))
-        angs.append(math.degrees(math.acos(cos_a)))
+        ang = _turn_angle_deg((ux, uy), (vx, vy), eps=1e-12)
+        angs.append(0.0 if ang is None else ang)
     return angs
 
 

@@ -57,7 +57,7 @@ from .smooth import (
     resolve_config as resolve_smooth_config,
 )
 from .stitch import _region_masks as _board_region_masks
-from .swoop import _SHARP_JOINT_DEG, score_result_pieces
+from .swoop import _SHARP_JOINT_DEG, _turn_angle_deg, score_result_pieces
 from .verify import fitted_pieces_violate, gate_touch_margin, share_group_key
 
 
@@ -90,12 +90,8 @@ def _emitted_sharps(route, res_mm: float) -> int:
                 v2 = (float(c[0]) - float(b[0]), float(c[1]) - float(b[1]))
             except (TypeError, ValueError, IndexError):
                 continue
-            n1, n2 = math.hypot(*v1), math.hypot(*v2)
-            if n1 <= 1e-9 or n2 <= 1e-9:
-                continue
-            cos_a = (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)
-            if math.degrees(math.acos(max(-1.0, min(1.0, cos_a)))) >= float(
-                    _SHARP_JOINT_DEG):
+            ang = _turn_angle_deg(v1, v2)
+            if ang is not None and ang >= float(_SHARP_JOINT_DEG):
                 total += 1
     return total
 
