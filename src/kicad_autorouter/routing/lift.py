@@ -881,15 +881,16 @@ def _span_attempt(
     tolerance: float,
     max_dist_mm: float,
 ) -> Tuple[str, Optional[NetRouteResult], float]:
-    """One span, largest-tent-first: ``(status, cand, subsharp_near)``.
+    """One span, untented-collapse-first: ``(status, cand, subsharp_near)``.
 
-    Bows the window outward along its mean exterior (both chord
-    normals when the window has no net direction), refits through the
-    widened biarc gate, and adopts only when the local sub-sharp
-    wiggle count strictly drops, the refit leaves no more pieces than
-    it found, the fitted copper is gate-clean and within the wire
-    cap, and no net-wide new sharps appear.
-    Returns ``(status, cand, subsharp_near, subsharp_before)``.
+    Tries the window as routed first (dust runs collapse without the
+    room a tent needs), then bows the window outward along its mean
+    exterior (both chord normals when the window has no net
+    direction). Each candidate refits through the biarc gate and
+    adopts only when the local sub-sharp wiggle count strictly drops,
+    the refit leaves no more pieces than it found, the fitted copper
+    is gate-clean and within the wire cap, and no net-wide new sharps
+    appear. Returns ``(status, cand, subsharp_near, subsharp_before)``.
     """
     branches = _branch_paths(current)
     bi = span["branch"]
@@ -949,6 +950,20 @@ def _span_attempt(
                                     gate["soft_mask"])
     fit_cfg = resolve_smooth_config(
         float(params.smooth_effort), params)
+    # Untented collapse first for dusty windows: tenting stretches
+    # sub-floor legs past the refit floor (killing the dust the
+    # collapse would eat) and spends room the chord does not need.
+    # Same adoption bar as the tented attempts below; tenting follows
+    # on veto. Non-dusty windows skip this: the route-time smoother
+    # already refit that exact copper.
+    leg_floor = (max(float(fit_cfg["min_leg_mm"]),
+                     float(LIFT_MIN_LEG_MM)) / res_mm
+                 if res_mm > 0 else 0.0)
+    dusty = any(
+        math.hypot(win_xy[k + 1][0] - win_xy[k][0],
+                   win_xy[k + 1][1] - win_xy[k][1]) < leg_floor
+        for k in range(len(win_xy) - 1))
+    attempt_dirs = ([None] if dusty else []) + directions
     wire_before = float(getattr(current, "wire_mm", math.inf))
     try:
         _scored_before = score_result_pieces(current, res_mm)
@@ -962,10 +977,15 @@ def _span_attempt(
     corridor, clearance_radius = gate["corridor"], gate["clearance_radius"]
     wide_corridor = (max(max(0, corridor), max(0, clearance_radius))
                      + _SPAN_CORRIDOR_BONUS)
-    for direction in directions:
-        for dist in steps:
-            moved_mm, changed = _span_tent(
-                branch_mm, i, j, direction, dist, LIFT_BLEND_MM, frozen)
+    for direction in attempt_dirs:
+        for dist in ([0.0] if direction is None else steps):
+            if direction is None:
+                # Untented collapse: refit the window as routed (the
+                # dust collapse needs no tented room).
+                moved_mm, changed = branch_mm, set(range(i, j + 1))
+            else:
+                moved_mm, changed = _span_tent(
+                    branch_mm, i, j, direction, dist, LIFT_BLEND_MM, frozen)
             if not changed:
                 continue
             moved_cells = _mm_to_cells(moved_mm, origin, res_mm)
