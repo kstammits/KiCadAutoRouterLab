@@ -375,11 +375,25 @@ class TestStubPreservesVias:
     def test_same_cell_via_survives_stub(self):
         model = self._row_model_thru()
         pc, pr = _cell(5, 5)
-        # Diagonal exit with a same-cell via hop inside the stub span.
-        branch = [(pc, pr, 0), (pc + 2, pr + 2, 0), (pc + 2, pr + 2, 1),
+        # Diagonal exit with a same-cell via hop inside the stub span
+        # (Manhattan 10) but clear of the pad: the strip must keep
+        # both layers, and the stubbed exit leaves for good.
+        branch = [(pc, pr, 0), (pc + 5, pr + 5, 0), (pc + 5, pr + 5, 1),
                   (pc + 15, pr + 15, 1), (pc + 40, pr + 40, 1)]
         out, pinned = _stub_call(model, [branch])
         assert out is not None and pinned
         layers_at_via = [w[2] for w in out[0]
-                         if (w[0], w[1]) == (pc + 2, pr + 2)]
+                         if (w[0], w[1]) == (pc + 5, pr + 5)]
         assert sorted(layers_at_via) == [0, 1]
+
+    def test_doubling_back_stub_skipped(self):
+        # O3 left-pad class: the span strip's via-keep preserves a hop
+        # a few cells from the pad, so the stubbed exit returns onto
+        # its own pad (pad->stub->pad hairpin the pull would freeze
+        # in). No stub: the legacy exit stands.
+        model = self._row_model_thru()
+        pc, pr = _cell(5, 5)
+        branch = [(pc, pr, 0), (pc + 2, pr + 2, 0), (pc + 2, pr + 2, 1),
+                  (pc + 15, pr + 15, 1), (pc + 40, pr + 40, 1)]
+        out, pinned = _stub_call(model, [branch])
+        assert out is None and pinned == set()

@@ -119,6 +119,33 @@ def _route_exit_dir(branch, end_idx: int,
     return None
 
 
+def _stub_doubles_back(pad, stub_end, nxt, frac: float = 0.5) -> bool:
+    """True when a stubbed exit folds back onto its pad.
+
+    Measures the closest approach of the pad to the return leg
+    (stub end -> next kept waypoint): under ``frac`` of the stub
+    length, the return undoes the stub's excursion — the
+    pad->stub->pad hairpin the pull then freezes in. Checked on the
+    stripped geometry, not the stub direction: the span strip's
+    via-keep can preserve a waypoint a few cells from the pad, so a
+    well-aimed stub can still return through a kept neighbor.
+    """
+    sl = math.hypot(stub_end[0] - pad[0], stub_end[1] - pad[1])
+    if sl <= 1e-9:
+        return False
+    rx = nxt[0] - stub_end[0]
+    ry = nxt[1] - stub_end[1]
+    rl = math.hypot(rx, ry)
+    if rl <= 1e-9:
+        return True
+    t = ((pad[0] - stub_end[0]) * rx
+         + (pad[1] - stub_end[1]) * ry) / (rl * rl)
+    t = max(0.0, min(1.0, t))
+    md = math.hypot(stub_end[0] + rx * t - pad[0],
+                    stub_end[1] + ry * t - pad[1])
+    return md < frac * sl
+
+
 def _row_dir_mm(pad, mates) -> Optional[Tuple[float, float]]:
     """Unit vector along the pad row: pad to nearest same-footprint mate.
 
@@ -502,7 +529,7 @@ def tangent_exit_stubs(
                             and _layers[_k + 1] != _ln)):
                     _via_cells.add((int(_w[0]), int(_w[1]), int(_ln)))
             if end_idx == 0:
-                new_branch = [(ec, er, el), (ex, ey, el)] + [
+                _cand = [(ec, er, el), (ex, ey, el)] + [
                     w for w in new_branch[1:]
                     if tuple(w[:2]) in pinned
                     or tuple(w[:2]) in extra_pinned
@@ -511,7 +538,7 @@ def tangent_exit_stubs(
                     or (int(w[0]), int(w[1]), int(w[2])) in _via_cells
                 ]
             else:
-                new_branch = [
+                _cand = [
                     w for w in new_branch[:-1]
                     if tuple(w[:2]) in pinned
                     or tuple(w[:2]) in extra_pinned
@@ -519,6 +546,22 @@ def tangent_exit_stubs(
                     or w == new_branch[0]
                     or (int(w[0]), int(w[1]), int(w[2])) in _via_cells
                 ] + [(ex, ey, el), (ec, er, el)]
+            if len(_cand) >= 3:
+                _nxt = _cand[2] if end_idx == 0 else _cand[-3]
+                _nd = abs(int(_nxt[0]) - ec) + abs(int(_nxt[1]) - er)
+                if _nd <= keep_radius and _stub_doubles_back(
+                        (ec, er), (ex, ey),
+                        (int(_nxt[0]), int(_nxt[1]))):
+                    # Strip-forced return inside the span that approaches
+                    # the pad: the via-keep, a pinned cell, or a tiny
+                    # branch preserved a neighbor the return must pass
+                    # through, so the stubbed exit folds back on itself.
+                    # That hairpin is what the pull freezes in, so keep
+                    # the legacy exit instead. Returns beyond the span
+                    # are ordinary copper: the rung smooths them and the
+                    # adopt gate verifies.
+                    continue
+            new_branch = _cand
             extra_pinned.add((ex, ey))
             placed[(ex, ey)] = keep_radius
         new_branches.append(new_branch)

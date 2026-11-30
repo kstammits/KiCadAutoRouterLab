@@ -20,6 +20,7 @@ from kicad_autorouter.board_model import (
 )
 from kicad_autorouter.routing.tangent import (
     _pad_axis_mm,
+    _stub_doubles_back,
     tangent_exit_stubs,
 )
 from tests.helpers import make_fp
@@ -173,6 +174,15 @@ class TestTangentStubs:
         assert all(ey == ar for _, ey in pinned)
         xs = sorted(ex for ex, _ in pinned)
         assert ac < xs[0] < xs[1] < bc
+
+    def test_stub_doubling_back_geometry(self):
+        # O3 numbers (cells): 9-cell stub, return through a kept
+        # waypoint 4 from the pad, closest approach 3.5 < 4.5.
+        assert _stub_doubles_back((1664, 960), (1663, 951), (1668, 960))
+        # Clean orthogonal exit: return starts 9 out and leaves.
+        assert not _stub_doubles_back((0, 0), (0, 9), (20, 9))
+        # Degenerate legs never veto.
+        assert not _stub_doubles_back((0, 0), (0, 0), (5, 5))
 
     def test_conflicting_stubs_single_winner(self):
         # Close pads, U-branch: the second stub would land inside the
