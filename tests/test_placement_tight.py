@@ -8,6 +8,8 @@ import math
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.board_model import BoardModel, Point, apply_deltas
 from kicad_autorouter.placement import PlacementParams, run_placement
 

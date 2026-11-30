@@ -18,7 +18,7 @@ from debug_grids import (  # noqa: E402
     _secondary_to_debug,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.structural, pytest.mark.unit]
 
 
 def _grid(layers=("F.Cu", "B.Cu"), h=32, w=48, res=0.1):

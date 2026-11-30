@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.board_model import Point, Zone, board_model
 from kicad_autorouter.io import add_footprint_to_tree
 from kicad_autorouter.routing.pipeline import RoutingParams, route_nets

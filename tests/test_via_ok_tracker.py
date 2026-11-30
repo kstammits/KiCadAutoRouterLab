@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.routing.router_via import (
     ViaOkTracker,
     build_via_ok_mask,

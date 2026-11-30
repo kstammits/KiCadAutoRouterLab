@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.routing.params import RoutingParams
 from kicad_autorouter.routing.viajog import (
     _branch_jogs,

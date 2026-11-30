@@ -9,6 +9,8 @@ library footprint id.
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.placement.model import _collect_pad_nodes
 
 from .helpers import make_board, make_fp

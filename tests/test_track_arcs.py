@@ -17,7 +17,7 @@ from kicad_autorouter.sexpr import SExpr
 from kicad_autorouter.svg_render import render_board_svg
 
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.behavioral, pytest.mark.unit]
 
 
 def _arc_node(start, mid, end, width, layer, net):

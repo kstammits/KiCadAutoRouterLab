@@ -9,6 +9,8 @@ trials.
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 import kicad_autorouter.routing.pipeline as pipeline
 from kicad_autorouter.routing.flow import (
     apply_polished,

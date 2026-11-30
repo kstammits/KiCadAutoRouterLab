@@ -14,6 +14,8 @@ import math
 import numpy as np
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.routing.biarc import _arc_walkable
 from kicad_autorouter.routing.lift import _hop_frozen
 from kicad_autorouter.routing.smooth_pass import _split_runs, fit_branch_runs

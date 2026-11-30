@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ui"))
 
 import server  # noqa: E402

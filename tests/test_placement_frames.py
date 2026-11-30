@@ -2,6 +2,8 @@
 
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.board_model import BoardModel, BoardRegion
 from kicad_autorouter.placement import (
     FRAME_ANGLE_DECIMALS,

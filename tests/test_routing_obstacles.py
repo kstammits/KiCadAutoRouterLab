@@ -23,7 +23,7 @@ from kicad_autorouter.routing.obstacles import (
 from .helpers import make_fp as make_test_fp
 
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.structural, pytest.mark.unit]
 
 
 class TestCourtyardBlocking:

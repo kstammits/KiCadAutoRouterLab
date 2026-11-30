@@ -19,7 +19,7 @@ from kicad_autorouter.routing.verify import (
 )
 
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.behavioral, pytest.mark.unit]
 
 
 class _Grid:

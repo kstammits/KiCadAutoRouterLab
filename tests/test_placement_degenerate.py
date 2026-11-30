@@ -35,7 +35,7 @@ from kicad_autorouter.placement.model import (
 from .helpers import make_board, make_fp, make_rect_courtyard
 
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.behavioral, pytest.mark.unit]
 
 
 def _dots_courtyard():

@@ -25,7 +25,7 @@ from kicad_autorouter.routing.tangent import (
 )
 from tests.helpers import make_fp
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.structural, pytest.mark.unit]
 
 RES = 0.1
 

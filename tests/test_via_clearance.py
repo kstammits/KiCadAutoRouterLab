@@ -2,6 +2,8 @@
 
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.routing.pad_geom import via_halo_radius_cells
 from kicad_autorouter.routing.params import RoutingParams
 

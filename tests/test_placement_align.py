@@ -29,7 +29,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 MINIMAL_PCB = FIXTURES / "minimal.kicad_pcb"
 
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.structural, pytest.mark.unit]
 
 
 def _model(fps, ghosts=()):

@@ -11,6 +11,8 @@ import math
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.placement.params import PlacementParams
 from kicad_autorouter.routing.pipeline import RoutingParams
 

@@ -27,7 +27,7 @@ from .helpers import make_fp, overlap_area
 EDGE = 30.0
 
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.structural, pytest.mark.unit]
 
 
 def _board(fps):

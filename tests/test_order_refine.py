@@ -32,7 +32,7 @@ CORNERS = {
 }
 
 
-pytestmark = pytest.mark.minimal
+pytestmark = [pytest.mark.behavioral, pytest.mark.minimal]
 
 
 def _xcross_model():

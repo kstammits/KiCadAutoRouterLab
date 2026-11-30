@@ -16,6 +16,8 @@ import time
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.routing.grid import create_grid_from_model, board_to_grid
 from kicad_autorouter.routing.obstacles import (
     build_occupancy_grid,

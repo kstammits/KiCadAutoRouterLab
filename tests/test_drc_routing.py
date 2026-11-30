@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.sexpr import parse_file, to_sexpr
 from kicad_autorouter.board_model import (
     BoardModel,

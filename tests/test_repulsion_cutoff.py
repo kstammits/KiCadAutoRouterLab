@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.placement.force import (
     _pad_repulsion,
     _repulsion_cutoff_mm,

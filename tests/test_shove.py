@@ -10,6 +10,8 @@ signal-owned walls are never victims.
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.board_model import board_model
 from kicad_autorouter.routing.pipeline import route_nets
 from kicad_autorouter.routing.shove import (

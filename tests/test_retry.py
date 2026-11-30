@@ -9,6 +9,8 @@ exercises all three stages for real.
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.routing.retry import route_with_retry
 from kicad_autorouter.routing.router import RoutingCancelled
 

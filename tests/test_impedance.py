@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.structural
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ui"))
 
 from kicad_autorouter.board_model import (

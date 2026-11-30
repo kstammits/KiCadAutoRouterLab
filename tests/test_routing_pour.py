@@ -11,6 +11,8 @@
 import numpy as np
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.board_model import NetConnection
 from kicad_autorouter.routing.grid import create_grid_from_model
 from kicad_autorouter.routing.obstacles import POUR, build_occupancy_grid

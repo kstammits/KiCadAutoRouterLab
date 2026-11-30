@@ -12,6 +12,8 @@
 import numpy as np
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from pathlib import Path
 
 from dataclasses import replace

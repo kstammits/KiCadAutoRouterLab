@@ -15,7 +15,7 @@ from kicad_autorouter.strategy import (
 )
 
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.behavioral, pytest.mark.unit]
 
 
 def test_infer_table():

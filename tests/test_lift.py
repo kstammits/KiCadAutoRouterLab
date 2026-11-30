@@ -13,6 +13,8 @@ import math
 
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.routing.lift import (
     _branch_kink_max,
     _lift_window,

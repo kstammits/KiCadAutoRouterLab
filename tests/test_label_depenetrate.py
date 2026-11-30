@@ -15,6 +15,8 @@ import math
 
 import numpy as np
 import pytest
+
+pytestmark = pytest.mark.structural
 from shapely.geometry import LineString, Polygon
 
 from kicad_autorouter.board_model import Footprint, Point, SilkSegment

@@ -32,7 +32,7 @@ from kicad_autorouter.placement import (
 from .helpers import make_fp, overlap_area
 
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.behavioral, pytest.mark.unit]
 
 
 def _two_part_board(layer_b: str = "F.Cu", tht_b: bool = False, shared_net: bool = False):

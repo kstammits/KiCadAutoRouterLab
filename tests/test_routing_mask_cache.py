@@ -10,6 +10,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.board_model import ArcTrack, Point, Track, board_model
 from kicad_autorouter.routing.grid import RoutingGrid, create_grid_from_model
 from kicad_autorouter.routing.obstacles import (

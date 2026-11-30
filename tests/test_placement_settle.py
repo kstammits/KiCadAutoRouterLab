@@ -21,6 +21,8 @@ Pinned contract (see PlacementProposal.stop_reason):
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.board_model import BoardModel, Point
 from kicad_autorouter.placement import PlacementParams, run_placement
 

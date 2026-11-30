@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.board_model import (
     BoardModel,
     BoardRegion,

@@ -23,7 +23,7 @@ from kicad_autorouter.routing.router import (
 )
 
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.structural, pytest.mark.unit]
 
 
 def _grid(w=80, h=40):

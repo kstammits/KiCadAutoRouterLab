@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.routing.swoop import (
     _arc_tangent,
     _iter_copper_joints,

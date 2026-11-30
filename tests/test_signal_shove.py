@@ -13,6 +13,8 @@ victims; nothing severable leaves the board untouched.
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.board_model import NetConnection, board_model
 from kicad_autorouter.routing.pipeline import route_nets
 from kicad_autorouter.routing.retry import route_with_retry

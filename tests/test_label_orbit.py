@@ -12,6 +12,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.structural
 from shapely.geometry import Polygon
 from shapely.geometry import Point as ShapelyPoint
 

@@ -31,7 +31,7 @@ from kicad_autorouter.routing.obstacles import (
 from kicad_autorouter.routing.router import SECONDARY_BLOCKED
 from tests.helpers import make_fp
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.structural, pytest.mark.unit]
 
 
 def _pad(x, y, w, h, shape="oval", angle=0.0, net="B",

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.board_model import board_model
 from kicad_autorouter.routing.grid import create_grid_from_model
 from kicad_autorouter.routing.obstacle_costs import CONGESTION_HALO

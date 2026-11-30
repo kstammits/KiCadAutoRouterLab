@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from dataclasses import replace
 
 from kicad_autorouter import board_model as bm

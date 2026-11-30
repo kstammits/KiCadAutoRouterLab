@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.io import (
     find_footprint,
     find_footprint_by_uuid,

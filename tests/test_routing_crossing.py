@@ -44,7 +44,7 @@ CORNERS = {
 }
 
 
-pytestmark = pytest.mark.minimal
+pytestmark = [pytest.mark.behavioral, pytest.mark.minimal]
 
 
 def _corner_resistor(ref: str, uuid: str, x_mm: float, y_mm: float,

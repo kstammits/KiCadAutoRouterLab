@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.board_model import ArcTrack, BoardModel, Footprint, Pad, Point, board_model, commit_placement
 from kicad_autorouter.board_model import _net_name as _net_name_from_node
 from kicad_autorouter.io import copper_counts_by_net, rip_up_nets

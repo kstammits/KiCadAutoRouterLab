@@ -5,6 +5,8 @@ import math
 import numpy as np
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.board_model import board_model
 from kicad_autorouter.io import add_footprint_to_tree
 from kicad_autorouter.routing.output import routes_to_tracks_vias

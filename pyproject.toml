@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kicad-autorouter"
-version = "0.5.10"
+version = "0.5.11"
 license = {text = "GPL-3.0-or-later"}
 description = "KiCad autorouter: force-spring placement and grid routing for .kicad_pcb boards"
 readme = "README.md"
@@ -41,6 +41,8 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 markers = [
+    "behavioral: Product-contract tests (default loop) - placement/routing/server/io outcomes",
+    "structural: Implementation-detail pins (opt-in archive) - geometry helpers, gate tables, caches",
     "unit: Fast tests (<5s) - synthetic or small fixtures, no kicad-cli, no server",
     "params: PlacementParams validation/serialization",
     "physics: MST force-spring simulation (requires nets)",
@@ -49,5 +51,7 @@ markers = [
     "regression: Bug fix verification",
     "minimal: Uses minimal.kicad_pcb fixture (4 footprints, no nets)",
     "dccf: Uses DCCF.sved.kicad_pcb fixture (97 footprints, 59 nets)",
+    "tube111: Uses tube111.kicad_pcb fixture (1.4MB panels; extended/nightly only)",
+    "needs_cli: Requires the kicad-cli binary (skips when absent)",
     "slow: Tests taking >3s (excluded from the fast loop)",
 ]

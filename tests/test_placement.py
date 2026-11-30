@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.board_model import (
     BoardModel,
     BoardRegion,
@@ -35,7 +37,6 @@ from kicad_autorouter.sexpr import parse_file
 from .helpers import make_fp as make_test_fp
 
 FIXTURES = Path(__file__).parent / "fixtures"
-TUBE111_PCB = FIXTURES / "tube111.kicad_pcb"
 GHOST_TEST_PCB = FIXTURES / "ghost_test.kicad_pcb"
 
 

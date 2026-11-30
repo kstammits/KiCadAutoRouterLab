@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.routing.params import RoutingParams
 from kicad_autorouter.routing.reflow import (
     _shape_better,

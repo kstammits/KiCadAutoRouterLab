@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ui.handlers import nets as nets_h  # noqa: E402

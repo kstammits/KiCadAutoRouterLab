@@ -1,9 +1,9 @@
 """Tests for routing grid creation and coordinate transforms."""
 
 import pytest
-import numpy as np
 
-from kicad_autorouter.board_model import board_model
+pytestmark = pytest.mark.structural
+
 from kicad_autorouter.routing.grid import (
     RoutingGrid,
     create_grid_from_model,
@@ -11,15 +11,6 @@ from kicad_autorouter.routing.grid import (
     grid_to_board,
     grid_segment_to_board,
 )
-from kicad_autorouter.sexpr import parse_file
-
-FIXTURES = __import__("pathlib").Path(__file__).parent / "fixtures"
-TUBE111_PCB = FIXTURES / "tube111.kicad_pcb"
-
-
-@pytest.fixture(scope="module")
-def tube111_model():
-    return board_model(parse_file(TUBE111_PCB))
 
 
 @pytest.mark.minimal

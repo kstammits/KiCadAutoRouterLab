@@ -37,7 +37,7 @@ TUBE111_PCB = Path(__file__).parent / "fixtures" / "tube111.kicad_pcb"
 MINIMAL_PCB = Path(__file__).parent / "fixtures" / "minimal.kicad_pcb"
 
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.behavioral, pytest.mark.unit]
 
 
 def _rect_cuts(x0, y0, x1, y1):

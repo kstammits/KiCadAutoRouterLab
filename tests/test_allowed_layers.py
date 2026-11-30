@@ -21,7 +21,7 @@ from .helpers import make_fp
 FIXTURES = Path("tests/fixtures")
 
 
-pytestmark = pytest.mark.minimal
+pytestmark = [pytest.mark.behavioral, pytest.mark.minimal]
 
 
 def _two_pad_net(layer="F.Cu", net="AL1"):

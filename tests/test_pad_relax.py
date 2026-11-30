@@ -11,7 +11,7 @@ from kicad_autorouter.routing.params import RoutingParams
 
 from .helpers import zeros_plane as _clear
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.structural, pytest.mark.unit]
 
 
 def test_pad_entry_relax_rounds_terminal_nub():

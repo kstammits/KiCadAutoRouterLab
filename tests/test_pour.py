@@ -8,6 +8,8 @@ add-back + min_thickness sliver removal, then 4-connectivity components.
 import numpy as np
 import pytest
 
+
+pytestmark = pytest.mark.structural
 from kicad_autorouter.board_model import (
     BoardModel,
     Footprint,

@@ -54,7 +54,7 @@ FOUR_LAYER = """(kicad_pcb
 )"""
 
 
-pytestmark = pytest.mark.minimal
+pytestmark = [pytest.mark.behavioral, pytest.mark.minimal]
 
 
 def test_collapse_removes_inner_copper():

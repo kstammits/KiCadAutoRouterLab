@@ -26,7 +26,7 @@ from kicad_autorouter.sexpr import to_sexpr
 
 from tests.helpers import make_fp
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.behavioral, pytest.mark.unit]
 
 DUMMY = "__UNNETTED__mp-uuid-1.1#0"
 

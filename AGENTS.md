@@ -26,14 +26,17 @@ browser workflow UI.
 
 - Server: `./start_server.sh [port]` (default 8000).
 - Tests: `.venv/bin/python -m pytest tests/ -q` (always `.venv` — system
-  `python` lacks deps and fails at collection). Fast loop:
-  `-m "minimal or unit or (dccf and not slow)"`.
+  `python` lacks deps and fails at collection). Tiers:
+  fast ` -m "behavioral and not slow and not tube111"` (default loop,
+  incl. fast DCCF subset); extended `-m "behavioral"` (pre-push);
+  structural `-m structural` (opt-in impl-detail archive);
+  nightly = everything (`slow` + `tube111` + `needs_cli`).
   Deps are pinned in `requirements-lock.txt`; re-freeze from a clean
   green venv when bumping.
 - Docs: `./scripts/regen_docs.sh [gen_manual args]` rebuilds the manual
   (`--check` asserts examples without writing).
 - JS syntax: `./scripts/check_js.sh` (`node --check` all `ui/app-*.js`).
-- Markers: `unit params physics cli server regression minimal dccf slow`.
+- Markers: `behavioral structural unit params physics cli server regression minimal dccf tube111 needs_cli slow`.
 - Cleanup: `scripts/clean.sh [--all]` (gitignored scratch only).
 
 ## Conventions

@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.behavioral
 from kicad_autorouter.board_model import NetConnection, Point, Via, board_model
 from kicad_autorouter.routing.output import apply_routes_to_tree
 from kicad_autorouter.routing.pipeline import (
