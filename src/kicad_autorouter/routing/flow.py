@@ -11,8 +11,11 @@ Placement: this is recovery-layer orchestration, like :mod:`routing.retry`
 — it may import the retry service, and nothing in the engine core
 (``pipeline``, ``route_raw``, ``router``, ``refine``, ``finish_routes``,
 ``output``) may import it back. Callers enter only through
-:func:`run_product_flow` (or :func:`apply_polished` for a standalone
-polish pass). No printing here: progress flows through the callbacks,
+:func:`run_product_flow` (route the board, end to end) or
+:func:`polish_board` (re-smooth already-routed copper, e.g. the UI
+Polish button). The shaping stages (reflow, viajog, lift, polish
+writeback) are private to this module and the pipeline — never user
+entry points. No printing here: progress flows through the callbacks,
 outcomes ride the returned result plus the info dict; callers log.
 """
 
@@ -153,6 +156,17 @@ def apply_polished(
         tht_sites=_tht_sites_by_net(model, routing_grid),
         extra_power=tuple(extra_power_nets),
     )
+    # Commit through the final-copper audit: revert any net whose new
+    # copper splits or shorts (restores its incoming routes/copper).
+    from .verify import commit_shaped_copper
+    tree, changed, _reverted = commit_shaped_copper(
+        result.pcb_tree, stored, new_results, changed, common,
+        routing_grid, protected=set(protected_nets or ()))
+    if _reverted:
+        try:
+            report["short_reverts"] = _reverted
+        except Exception:
+            pass
     old_tracks, old_vias, old_arcs = routes_to_tracks_vias(
         {n: stored[n] for n in changed}, routing_grid, **common)
     new_tracks, new_vias, new_arcs = routes_to_tracks_vias(
@@ -165,6 +179,10 @@ def apply_polished(
         float(getattr(new_results[n], "wire_mm", 0.0) or 0.0)
         - float(getattr(stored[n], "wire_mm", 0.0) or 0.0)
         for n in changed)
+    fixed_results = dict(new_results)
+    for n in _reverted:
+        if n in stored:
+            fixed_results[n] = stored[n]
     out = replace(
         result,
         tracks_added=int(getattr(result, "tracks_added", 0) or 0)
@@ -176,7 +194,7 @@ def apply_polished(
         total_wire_mm=float(getattr(result, "total_wire_mm", 0.0) or 0.0)
         + wire_delta,
         pcb_tree=tree,
-        net_routes=dict(new_results),
+        net_routes=fixed_results,
     )
     # Carry non-field stage reports (reflow_report et al.) across the
     # replace — harnesses read them for feature capture.
@@ -192,9 +210,75 @@ def apply_polished(
         pass
     return PolishWriteback(
         tree=tree, tracks=new_tracks, vias=new_vias, arcs=new_arcs,
-        results=dict(new_results), report=report,
+        results=fixed_results, report=report,
         changed=changed, result=out,
     )
+
+
+def polish_board(
+    tree,
+    net_routes: dict,
+    width_map: dict,
+    params: RoutingParams,
+    todo,
+    *,
+    protected_nets: Collection[str] = (),
+    extra_power_nets: Collection[str] = (),
+    effort: Optional[float] = None,
+    progress_cb=None,  # fn(net, done, total) — best-effort
+    should_cancel=None,  # fn() -> bool — cooperative cancel
+) -> Tuple[object, dict]:
+    """Re-smooth already-routed copper (e.g. the UI Polish button).
+
+    The single entry point for standalone polishing: never call the
+    shaping stages directly. Runs the shared writeback over ``todo``,
+    then the final-copper audit (splits/shorts fail loudly);
+    keep-only-if-better plus revert-dirty mean the input copper is
+    never worsened. Returns ``(result, info)`` where ``result`` is a
+    minimal :class:`RoutingResult`-shaped carrier (tallies unused) and
+    ``info`` carries ``polish_report`` / ``polish_changed`` /
+    ``connectivity_splits`` / ``copper_shorts`` / ``failed_reasons``.
+    """
+    info: dict = {
+        "polish_report": None,
+        "polish_changed": [],
+        "polish_writeback": None,
+        "connectivity_splits": {},
+        "copper_shorts": {},
+    }
+    synth = RoutingResult(
+        tracks_added=0, vias_added=0, arcs_added=0,
+        total_wire_mm=0.0,
+        nets_routed=0, nets_failed=0, drc_clean=True,
+        drc_violations=0,
+        pcb_tree=tree, net_routes=dict(net_routes),
+        width_map=dict(width_map or {}),
+    )
+    model = board_model(tree)
+    routing_grid = create_grid_from_model(model)
+    run_effort = (params.smooth_effort if effort is None
+                  else float(effort))
+    wb = apply_polished(
+        synth, routing_grid, params, list(todo or []),
+        protected_nets=tuple(protected_nets or ()),
+        extra_power_nets=tuple(extra_power_nets or ()),
+        effort=run_effort, progress_cb=progress_cb,
+        should_cancel=should_cancel,
+    )
+    info["polish_report"] = wb.report
+    info["polish_changed"] = list(wb.changed)
+    info["polish_writeback"] = wb
+    try:
+        from .verify import audit_routed_tree
+        _audit = audit_routed_tree(
+            wb.result.pcb_tree, wb.result.net_routes or {})
+        info["connectivity_splits"] = dict(
+            _audit.get("connectivity_splits", {}))
+        info["copper_shorts"] = dict(_audit.get("copper_shorts", {}))
+        info["failed_reasons"] = dict(_audit.get("failed_reasons", {}))
+    except Exception:
+        pass
+    return wb.result, info
 
 
 def run_product_flow(
@@ -323,4 +407,49 @@ def run_product_flow(
     else:
         info["polish_report"] = None
         info["polish_changed"] = []
+    # Final-copper sign-off: per-region connectivity + shorts over the
+    # shipped tree (one shared helper, also used after shaping stages).
+    # Split/shorted nets fail loudly; copper stays in the tree for review.
+    info["connectivity_splits"] = {}
+    info["copper_shorts"] = {}
+    # Recorded stage snapshots (opt-in via record_stage_trees), plus the
+    # final tree, for before/after review without re-running.
+    if bool(getattr(params, "record_stage_trees", False)):
+        try:
+            _snaps = dict(getattr(result, "stage_trees", None) or {})
+        except Exception:
+            _snaps = {}
+        if result is not None and getattr(result, "pcb_tree", None) is not None:
+            _snaps["polished"] = result.pcb_tree
+        info["stage_trees"] = _snaps
+    try:
+        if (result is not None and getattr(result, "pcb_tree", None)
+                is not None and getattr(result, "net_routes", None)):
+            from .verify import audit_routed_tree
+            _audit = audit_routed_tree(result.pcb_tree,
+                                       result.net_routes)
+            info["connectivity_splits"] = dict(
+                _audit.get("connectivity_splits", {}))
+            info["copper_shorts"] = dict(_audit.get("copper_shorts", {}))
+            try:
+                reasons = dict(
+                    getattr(result, "failed_reasons", None) or {})
+                reasons.update(_audit.get("failed_reasons", {}))
+                bad = set(_audit.get("connectivity_splits", {})) | set(
+                    _audit.get("copper_shorts", {}))
+                if bad:
+                    result = replace(
+                        result,
+                        nets_routed=max(
+                            0, int(getattr(result, "nets_routed", 0)
+                                   or 0) - len(bad)),
+                        nets_failed=int(getattr(result, "nets_failed", 0)
+                                        or 0) + len(bad),
+                        failed_reasons=reasons)
+                elif reasons != getattr(result, "failed_reasons", None):
+                    result = replace(result, failed_reasons=reasons)
+            except Exception:
+                pass
+    except Exception:
+        pass
     return result, cost_grid, routing_grid, info

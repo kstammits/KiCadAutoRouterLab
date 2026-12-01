@@ -9,7 +9,7 @@ from ..board_model import BoardModel
 from .grid import RoutingGrid
 from .obstacles import BLOCKED, stamp_square
 from .router import RouteResult as NetRouteResult
-from .verify import fitted_pieces_violate, gate_touch_margin, rescue_eligible
+from .verify import fitted_pieces_violate, gate_touch_margin, dust_rescue_ok
 from .smooth import smooth_branch_pieces, smooth_grid_path, smoothed_wire_mm
 from .smooth import resolve_config as resolve_smooth_config
 from .biarc import pieces_wire_cells
@@ -22,23 +22,10 @@ def _resolve_gate_trip(raw_res, smoothed_res, violations,
                        track_half_mm, clearance_mm=0.0, verify_share=None):
     """Decide a gate trip: rule-clear copper vs loud failure.
 
-    ``violations`` tripped on the smoothed/fitted copper. ``is_touch`` now
-    means the emitted track violates ``clearance_mm`` (overlap or
-    rule-dirty graze the raster hard tier cannot see), so such trips fail
-    loudly instead of falling back to the raw path — raw shares the same
-    hole. When the track clears ``clearance_mm`` the trip is dust
-    (guard-ring graze or cell-corner clip): if :func:`rescue_eligible`
-    proves it endpoint-local *and* clear of every hard-exclusion class
-    by ``clearance_mm``, the smoothed copper is stamped as-is; otherwise
-    fall back to the pre-smooth search path, which the gate is re-run
-    against, and a clean raw path is returned for stamping instead of
-    failing the net. A raw path that also trips (with no rescue) stays a
-    loud ``("gate", reason)`` failure.
-
-    Returns ``(result|None, failure|None, fell_back: bool)``. Single
-    fallback only — the raw re-gate is final, so this cannot loop. Future
-    cost-matrix re-smoothing replaces the ``fell_back`` branch (same seam,
-    same acceptance check).
+    ``is_touch`` (via :func:`gate_touch_margin`) means the emitted track
+    violates clearance → fail loudly. Otherwise, if :func:`dust_rescue_ok`
+    proves endpoint-local dust, keep the smoothed copper; else fall back
+    to the pre-smooth search path (re-gated, single fallback, no loops).
     """
     is_touch, margin = gate_touch_margin(
         list(_branch_paths(smoothed_res)),
@@ -70,7 +57,7 @@ def _resolve_gate_trip(raw_res, smoothed_res, violations,
         except Exception:
             cells = []
         try:
-            rescued = rescue_eligible(
+            rescued = dust_rescue_ok(
                 cells, list(_branch_paths(smoothed_res)),
                 tuple(getattr(smoothed_res, "arc_pieces", ()) or ()),
                 routing_grid, model, net_name, track_half_mm,
@@ -142,7 +129,7 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
                    min_leg_mm: float = 0.3, sample_mm: float = 0.05,
                    keep_min_radius_mm: float = 0.0,
                    end_leg_scale: float = 1.0,
-                    timings=None):
+                   timings=None):
     """String-pull a successful route before corridor reservation.
 
     Smoothing runs against the pre-route grid (which must NOT yet contain
@@ -183,10 +170,19 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
     # New branches attach to interior points of existing branches via goal_mask;
     # smoothing must not shortcut past those attachment points.
     all_pinned = set(pinned or set())
-    for branch in _branch_paths(result):
+    paths = _branch_paths(result)
+    for branch in paths:
         if branch:
             all_pinned.add((branch[0][0], branch[0][1]))   # branch start
             all_pinned.add((branch[-1][0], branch[-1][1])) # branch end
+    # A branch endpoint may lean on an adjacent (not shared) interior
+    # cell of another branch; pin those too or the sweep erases the
+    # joint and the stub ends in air with every gate green.
+    try:
+        from .smooth_pass import attachment_pins
+        all_pinned |= attachment_pins(paths)
+    except Exception:
+        pass
 
     res_mm = routing_grid.resolution_mm
     max_r_cells = max_radius_mm / res_mm if res_mm > 0 else 0.0
@@ -194,7 +190,7 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
     new_pieces = []
     changed = False
     any_arc = False
-    for branch in _branch_paths(result):
+    for branch in paths:
         if fit_arcs and res_mm > 0:
             smoothed, pieces = smooth_branch_pieces(
                 branch,

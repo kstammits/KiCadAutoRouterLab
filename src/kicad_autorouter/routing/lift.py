@@ -66,7 +66,7 @@ from .stage_chunks import (
 from .stage_grid import _tht_sites_by_net, _width_cells
 from .stitch import _region_masks as _board_region_masks
 from .swoop import _iter_copper_joints, _TRAP_JOINT_DEG, _turn_angle_deg, score_result_pieces
-from .verify import copper_violate_is_graze, fitted_copper_violate, fitted_pieces_violate
+from .verify import copper_clears, fitted_copper_violate, fitted_pieces_violate
 
 
 # Blend-back length past each lift-window end (taper 1 -> 0).
@@ -776,7 +776,7 @@ def _lift_attempt(
             # halo, so the raster gate cannot tell 0.44mm of air from a
             # real touch; kicad-cli DRC arbitrates the final board).
             try:
-                _graze_ok, _ = copper_violate_is_graze(
+                _graze_ok, _ = copper_clears(
                     _branch_paths(cand),
                     tuple(getattr(cand, "arc_pieces", None) or ()),
                     routing_grid, model, joint["net"],
@@ -1070,7 +1070,7 @@ def _span_attempt(
                 # blocked cells carry the full clearance halo, so exact
                 # geometry arbitrates halo graze vs real copper touch.
                 try:
-                    _graze_ok, _ = copper_violate_is_graze(
+                    _graze_ok, _ = copper_clears(
                         _branch_paths(cand),
                         tuple(getattr(cand, "arc_pieces", None) or ()),
                         routing_grid, model, span["net"],
@@ -1473,6 +1473,17 @@ def lift_and_rewrite(
         tht_sites=_tht_sites_by_net(copper_model, routing_grid),
         extra_power=extra_power_nets,
     )
+    # Commit through the final-copper audit: revert any net whose new
+    # copper splits or shorts (restores its incoming routes/copper).
+    from .verify import commit_shaped_copper
+    tree, changed, _reverted = commit_shaped_copper(
+        result.pcb_tree, stored, new_results, changed, common,
+        routing_grid)
+    if _reverted:
+        if span_report is not None:
+            span_report["short_reverts"] = _reverted
+        else:
+            report["short_reverts"] = _reverted
     old_tracks, old_vias, old_arcs = routes_to_tracks_vias(
         {n: stored[n] for n in changed}, routing_grid, **common)
     new_tracks, new_vias, new_arcs = routes_to_tracks_vias(

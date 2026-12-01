@@ -156,6 +156,17 @@ def test_pad_copper_polygon_true_shapes():
     assert (maxx - minx) == pytest.approx(2.0)
     assert (maxy - miny) == pytest.approx(1.0)
 
+    # Tall oval: capsule along the long axis. The old rect+discs union
+    # misplaced the end discs on w<h pads and overcovered by (h-w)/2
+    # top and bottom (tube RV2 mounting holes flagged a legal 0.29mm
+    # clearance as a short).
+    tall_oval = pad_copper_polygon(_pad("oval", 2.72, 3.24, angle=90.0))
+    minx, miny, maxx, maxy = tall_oval.bounds
+    assert (maxx - minx) == pytest.approx(3.24)
+    assert (maxy - miny) == pytest.approx(2.72)
+    assert tall_oval.area == pytest.approx(
+        2.72 * (3.24 - 2.72) + math.pi * 1.36 ** 2, rel=0.02)
+
     rr = pad_copper_polygon(_pad("roundrect", 1.2, 1.4, angle=90.0))
     minx, miny, maxx, maxy = rr.bounds
     assert (maxx - minx) == pytest.approx(1.4)

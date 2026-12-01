@@ -79,6 +79,9 @@ class ShoveReport:
     reason: str = ""
     victims: Tuple[str, ...] = ()  # signal nets severed (signal shove only)
     gap_routed: bool = False  # a severed victim was reconnected by a gap flight
+    route: Optional[object] = None  # fresh NetRouteResult when this net's
+    # own solo flight produced the adopted copper (gap-flight copper for
+    # already-routed victims stays out: those nets keep their results)
 
 
 @dataclass

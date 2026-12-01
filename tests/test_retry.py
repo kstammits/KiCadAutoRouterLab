@@ -200,6 +200,48 @@ class TestRouteWithRetry:
         assert result.failed_reasons == {}
         assert result.pcb_tree is tree
 
+    def test_repair_carries_solo_net_routes(self):
+        # A casualty repair that adopts solo copper must also adopt the
+        # solo NetRouteResult: copper in the tree with no net_routes
+        # entry blinds shaping, census, and the connectivity audit
+        # (tube +12V routed but invisible downstream).
+        import unittest.mock as mock
+
+        import kicad_autorouter.routing.retry as retry_mod
+
+        model, tree = _easy_board()
+        params = _params()
+        trial = _fake_result(
+            2, 2, {"C": "no path", "D": "no path"}, tree)
+        winner = _fake_result(3, 1, {"B": "walled"}, tree)
+        winner.net_routes = {"A": "ra", "C": "rc", "D": "rd"}
+        fixed = _fake_result(4, 0, {}, tree)
+        fixed.net_routes = {"B": "rb-solo"}
+
+        def fake_route(**kw):
+            if kw["net_names"] == ["A", "B", "C", "D"]:
+                return (trial, None, None)
+            assert kw["net_names"] == ["B"]
+            return (fixed, None, None)
+
+        with mock.patch.object(retry_mod, "route_nets", fake_route):
+            with mock.patch.object(retry_mod, "refine_routing",
+                                    return_value=(winner, None, None)):
+                with mock.patch.object(
+                        retry_mod, "retry_failed_with_shove",
+                        side_effect=AssertionError("no failures left")):
+                    with mock.patch.object(
+                            retry_mod, "retry_failed_with_signal_shove",
+                            side_effect=AssertionError("no failures left")):
+                        result, info = route_with_retry(
+                            model, tree, ["A", "B", "C", "D"], set(),
+                            params=params)
+        assert info["repair_reports"]["B"].routed is True
+        assert result.net_routes["B"] == "rb-solo"
+        assert result.net_routes["A"] == "ra"
+        assert result.nets_routed == 4
+        assert result.nets_failed == 0
+
     def test_repair_failure_keeps_winner(self):
         # A casualty whose solo repair also fails stays failed; the
         # adopted winner is untouched and flows on to the shove stages.
@@ -280,3 +322,15 @@ class TestRouteWithRetry:
         assert result.nets_routed == 1
         assert result.nets_failed == 0
         assert result.failed_reasons == {}
+
+    def test_walled_board_shove_carries_net_routes_for_real(self):
+        # No mocks: the shove-adopted copper must land in net_routes too,
+        # or shaping/census/connectivity audit go blind downstream.
+        model, tree = _wall_board()
+        result, info = route_with_retry(
+            model, tree, ["S"], set(), params=_params(refine_seeds=2))
+        assert info["shove_reports"]["S"].routed is True
+        assert "S" in (result.net_routes or {})
+        route = result.net_routes["S"]
+        assert getattr(route, "success", True)
+        assert len(getattr(route, "path", [(0, 0)])) >= 2

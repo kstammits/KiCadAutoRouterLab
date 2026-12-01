@@ -53,6 +53,8 @@ from .smooth import (
 from .stage_chunks import (
     _apply_route_to_grid,
     _branch_cells,
+    _flood_cover,
+    _group_terminals_by_region,
     _rip_up_nets_from_model,
     _terminals_for_net,
     union_paths,
@@ -252,6 +254,13 @@ def _window_around(branch, m: int, window_cells: float) -> Optional[Tuple[int, i
     return ws, we
 
 
+class _BranchesOnly:
+    """Minimal :func:`_branch_cells` input (branch list, no result)."""
+
+    def __init__(self, branches):
+        self.branches = branches
+
+
 def _dedup_consecutive(waypoints):
     """Drop consecutive duplicate waypoints (same cell AND layer).
 
@@ -267,6 +276,28 @@ def _dedup_consecutive(waypoints):
             continue
         out.append(w)
     return out
+
+
+def _splice_repull(branch, ws: int, we: int, smoothed_win) -> list:
+    """Splice a re-pulled window back into its branch.
+
+    The window-start waypoint ``branch[ws]`` lives only in
+    ``smoothed_win[0]`` (``branch[:ws]`` excludes it), so the head
+    must run through ``ws`` — dropping it severs the branch when it
+    is a via landing, and the far side then jumps layers with no via
+    cell (the +12V C11–C12 open: emitted copper split with every
+    other adoption check green). The window end is safe either way:
+    ``branch[we:]`` retains ``branch[we]``.
+    """
+    mid = list(smoothed_win)
+    if ws > 0:
+        head = list(branch[:ws + 1])
+        mid = mid[1:]
+    else:
+        head = list(branch[:ws])
+    if we < len(branch) - 1:
+        mid = mid[:-1]
+    return _dedup_consecutive(head + mid + list(branch[we:]))
 
 
 def _touchback_splice(branch, ws: int, we: int, transitions: List[int],
@@ -581,16 +612,9 @@ def _viajog_one(
             if len(smoothed_win) < 2:
                 _note("repull", bi, spot)
                 continue
-            # Splice the re-pulled window back, keeping the branch
-            # endpoints: pinned window ends coincide with the branch,
-            # so only drop the shared joints when strictly interior.
-            mid = list(smoothed_win)
-            if ws > 0:
-                mid = mid[1:]
-            if we < len(branch) - 1:
-                mid = mid[:-1]
-            new_branch = _dedup_consecutive(
-                list(branch[:ws]) + mid + list(branch[we:]))
+            # Splice the re-pulled window back (window-start kept:
+            # it lives only in the repulled head — see _splice_repull).
+            new_branch = _splice_repull(branch, ws, we, smoothed_win)
             if len(new_branch) < 2:
                 _note("repull", bi, spot)
                 continue
@@ -665,6 +689,37 @@ def _viajog_one(
         while len(cand_pieces) <= bi:
             cand_pieces.append([])
         cand_pieces[bi] = list(new_branch_pieces)
+        # Connectivity guard: a repair must never disconnect the net.
+        # The +12V C11-C12 open came from a repull splice dropping a
+        # via-landing waypoint — emitted copper split with the overlap
+        # gate clean and every other adoption check green. Checked per
+        # board region: the router confines each group to its own
+        # copper, so only within-group splits veto.
+        try:
+            _conn_groups = [
+                list(map(tuple, gt))
+                for _, gt in _group_terminals_by_region(
+                    model, routing_grid, net_name,
+                    getattr(params, "allowed_layers", None))
+                if len(gt) >= 2]
+        except Exception:
+            _conn_groups = []
+        if _conn_groups:
+            try:
+                _conn_cells = set(
+                    _branch_cells(_BranchesOnly(cand_branches)))
+                _conn_prob = None
+                for _gt in _conn_groups:
+                    _conn_prob = _flood_cover(
+                        _gt, _conn_cells, "viajog",
+                        "candidate copper")
+                    if _conn_prob is not None:
+                        break
+            except Exception:
+                _conn_prob = None
+            if _conn_prob is not None:
+                _note("connectivity", bi, spot, _conn_prob)
+                continue
         try:
             if fitted_pieces_violate(
                 [tuple(tuple(w) for w in b) for b in cand_branches],

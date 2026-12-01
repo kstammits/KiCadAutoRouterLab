@@ -125,6 +125,10 @@ class RoutingParams:
     # Polish (Stage D): keep-if-better re-smoothing of just-routed copper.
     # polish_wire_tolerance caps how much extra wire a rung may spend.
     polish_wire_tolerance: float = 1.10  # Polish rung + adoption wire cap
+    record_stage_trees: bool = False  # Snapshot intermediate copper
+    # (post-route, post-reflow/viajog/lift, post-polish) into
+    # info["stage_trees"] for before/after review. Off by default:
+    # each snapshot holds a full board tree in memory.
     # Parked-branch revival (standard flow): reflow (Stage E) re-smooths
     # the worst-shaped nets with roomier fillet rungs. 0 disables reflow.
     reflow_max_nets: int = 8  # Shape-reflow candidates per route_nets call
@@ -242,9 +246,9 @@ class RoutingParams:
             "arc_sample_mm", "arc_keep_min_radius_mm", "smooth_effort",
             "fanout_planes", "fanout_plane_vias_max",
             "refine_seeds", "refine_seed", "retry_stages",
-            "pad_entry_relax",
-            "polish_wire_tolerance",
-            "reflow_max_nets", "reflow_wire_tolerance",
+        "pad_entry_relax",
+        "polish_wire_tolerance", "record_stage_trees",
+        "reflow_max_nets", "reflow_wire_tolerance",
             "reflow_mean_hold", "reflow_mean_eps",
             "viajog_max_nets", "viajog_min_deg",
             "viajog_wire_tolerance", "viajog_window_mm",

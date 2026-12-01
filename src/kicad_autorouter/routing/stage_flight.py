@@ -16,7 +16,7 @@ from .dsu import DisjointSet
 from .pour import pour_corridors, pour_net_names, severance_cost
 from .stitch import plan_stitches
 from .stitch import _region_masks as _board_region_masks
-from .verify import fitted_pieces_violate, gate_touch_margin, rescue_eligible, share_group_key
+from .verify import fitted_pieces_violate, dust_rescue_ok, share_group_key
 from .smooth import own_net_soft_mask, smooth_branch_pieces, smooth_grid_path, smoothed_wire_mm
 from .smooth import resolve_config as resolve_smooth_config
 from .biarc import pieces_wire_cells
@@ -31,7 +31,7 @@ from .stage_smooth import _resolve_gate_trip, _route_escapes_board, _smooth_resu
 def _chunk_failure_diag(
     router, term_set, region_secondary, seed_cells, trunk_root,
     res, routing_grid, net_name, region_idx, chunk_idx, n_chunks,
-    should_cancel, replay: bool,
+    should_cancel, replay: bool, tht_cells=(),
 ):
     """Structured record of a failed chunk flight.
 
@@ -66,6 +66,7 @@ def _chunk_failure_diag(
         dbg_res = dbg.route(
             list(term_set), region_secondary,
             seed_cells=seed_cells, trunk_root=trunk_root,
+            tht_cells=tht_cells,
         )
         attempts = [dict(a) for a in (dbg_res.debug_attempts or ())]
         replayed = True
@@ -331,12 +332,31 @@ def _route_chunk(
     """
     pinned = {(c, r) for c, r, _ in term_set}
     t_astar = time.perf_counter()
+    # Plated-THT terminals join every copper layer through the barrel:
+    # pass their cells so the search terminates (and resumes chained
+    # edges) on the arrival layer instead of hopping to the footprint
+    # layer and wandering back.
+    _tht_cells = set()
+    try:
+        _by_ref = getattr(model, "by_ref", {}) or {}
+        for _conn in (getattr(model, "nets", None) or {}).get(net_name, ()):
+            _fp = _by_ref.get(getattr(_conn, "ref", None))
+            _pad = next((p for p in getattr(_fp, "pads", ())
+                         if getattr(p, "number", None) == getattr(_conn, "pad_number", None)),
+                        None)
+            if _pad is not None and getattr(_pad, "is_plated_through_hole", False):
+                _c, _r = board_to_grid(routing_grid, _pad.position.x_mm,
+                                       _pad.position.y_mm)
+                _tht_cells.add((_c, _r))
+    except Exception:
+        _tht_cells = set()
     res = router.route(
         list(term_set), region_secondary,
         progress_cb=progress_cb,
         should_cancel=should_cancel,
         seed_cells=seed_cells,
         trunk_root=trunk_root,
+        tht_cells=_tht_cells,
     )
     timings["astar_s"] = timings.get("astar_s", 0.0) + (
         time.perf_counter() - t_astar
@@ -373,6 +393,7 @@ def _route_chunk(
             res, routing_grid, net_name, region_idx, chunk_idx, n_chunks,
             should_cancel,
             replay=(kind == "open" and bool(params.debug)),
+            tht_cells=_tht_cells,
         )
     if params.debug and res.debug_attempts:
         key = f"debug_attempts_{net_name}"
@@ -446,7 +467,7 @@ def _route_chunk(
                         share=verify_share, hit_cells=cells,
                         full_scan=True,
                     )
-                    rescued = rescue_eligible(
+                    rescued = dust_rescue_ok(
                         cells, list(_branch_paths(cand)),
                         tuple(getattr(cand, "arc_pieces", ()) or ()),
                         routing_grid, model, net_name,
@@ -514,10 +535,10 @@ def _route_chunk(
                             max_radius_mm=_cfg2["max_radius_mm"],
                             min_leg_mm=_cfg2["min_leg_mm"],
                             sample_mm=_cfg2["sample_mm"],
-                            keep_min_radius_mm=_cfg2["keep_min_radius_mm"],
-                            **_sckw(_cfg2),
-                            timings=timings,
-                        )
+                        keep_min_radius_mm=_cfg2["keep_min_radius_mm"],
+                        **_sckw(_cfg2),
+                        timings=timings,
+                    )
                         _v2 = fitted_pieces_violate(
                             list(_branch_paths(_cand2)),
                             tuple(getattr(_cand2, "arc_pieces", ()) or ()),

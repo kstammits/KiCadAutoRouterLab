@@ -1,0 +1,287 @@
+"""Route a board end to end and render the before/after gallery — one command.
+
+Single product entry point (:func:`run_product_flow` with
+``record_stage_trees``); no direct shaping-stage calls. The "before"
+board is the routed copper before shaping, "after" is the final
+shipped copper, both from the same run, so they differ only by
+shaping.
+
+Usage:
+    .venv/bin/python scripts/seed_gallery.py --seed 6
+    .venv/bin/python scripts/seed_gallery.py --seed 7 --no-gallery --outdir /tmp
+    caffeinate -i .venv/bin/python scripts/seed_gallery.py --seed 6  # long runs
+
+Writes <outdir>/<prefix>_before.kicad_pcb, <prefix>_after.kicad_pcb,
+<prefix>_routes.pkl, <prefix>_gallery.html, and prints the
+connectivity/short audits ({} is clean; the GND cap is by design).
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import pickle
+import re
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "src"))
+
+from kicad_autorouter.board_model import board_model  # noqa: E402
+from kicad_autorouter.board_model import sample_circular_arc  # noqa: E402
+from kicad_autorouter.board_model.model import (  # noqa: E402
+    seed_power_nets_from_netclasses,
+)
+from kicad_autorouter.routing.flow import run_product_flow  # noqa: E402
+from kicad_autorouter.routing.params import RoutingParams  # noqa: E402
+from kicad_autorouter.sexpr import parse_file, to_sexpr  # noqa: E402
+from kicad_autorouter.svg_render import render_board_svg  # noqa: E402
+
+
+# --- gallery rendering (vendored from the old /tmp scratch pair) ---
+
+_FCU = "#ff8fa3"
+_BCU = "#4cc9f0"
+_INNER = "#9aa4b2"
+
+
+def net_bbox(model, net):
+    xs, ys = [], []
+    for t in list(model.tracks) + list(model.arcs):
+        if t.net_name != net:
+            continue
+        for p in (getattr(t, "start", None), getattr(t, "mid", None),
+                  getattr(t, "end", None)):
+            if p is not None:
+                xs.append(p.x_mm)
+                ys.append(p.y_mm)
+    for v in model.vias:
+        if v.net_name == net:
+            xs.append(v.position.x_mm)
+            ys.append(v.position.y_mm)
+    if not xs:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _net_items(model, net):
+    """(key, svg element, points) for one net's copper only."""
+    items = []
+    for t in model.tracks:
+        if t.net_name != net:
+            continue
+        key = ("t", t.layer, round(t.start.x_mm, 3), round(t.start.y_mm, 3),
+               round(t.end.x_mm, 3), round(t.end.y_mm, 3),
+               round(t.width_mm, 3))
+        pts = [(t.start.x_mm, t.start.y_mm), (t.end.x_mm, t.end.y_mm)]
+        col = _FCU if t.layer == "F.Cu" else _BCU if t.layer == "B.Cu" else _INNER
+        el = ('<line x1="%.3f" y1="%.3f" x2="%.3f" y2="%.3f" stroke="%s" '
+              'stroke-width="%.3f" stroke-linecap="round"/>' % (
+                  t.start.x_mm, t.start.y_mm, t.end.x_mm, t.end.y_mm,
+                  col, max(t.width_mm, 0.15)))
+        items.append((key, el, pts))
+    for a in model.arcs:
+        if a.net_name != net:
+            continue
+        key = ("a", a.layer, round(a.start.x_mm, 3), round(a.start.y_mm, 3),
+               round(a.mid.x_mm, 3), round(a.mid.y_mm, 3),
+               round(a.end.x_mm, 3), round(a.end.y_mm, 3),
+               round(a.width_mm, 3))
+        pts = list(sample_circular_arc(
+            (a.start.x_mm, a.start.y_mm),
+            (a.mid.x_mm, a.mid.y_mm),
+            (a.end.x_mm, a.end.y_mm), 32))
+        col = _FCU if a.layer == "F.Cu" else _BCU if a.layer == "B.Cu" else _INNER
+        el = ('<path class="track arc-track" d="M%s" fill="none" stroke="%s" '
+              'stroke-width="%.3f" stroke-linecap="round"/>' % (
+                  " L".join("%.3f %.3f" % p for p in pts),
+                  col, max(a.width_mm, 0.15)))
+        items.append((key, el, pts))
+    for v in model.vias:
+        if v.net_name != net:
+            continue
+        key = ("v", round(v.position.x_mm, 3), round(v.position.y_mm, 3),
+               round(v.size_mm, 3))
+        r = v.size_mm / 2.0
+        pts = [(v.position.x_mm - r, v.position.y_mm - r),
+               (v.position.x_mm + r, v.position.y_mm + r)]
+        el = ('<circle cx="%.3f" cy="%.3f" r="%.3f" fill="none" '
+              'stroke="#e8edf2" stroke-width="0.2"/>' % (
+                  v.position.x_mm, v.position.y_mm, r))
+        items.append((key, el, pts))
+    return items
+
+
+def net_pair_html(pre_pcb, post_pcb, picks, title, subtitle):
+    """Before/after of one net's copper only, cropped to changed copper."""
+    pre = board_model(parse_file(pre_pcb))
+    post = board_model(parse_file(post_pcb))
+    bg_b, bg_a = render_board_svg(pre), render_board_svg(post)
+    parts = ['<html><head><meta charset="utf-8"><title>%s</title></head>'
+             '<body style="background:#0d1118;color:#ddd;font-family:sans-serif;max-width:1040px">'
+             '<h1>%s</h1><p>%s</p>' % (html.escape(title), html.escape(title), subtitle)]
+    for pick in picks:
+        net, cap = pick[0], pick[1]
+        box = pick[2] if len(pick) > 2 else None
+        pre_items = _net_items(pre, net)
+        post_items = _net_items(post, net)
+        if box is None:
+            pre_keys = set(k for k, _, _ in pre_items)
+            post_keys = set(k for k, _, _ in post_items)
+            changed = [pts for k, _, pts in pre_items + post_items
+                       if (k in pre_keys) != (k in post_keys)]
+            if not changed:
+                print("  %s: unchanged, skipped" % net, flush=True)
+                continue
+            xs = [p[0] for pts in changed for p in pts]
+            ys = [p[1] for pts in changed for p in pts]
+            x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        else:
+            x0, y0, x1, y1 = box
+        pad = max(1.0, 0.15 * max(x1 - x0, y1 - y0))
+        wdt, hgt = (x1 - x0) + 2 * pad, (y1 - y0) + 2 * pad
+        vb = "%.3f %.3f %.3f %.3f" % (x0 - pad, y0 - pad, wdt, hgt)
+        disp_w = 490
+        disp_h = int(min(640, max(140, disp_w * hgt / max(wdt, 1e-6))))
+
+        def _svg(full_svg, items):
+            m = re.search(r'viewBox="[^"]+"', full_svg)
+            svg = full_svg[:m.start()] + 'viewBox="%s"' % vb + full_svg[m.end():]
+            svg = svg.replace('width="100%" height="100%"',
+                              'width="%d" height="%d"' % (disp_w, disp_h), 1)
+            gt = svg.find(">")
+            svg = svg[:gt + 1] + '<g opacity="0.18">' + svg[gt + 1:]
+            close = svg.rfind("</svg>")
+            bright = "".join(el for _, el, _ in items)
+            return svg[:close] + "</g>" + bright + svg[close:]
+
+        n_arc_after = sum(1 for k, _, _ in post_items if k[0] == "a")
+        print("  %s: box %.1f x %.1f mm, arcs after %d" %
+              (net, wdt, hgt, n_arc_after), flush=True)
+        parts.append("<h2>%s — %s</h2>" % (html.escape(net), html.escape(cap)))
+        parts.append('<div style="display:flex;gap:8px">')
+        parts.append("<div>before<br>%s</div>" % _svg(bg_b, pre_items))
+        parts.append("<div>after<br>%s</div>" % _svg(bg_a, post_items))
+        parts.append("</div>")
+    parts.append("</body></html>")
+    return "\n".join(parts)
+
+
+# --- pipeline (single entry point) ---
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--board", default="tests/fixtures/tube111.kicad_pcb")
+    ap.add_argument("--seed", type=int, default=5)
+    ap.add_argument("--outdir", default="/tmp")
+    ap.add_argument("--prefix", default=None,
+                    help="default: <board-stem>_s<seed>")
+    ap.add_argument("--effort", type=float, default=2.0)
+    ap.add_argument("--lift-joints", type=int, default=32)
+    ap.add_argument("--lift-spans", type=int, default=6)
+    ap.add_argument("--no-gallery", action="store_true")
+    args = ap.parse_args()
+
+    board = REPO / args.board if not str(args.board).startswith("/") else Path(args.board)
+    outdir = Path(args.outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    prefix = args.prefix or ("%s_s%d" % (board.stem, args.seed))
+    before_pcb = outdir / (prefix + "_before.kicad_pcb")
+    after_pcb = outdir / (prefix + "_after.kicad_pcb")
+    routes_pkl = outdir / (prefix + "_routes.pkl")
+    gallery_html = outdir / (prefix + "_gallery.html")
+
+    t0 = time.perf_counter()
+    tree = parse_file(str(board))
+    model = board_model(tree)
+    extra = seed_power_nets_from_netclasses(model)
+    nets = [n for n, conns in model.nets.items() if len(conns) >= 2]
+    print("nets: %d" % len(nets), flush=True)
+    params = RoutingParams.from_dict(dict(
+        RoutingParams().to_dict(),
+        refine_seed=args.seed,
+        record_stage_trees=True,
+        smooth_effort=args.effort,
+        lift_max_joints=args.lift_joints,
+        lift_max_spans=args.lift_spans,
+    ))
+
+    # One product run: route -> shaping stages -> audit. The "before"
+    # board is the routed snapshot; "after" is the shipped copper.
+    result, cost_grid, routing_grid, info = run_product_flow(
+        model, tree, nets, set(), params, extra_power_nets=extra)
+    print("routed=%d failed=%d wire=%.1fmm arcs=%d (%.0fs)" % (
+        result.nets_routed, result.nets_failed, result.total_wire_mm,
+        result.arcs_added, time.perf_counter() - t0), flush=True)
+    print("connectivity_splits:", info.get("connectivity_splits"), flush=True)
+    print("copper_shorts:", info.get("copper_shorts"), flush=True)
+    for n, reason in sorted(getattr(result, "failed_reasons", {}).items()):
+        print("  FAILED %s: %s" % (n, reason), flush=True)
+
+    snaps = dict(info.get("stage_trees", {}) or {})
+    before_tree = snaps.get("routed", result.pcb_tree)
+    before_pcb.write_text(to_sexpr(before_tree) + "\n")
+    after_pcb.write_text(to_sexpr(result.pcb_tree) + "\n")
+    pickle.dump({n: (list(getattr(r, "branches", ()) or []),
+                     list(getattr(r, "arc_pieces", ()) or []))
+                 for n, r in (getattr(result, "net_routes", None) or {}).items()},
+                open(routes_pkl, "wb"))
+    print("wrote %s and %s (%.0fs)" % (
+        before_pcb, after_pcb, time.perf_counter() - t0), flush=True)
+
+    if args.no_gallery:
+        return 0
+
+    pre = board_model(parse_file(str(before_pcb)))
+    post = board_model(parse_file(str(after_pcb)))
+    dirty = (set(info.get("connectivity_splits", {}))
+             | set(info.get("copper_shorts", {})))
+    copper_nets = sorted(
+        {t.net_name for t in list(pre.tracks) + list(pre.arcs)
+         + list(post.tracks) + list(post.arcs)}
+        | {v.net_name for v in list(pre.vias) + list(post.vias)},
+        key=str)
+    picks = []
+    for net in copper_nets:
+        if net is None:
+            continue
+        pre_items = _net_items(pre, net)
+        post_items = _net_items(post, net)
+        if not pre_items and not post_items:
+            continue
+        pre_keys = set(k for k, _, _ in pre_items)
+        post_keys = set(k for k, _, _ in post_items)
+        changed = [pts for k, _, pts in pre_items + post_items
+                   if (k in pre_keys) != (k in post_keys)]
+        if changed:
+            xs = [p[0] for pts in changed for p in pts]
+            ys = [p[1] for pts in changed for p in pts]
+            box = (min(xs), min(ys), max(xs), max(ys))
+            tag = "changed"
+        else:
+            bb = net_bbox(post, net) or net_bbox(pre, net)
+            if bb is None:
+                continue
+            box = bb
+            tag = "same"
+        cap = "%s [%s]%s" % (net, tag,
+                             " AUDIT-FAIL" if net in dirty else "")
+        picks.append((net, cap, box))
+    print("%d nets with copper, %d changed" % (
+        len(picks), sum(1 for p in picks if "[changed]" in p[1])), flush=True)
+    gallery_html.write_text(net_pair_html(
+        str(before_pcb), str(after_pcb), picks,
+        "%s seed %d: all nets before/after" % (board.stem, args.seed),
+        "Routed copper (before) vs shipped copper (after) from one "
+        "product run. Bright pink = F.Cu, bright blue = B.Cu, dimmed "
+        "full board behind. AUDIT-FAIL marks nets the final-copper "
+        "audit rejected."))
+    print("wrote %s" % gallery_html, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

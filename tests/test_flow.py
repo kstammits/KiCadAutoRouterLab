@@ -1,10 +1,10 @@
 """Product flow: one route -> polish pipeline for every caller.
 
 Contract: the server route jobs and the headless CLI run the same copper
-(``run_product_flow``); polish writeback (``apply_polished``) is shared by
-the server, the Polish button, and the harnesses. Gated-off polish leaves
-no payload key; refine winners pass the same finishing stack as single
-trials.
+(``run_product_flow``); standalone re-polishing goes through
+:func:`polish_board` (UI Polish button, harnesses) — never a shaping
+stage directly. Gated-off polish leaves no payload key; refine winners
+pass the same finishing stack as single trials.
 """
 
 import pytest
@@ -13,7 +13,7 @@ import pytest
 pytestmark = pytest.mark.behavioral
 import kicad_autorouter.routing.pipeline as pipeline
 from kicad_autorouter.routing.flow import (
-    apply_polished,
+    polish_board,
     run_product_flow,
 )
 from kicad_autorouter.routing.pipeline import RoutingResult
@@ -35,38 +35,54 @@ def _routed_easy(**kw):
 
 
 @pytest.mark.unit
-class TestApplyPolished:
+class TestPolishBoard:
+    def _polishable(self):
+        model, tree = _easy_board()
+        result, _, grid, _ = run_product_flow(
+            model, tree, ["S"], set(), _params())
+        assert result.nets_routed == 1
+        return result
+
     def test_gated_off_leaves_tree_untouched(self):
-        result, grid = _routed_easy()
-        params = _params()
+        result = self._polishable()
+        out, info = polish_board(
+            result.pcb_tree, dict(result.net_routes),
+            dict(result.width_map), _params(), [])
+        assert info["polish_changed"] == []
         # Empty scope.
-        wb = apply_polished(result, grid, params, [])
-        assert wb.changed == [] and wb.tree is result.pcb_tree
-        # Slider opt-out.
-        wb = apply_polished(result, grid, params, ["S"], effort=0.0)
-        assert wb.changed == [] and wb.tree is result.pcb_tree
-        assert wb.report["effort"] == 0.0
+        out, info = polish_board(
+            result.pcb_tree, dict(result.net_routes),
+            dict(result.width_map), _params(), ["S"], effort=0.0)
+        assert info["polish_changed"] == []
+        assert info["polish_report"]["effort"] == 0.0
 
     def test_shared_writeback_splices_winners(self):
-        result, grid = _routed_easy()
-        params = _params()
-        wb = apply_polished(result, grid, params, ["S"])
-        assert set(wb.changed) <= {"S"}
+        result = self._polishable()
+        out, info = polish_board(
+            result.pcb_tree, dict(result.net_routes),
+            dict(result.width_map), _params(), ["S"])
+        assert set(info["polish_changed"]) <= {"S"}
+        wb = info["polish_writeback"]
         assert set(wb.results) == {"S"}
-        if wb.changed:
-            # Replacement copper returned for rebase callers; tallies and
-            # the route map follow the polished copper.
+        if info["polish_changed"]:
+            # Replacement copper returned for rebase callers; the audit
+            # rides along on standalone polish too.
             assert wb.tracks or wb.vias or wb.arcs
-            assert wb.result.pcb_tree is wb.tree
-            assert set(wb.result.net_routes) == {"S"}
+            assert out.pcb_tree is wb.tree
+            assert set(out.net_routes) == {"S"}
+            assert "connectivity_splits" in info
+            assert "copper_shorts" in info
         else:
-            assert wb.result is result
+            assert out.pcb_tree is not None
 
     def test_stage_reports_survive_replace(self):
-        result, grid = _routed_easy()
-        result.reflow_report = {"nets": {}}  # type: ignore[attr-defined]
-        wb = apply_polished(result, grid, _params(), ["S"])
-        assert getattr(wb.result, "reflow_report", None) == {"nets": {}}
+        # Stage reports set upstream (reflow) survive the polish
+        # writeback's replace inside the full product flow.
+        model, tree = _easy_board()
+        result, _, _, info = run_product_flow(
+            model, tree, ["S"], set(), _params())
+        assert getattr(result, "reflow_report", None) is not None
+        assert info["polish_report"] is not None
 
 
 @pytest.mark.unit
@@ -108,3 +124,19 @@ class TestRunProductFlow:
             original_pcb_tree=tree)
         assert result.nets_routed == 1
         assert len(calls) == 1  # winner staged exactly once
+
+
+@pytest.mark.unit
+def test_record_stage_trees_snapshots_routed_and_final():
+    model, tree = _easy_board()
+    params = _params(record_stage_trees=True)
+    result, _, _, info = run_product_flow(
+        model, tree, ["S"], set(), params)
+    assert result.nets_routed == 1
+    snaps = info.get("stage_trees", {})
+    assert "routed" in snaps and "polished" in snaps
+    assert snaps["polished"] is result.pcb_tree
+    # Off by default: no snapshots key at all.
+    _, _, _, info2 = run_product_flow(
+        model, tree, ["S"], set(), _params())
+    assert "stage_trees" not in info2

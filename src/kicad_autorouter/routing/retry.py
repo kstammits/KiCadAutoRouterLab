@@ -28,11 +28,28 @@ from .shove import (
 
 
 def _adopt_shove_fixes(result: RoutingResult, tree: SExpr,
-                       reports: Dict[str, ShoveReport]) -> RoutingResult:
-    """Fold routed shove fixes into the staged result (no-op when none)."""
+                       reports: Dict[str, ShoveReport],
+                       new_routes: Optional[Dict[str, object]] = None
+                       ) -> RoutingResult:
+    """Fold routed shove fixes into the staged result (no-op when none).
+
+    ``new_routes`` carries the adopted nets' fresh route results
+    (casualty solo flights; shove retries via their reports): without
+    them the copper lands in the tree while ``net_routes`` still
+    misses the net, blinding shaping, census, and the connectivity
+    audit (tube +12V routed but invisible downstream).
+    """
     fixed = [n for n, rep in reports.items() if rep.routed]
     if not fixed:
         return result
+    merged_routes = dict(getattr(result, "net_routes", None) or {})
+    for net, route in (new_routes or {}).items():
+        if net in fixed and route is not None:
+            merged_routes[net] = route
+    for net, rep in reports.items():
+        route = getattr(rep, "route", None)
+        if net in fixed and route is not None and net not in merged_routes:
+            merged_routes[net] = route
     return _replace(
         result,
         pcb_tree=tree,
@@ -43,6 +60,7 @@ def _adopt_shove_fixes(result: RoutingResult, tree: SExpr,
         failed_diagnostics={n: d for n, d in
                             (result.failed_diagnostics or {}).items()
                             if n not in set(fixed)},
+        net_routes=merged_routes,
     )
 
 
@@ -85,7 +103,11 @@ def _repair_casualties(
         if net not in (solo.failed_reasons or {}) and solo.pcb_tree is not None:
             reports[net] = ShoveReport(
                 net=net, routed=True, reason="casualty repair adopted")
-            result = _adopt_shove_fixes(result, solo.pcb_tree, {net: reports[net]})
+            solo_routes = dict(getattr(solo, "net_routes", None) or {})
+            result = _adopt_shove_fixes(
+                result, solo.pcb_tree, {net: reports[net]},
+                new_routes={net: solo_routes[net]} if net in solo_routes
+                else None)
         else:
             reason = (solo.failed_reasons or {}).get(net, "no path")
             reports[net] = ShoveReport(

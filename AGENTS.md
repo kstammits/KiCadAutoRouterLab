@@ -49,6 +49,10 @@ browser workflow UI.
   `from_dict` drops unknown keys, so the UI can POST partial params.
 - Placement is region-based and merged by `run_placement`. Ghosts are fixed
   anchors, never movable.
+- Routing is one pipeline: `run_product_flow` routes + shapes + audits;
+  `polish_board` re-polishes already-routed copper. Shaping stages
+  (reflow/viajog/lift/polish writeback) are internal — never call them
+  directly. `record_stage_trees` snapshots intermediate copper for review.
 - Power = keyword match OR `extra_power` override (`/api/nets/power`);
   ground stays keyword-only. Power wins on overlap.
 - KiCad files are S-expressions, not JSON (`sexpr.py`). `kicad-cli` is at

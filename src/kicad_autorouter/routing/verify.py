@@ -1,17 +1,9 @@
 """Emit gate: verify emitted copper against hard exclusion, exactly.
 
-The fitter's stitching loop emits straight connector stubs without
-re-checking them; a stub that skips collapsed vertices can cut straight
-across foreign copper the search and smoother both refused (tube111 pin
-run: 0.5 mm power tracks through foreign SMD pads). This module checks
-the *emitted* geometry — smoothed branch chords plus fitted segs/arcs —
-against the hard-exclusion cells with exact segment-vs-cell geometry
-(no sampling gaps, no endpoint allowances) and reports violations so
-the caller can fail loudly instead of writing DRC-dirty copper.
-
-Pure grid geometry (shapely + numpy); no kicad-cli, no DRC, no gate
-coupling: the check is "does copper touch the exclusion", independent
-of whatever the search/smoother decided.
+Checks emitted geometry (branch chords plus fitted segs/arcs) against
+the hard-exclusion cells with exact segment-vs-cell geometry and
+reports violations so the caller fails loudly instead of writing
+DRC-dirty copper.
 """
 
 from __future__ import annotations
@@ -26,6 +18,11 @@ import numpy as np
 from shapely import box as _vbox
 from shapely.geometry import LineString, Point, Polygon
 from shapely.strtree import STRtree
+
+# Touch epsilon shared by the tree audits: copper within this distance
+# counts as joined/touching. One constant so connectivity and shorts
+# can never disagree about what "touch" means.
+_TOUCH_EPS_MM = 0.01
 
 # Per-mask spatial-index cache. The hard-exclusion mask is stable across
 # every chunk/retry of a net's region group, but ``fitted_pieces_violate``
@@ -492,28 +489,11 @@ def fitted_copper_violate(
 ) -> List[str]:
     """Overlap gate: does emitted copper sit on foreign copper cores?
 
-    The hard-exclusion gate (:func:`fitted_pieces_violate`) is blind to
-    track-vs-track: foreign copper cores live in the cost grid, not the
-    blocked mask, so a fitter bug that emits copper on the wrong layer
-    (verified on one layer, emitted on another) sails through it — this
-    is how the O5 short shipped. This check samples the emitted copper
-    (:func:`_emitted_segs`: same-layer chords plus fitted segs plus
-    densely flattened arcs) cell by cell against each piece's *tagged*
-    layer and trips on foreign cores — cost >= ``blocked_threshold``
-    outside the soft mask. Own-net copper must be ripped from
-    ``cost_grid`` and own pads soft-exempt via ``soft_mask``.
-
-    Deliberately overlap-only, not corridor-scale: corridor clearance
-    belongs to the fitter gates and the DRC audit (both flat on every
-    recorded cell), and real pipeline copper routinely runs inside the
-    corridor near its own pads. A corridor-scale final gate vetoes
-    honest copper — verified against the input boards before choosing
-    this contract. Layer confusion always manifests as core overlap,
-    never as a mere graze, so nothing real escapes.
-
-    Empty list means clean. Any malformed input (bad layer tag,
-    non-finite coords, out-of-grid samples) is a violation, never a
-    pass.
+    Samples emitted copper (:func:`_emitted_segs`) cell by cell against
+    each piece's tagged layer and trips on foreign cores (cost >=
+    ``blocked_threshold`` outside the soft mask). Overlap-only:
+    corridor clearance belongs to the fitter gates and the DRC audit.
+    Empty list means clean; malformed input is a violation, never a pass.
     """
     problems: List[str] = []
     try:
@@ -665,54 +645,51 @@ def fitted_copper_violate(
 
 
 def _emitted_segs(branches, arc_pieces):
-    """Yield ``(c1, r1, c2, r2, layer)`` for the same copper the gate checks.
+    """Yield ``(c1, r1, c2, r2, layer)`` for the copper the emitter draws.
 
-    Same-layer branch chords plus fitted seg pieces plus flattened arcs,
-    zero-length segments skipped — mirrors ``fitted_pieces_violate``.
+    Mirrors ``routes_to_tracks_vias`` exactly: when fitted pieces exist
+    for a branch (same-length ``arc_pieces`` and a non-empty entry), the
+    emitter draws pieces and never chords; only branches without pieces
+    fall back to chords. The old version yielded both, so exact-geometry
+    checks measured phantom copper the tree never contains.
     """
-    for branch in branches or ():
+    per_branch = list(arc_pieces or ())
+    use_fitted = bool(per_branch) and len(per_branch) == len(
+        list(branches or ()))
+    for bi, branch in enumerate(branches or ()):
+        pieces = [p for p in (per_branch[bi] if bi < len(per_branch)
+                              else ()) if p]
+        if use_fitted and pieces:
+            for p in pieces:
+                if not p:
+                    continue
+                if p[0] == "seg":
+                    _, c1, r1, c2, r2, layer = p
+                    if not (c1 == c2 and r1 == r2):
+                        yield (c1, r1, c2, r2, layer)
+                elif p[0] == "arc":
+                    _, c1, r1, cm, rm, c2, r2, layer = p
+                    pts = _flatten_arc(c1, r1, cm, rm, c2, r2)
+                    for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                        if not (ax == bx and ay == by):
+                            yield (ax, ay, bx, by, layer)
+            continue
         pts = list(branch)
         for i in range(len(pts) - 1):
             c1, r1, l1 = pts[i]
             c2, r2, l2 = pts[i + 1]
             if l1 == l2 and not (c1 == c2 and r1 == r2):
                 yield (c1, r1, c2, r2, l1)
-    for pieces in arc_pieces or ():
-        for p in pieces or ():
-            if not p:
-                continue
-            if p[0] == "seg":
-                _, c1, r1, c2, r2, layer = p
-                if not (c1 == c2 and r1 == r2):
-                    yield (c1, r1, c2, r2, layer)
-            elif p[0] == "arc":
-                _, c1, r1, cm, rm, c2, r2, layer = p
-                pts = _flatten_arc(c1, r1, cm, rm, c2, r2)
-                for (ax, ay), (bx, by) in zip(pts, pts[1:]):
-                    if not (ax == bx and ay == by):
-                        yield (ax, ay, bx, by, layer)
 
 
 def gate_touch_margin(branches, arc_pieces, grid, model, net_name,
                       track_half_mm: float, clearance_mm: float = 0.0):
     """Classify an emit-gate trip as real copper touch vs raster graze.
 
-    For each emitted segment (same set ``fitted_pieces_violate`` checks),
-    buffers the centerline by ``track_half_mm`` (flat caps) and measures
-    the edge distance to the nearest *foreign* copper polygon (other nets'
-    pads in true shape, other nets' via annuli) on the same layer. The
-    routed net's own copper is excluded — terminals are expected touches.
-
-    Returns ``(is_touch, min_margin_mm)``: ``is_touch`` is True when any
-    emitted track violates ``clearance_mm`` (margin < clearance); a zero
-    margin is a copper overlap, a small positive margin is a rule-dirty
-    graze the raster hard tier cannot see. Otherwise the gate fired on
-    raster dust (guard-ring graze or cell-corner clip with copper at or
-    beyond rule clearance). ``min_margin_mm`` is inf when there is no
-    foreign copper on the routed layers.
-
-    Built lazily per call (only gate-tripped chunks pay), so the hot path
-    stays untouched.
+    Buffers each emitted segment by ``track_half_mm`` and measures the
+    edge distance to the nearest foreign pad/via copper on the same
+    layer. Returns ``(is_touch, min_margin_mm)`` where ``is_touch`` is
+    True when any edge violates ``clearance_mm``.
     """
     # Lazy import: placement owns pad geometry; routing must not pull it
     # in at module load (keeps this leaf module light and cycle-free).
@@ -794,17 +771,13 @@ def gate_touch_margin(branches, arc_pieces, grid, model, net_name,
     return False, min_margin
 
 
-def _rescue_margin(branches, arc_pieces, grid, model, net_name,
+def _touch_margin(branches, arc_pieces, grid, model, net_name,
                    track_half_mm: float) -> float:
-    """Closest approach over every hard-exclusion class the raster gate
-    enforces, for dust-rescue arbitration only (never changes trip
-    verdicts — see :func:`gate_touch_margin` for those).
+    """Closest approach to foreign copper (dust-rescue arbitration only).
 
-    Beyond pads and via annuli this also measures foreign routed copper
-    (centerline distance minus half widths, arcs sampled), track
-    keepouts (``tracks_allowed=False``), and NPTH drill bores (no copper
-    ring to catch a drive-through). Own-net copper is excluded. Returns
-    ``inf`` when nothing foreign is near the routed layers.
+    Covers pads, via annuli, foreign routed copper, no-tracks keepouts,
+    and NPTH bores. Own-net copper excluded. Returns ``inf`` when
+    nothing foreign is near the routed layers.
     """
     from ..placement.contact import pad_copper_polygon
     from .biarc import sample_circular_arc
@@ -954,86 +927,6 @@ def _rescue_margin(branches, arc_pieces, grid, model, net_name,
 
 
 def _emit_inside_board(branches, arc_pieces, grid, model) -> bool:
-    """True when emitted copper stays inside the board outline.
-
-    Unknown outline (no board regions on the model) counts as inside:
-    the cost grid derives its out-of-board blocks from the same
-    regions, so a trip cannot be edge-caused without them. Any
-    unreadable outline fails closed.
-    """
-    try:
-        regions = list(getattr(model, "board_regions", ()) or ())
-    except Exception:
-        return False
-    if not regions:
-        return True
-    try:
-        polys = []
-        for rg in regions:
-            pts = [(float(p.x_mm), float(p.y_mm))
-                   for p in (getattr(rg, "polygon", ()) or ())]
-            if len(pts) >= 3:
-                polys.append(Polygon(pts))
-        if not polys:
-            return False
-        from shapely.ops import unary_union
-        board = unary_union(polys)
-    except Exception:
-        return False
-    try:
-        ox, oy = grid.origin_mm
-        res = grid.resolution_mm
-        if not (res and res > 0):
-            return False
-    except Exception:
-        return False
-    try:
-        for c1, r1, c2, r2, layer in _emitted_segs(branches, arc_pieces):
-            x1, y1 = ox + (c1 + 0.5) * res, oy + (r1 + 0.5) * res
-            x2, y2 = ox + (c2 + 0.5) * res, oy + (r2 + 0.5) * res
-            if not board.covers(LineString([(x1, y1), (x2, y2)])):
-                return False
-    except Exception:
-        return False
-    return True
-
-
-def copper_violate_is_graze(branches, arc_pieces, grid, model, net_name,
-                            track_half_mm: float,
-                            clearance_mm: float) -> tuple:
-    """Second opinion after :func:`fitted_copper_violate` trips.
-
-    The raster overlap gate cannot tell a halo graze from copper on
-    copper: blocked cells carry the full clearance halo, so DRC-clean
-    copper near foreign shapes trips it like a real short. Exact
-    geometry arbitrates here: returns ``(True, margin_mm)`` when every
-    emitted edge clears ``clearance_mm`` against all foreign copper
-    (pads, vias, tracks, arcs, no-tracks keepouts) *and* stays inside
-    the board outline, i.e. the trip was halo rasterization, not
-    copper. Anything else — real touch, keepout/board violation,
-    unreadable geometry, exceptions — returns ``(False, margin)`` and
-    the veto stands. Never invents an adoption: callers only skip the
-    veto, every later adoption check still runs.
-    """
-    try:
-        if not _emit_inside_board(branches, arc_pieces, grid, model):
-            return False, 0.0
-        margin = _rescue_margin(branches, arc_pieces, grid, model,
-                                net_name, track_half_mm)
-    except Exception:
-        return False, 0.0
-    try:
-        rule = float(clearance_mm)
-    except (TypeError, ValueError):
-        return False, 0.0
-    if not math.isfinite(margin):
-        return True, margin
-    if margin >= rule:
-        return True, margin
-    return False, margin
-
-
-def _emit_inside_board(branches, arc_pieces, grid, model) -> bool:
     """True when all emitted copper stays inside the board outline.
 
     Unknown outline (no board regions on the model) counts as inside:
@@ -1079,28 +972,19 @@ def _emit_inside_board(branches, arc_pieces, grid, model) -> bool:
     return True
 
 
-def copper_violate_is_graze(branches, arc_pieces, grid, model, net_name,
+def copper_clears(branches, arc_pieces, grid, model, net_name,
                             track_half_mm: float,
                             clearance_mm: float) -> tuple:
     """Second opinion after :func:`fitted_copper_violate` trips.
 
-    The raster overlap gate cannot tell a halo graze from copper on
-    copper: blocked cells carry the full clearance halo, so DRC-clean
-    copper near foreign shapes trips it like a real short. Exact
-    geometry arbitrates here: returns ``(True, margin_mm)`` when every
-    emitted edge clears ``clearance_mm`` against all foreign copper
-    (pads, vias, tracks, arcs, no-tracks keepouts) and stays inside the
-    board outline — i.e. the trip was halo rasterization, not copper.
-    Anything else (real touch, keepout/board violation, unreadable
-    geometry, exceptions) returns ``(False, margin)`` and the veto
-    stands. Never invents an adoption: callers only skip the veto,
-    every later adoption check still runs, and kicad DRC arbitrates
-    the final board.
+    Returns ``(True, margin_mm)`` when every emitted edge clears
+    ``clearance_mm`` against foreign copper and stays inside the board
+    outline; otherwise ``(False, margin)`` and the veto stands.
     """
     try:
         if not _emit_inside_board(branches, arc_pieces, grid, model):
             return False, 0.0
-        margin = _rescue_margin(branches, arc_pieces, grid, model,
+        margin = _touch_margin(branches, arc_pieces, grid, model,
                                 net_name, track_half_mm)
     except Exception:
         return False, 0.0
@@ -1115,19 +999,369 @@ def copper_violate_is_graze(branches, arc_pieces, grid, model, net_name,
     return False, margin
 
 
-def rescue_eligible(hit_cells, branches, arc_pieces, grid, model, net_name,
+def pad_region_groups(model, net_name) -> dict:
+    """Net pads grouped by board region (panel-aware connectivity).
+
+    Returns ``{region_index: [(ref, number)]}`` using the board outline
+    polygons; pads outside every polygon form their own group (key
+    -1), and boards without regions put every pad in group 0. The
+    router confines each region group to its own copper, so
+    connectivity is audited per group — never across the inter-panel
+    gap.
+    """
+    try:
+        conns = list((getattr(model, "nets", None) or {}).get(net_name,
+                                                              ()) or ())
+    except Exception:
+        return {}
+    try:
+        regions = list(getattr(model, "board_regions", ()) or ())
+    except Exception:
+        regions = []
+    if not regions:
+        return {0: [(c.ref, c.pad_number) for c in conns]} if conns else {}
+    try:
+        polys = []
+        for rg in regions:
+            pts = [(float(p.x_mm), float(p.y_mm))
+                   for p in (getattr(rg, "polygon", ()) or ())]
+            polys.append(Polygon(pts) if len(pts) >= 3 else None)
+    except Exception:
+        return {0: [(c.ref, c.pad_number) for c in conns]} if conns else {}
+    try:
+        by_ref = getattr(model, "by_ref", {}) or {}
+    except Exception:
+        by_ref = {}
+    groups: dict = {}
+    for c in conns:
+        key = -1
+        try:
+            fp = by_ref.get(c.ref)
+            pad = next((p for p in getattr(fp, "pads", ())
+                        if p.number == c.pad_number), None)
+            if pad is not None:
+                pt = Point(float(pad.position.x_mm),
+                           float(pad.position.y_mm))
+                for i, poly in enumerate(polys):
+                    if poly is not None and poly.covers(pt):
+                        key = i
+                        break
+        except Exception:
+            key = -1
+        groups.setdefault(key, []).append((c.ref, c.pad_number))
+    return groups
+
+def _tree_copper_shapes(model):
+    """Base copper shapes in mm: ``(geom, layers, net, kind, tag)``.
+
+    Tracks/arcs buffered by their own half-width (no epsilon), vias as
+    annulus discs, pads as copper polygons. Callers add their own touch
+    epsilon. Plated parts join every copper layer, SMD only its own.
+
+    Zone fills are deliberately excluded: KiCad owns them (pullback
+    regenerates around tracks on refill, so fill-touch pre-refill is
+    not a shipped short) and ripped nets leave stale fill ghosts
+    behind. Pour intent enters only as outline connectors via
+    ``extra_connectors`` in :func:`net_copper_islands`.
+    """
+    from ..placement.contact import pad_copper_polygon
+    from .biarc import sample_circular_arc
+
+    try:
+        copper_layers = tuple(getattr(model, "copper_layers",
+                                      ("F.Cu", "B.Cu")) or ())
+    except Exception:
+        copper_layers = ("F.Cu", "B.Cu")
+    out = []
+    for t in getattr(model, "tracks", ()):
+        try:
+            g = LineString([(float(t.start.x_mm), float(t.start.y_mm)),
+                            (float(t.end.x_mm), float(t.end.y_mm))])
+            half = float(getattr(t, "width_mm", 0.0) or 0.0) / 2.0
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if g.is_empty:
+            continue
+        out.append((g.buffer(max(half, 0.0)), {getattr(t, "layer", "")},
+                    getattr(t, "net_name", None), "track", len(out)))
+    for a in getattr(model, "arcs", ()):
+        try:
+            pts = [(float(x), float(y)) for x, y in sample_circular_arc(
+                (float(a.start.x_mm), float(a.start.y_mm)),
+                (float(a.mid.x_mm), float(a.mid.y_mm)),
+                (float(a.end.x_mm), float(a.end.y_mm)), 32)]
+            half = float(getattr(a, "width_mm", 0.0) or 0.0) / 2.0
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if len(pts) < 2:
+            continue
+        out.append((LineString(pts).buffer(max(half, 0.0)),
+                    {getattr(a, "layer", "")},
+                    getattr(a, "net_name", None), "arc", len(out)))
+    for v in getattr(model, "vias", ()):
+        try:
+            pos = v.position
+            g = Point(float(pos.x_mm), float(pos.y_mm)).buffer(
+                float(v.size_mm) / 2.0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if g.is_empty:
+            continue
+        vl = getattr(v, "layers", ())
+        out.append((g, set(vl) if vl else set(copper_layers),
+                    getattr(v, "net_name", None), "via", len(out)))
+    for fp in getattr(model, "footprints", ()):
+        for p in getattr(fp, "pads", ()):
+            try:
+                poly = pad_copper_polygon(p)
+            except Exception:
+                continue
+            if poly is None or poly.is_empty:
+                continue
+            if getattr(p, "is_plated_through_hole", False):
+                ls = set(copper_layers)
+            else:
+                ls = {getattr(fp, "layer", "")}
+            out.append((poly, ls, getattr(p, "net_name", None), "pad",
+                        (getattr(fp, "ref", "?"), getattr(p, "number", "?"))))
+    return out
+
+
+def net_copper_islands(model, net_name, extra_connectors=()) -> list:
+    """Copper components joining a net's pads (exact board geometry).
+
+    Union over the net's tracks, arcs, vias, pad copper, plus extra
+    connector polygons (e.g. a pour outline). Returns one member list
+    per component; members are ``("track"|"arc"|"via"|"pad"|"zone",
+    index...)``. Compare per board region (:func:`pad_region_groups`).
+    """
+    geoms = []
+    layers = []
+    members = []
+    try:
+        copper_layers = tuple(getattr(model, "copper_layers",
+                                      ("F.Cu", "B.Cu")) or ())
+        for g, ls, net, kind, tag in _tree_copper_shapes(model):
+            if net != net_name:
+                continue
+            geoms.append(g)
+            layers.append(ls)
+            members.append((kind, tag) if kind != "pad"
+                           else ("pad", tag[0], tag[1]))
+        for i, poly in enumerate(extra_connectors or ()):
+            try:
+                g = Polygon([(float(x), float(y)) for x, y in poly])
+            except (TypeError, ValueError):
+                continue
+            if g.is_empty:
+                continue
+            geoms.append(g)
+            layers.append(set(copper_layers))
+            members.append(("zone", i))
+    except Exception:
+        return []
+    n = len(geoms)
+    if n == 0:
+        return [[]]
+    try:
+        grown = [g.buffer(_TOUCH_EPS_MM) for g in geoms]
+    except Exception:
+        return [members]
+    parent = list(range(n))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if layers[i].isdisjoint(layers[j]):
+                continue
+            try:
+                hit = grown[i].intersects(grown[j])
+            except Exception:
+                continue
+            if hit:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[ri] = rj
+    comp = {}
+    for i in range(n):
+        comp.setdefault(find(i), []).append(members[i])
+    return list(comp.values())
+
+
+def net_shorts(model, net_name) -> list:
+    """Foreign nets this net's tree copper touches (exact board geometry).
+
+    Tree copper only, in mm — the tree is what ships, so it is the only
+    short truth. Same layer/join convention as :func:`net_copper_islands`.
+    Returns sorted foreign net names with copper-on-copper contact.
+    """
+    own, foreign = [], []
+    try:
+        for g, ls, net, _kind, _tag in _tree_copper_shapes(model):
+            entry = (g.buffer(_TOUCH_EPS_MM), ls, net)
+            (own if net == net_name else foreign).append(entry)
+    except Exception:
+        return []
+    if not own or not foreign:
+        return []
+    hit = set()
+    for og, ols, _ in own:
+        for fg, fls, fname in foreign:
+            if not fname or ols.isdisjoint(fls):
+                continue
+            try:
+                if og.intersects(fg):
+                    hit.add(fname)
+            except Exception:
+                continue
+    return sorted(hit)
+
+
+def audit_routed_tree(pcb_tree, net_routes) -> dict:
+    """Final-copper sign-off over a routed tree (route output or shaped).
+
+    Runs both tree-mm audits — per-region connectivity
+    (:func:`net_copper_islands` + :func:`pad_region_groups`) and
+    copper shorts (:func:`net_shorts`) — over ``net_routes`` and returns
+    ``{"connectivity_splits": {net: {...}}, "copper_shorts": {net:
+    {...}}, "failed_reasons": {net: reason}}``. Empty splits/shorts
+    means the copper ships. Call after any stage that rewrites copper
+    (route, reflow, lift, polish): gates prevent dirty copper at route
+    time, this verifies what actually ships.
+    """
+    from ..board_model import board_model as _board_model
+
+    out = {"connectivity_splits": {}, "copper_shorts": {},
+           "failed_reasons": {}}
+    try:
+        # Accepts an SExpr tree or an already-built model (harnesses
+        # often hold the latter).
+        if hasattr(pcb_tree, "tracks") and hasattr(pcb_tree, "footprints"):
+            model = pcb_tree
+        else:
+            model = _board_model(pcb_tree)
+    except Exception:
+        return out
+    routes = dict(net_routes or {})
+    if not routes:
+        return out
+    try:
+        zone_outlines: dict = {}
+        for zone in getattr(model, "zones", ()):
+            zn = getattr(zone, "net_name", None)
+            if zn:
+                zone_outlines.setdefault(zn, []).append(
+                    [(p.x_mm, p.y_mm)
+                     for p in (getattr(zone, "polygon", ()) or ())])
+    except Exception:
+        zone_outlines = {}
+    for net in routes:
+        try:
+            groups = pad_region_groups(model, net)
+        except Exception:
+            continue
+        multi = {k: v for k, v in groups.items() if len(v) >= 2}
+        if multi:
+            try:
+                islands = net_copper_islands(
+                    model, net,
+                    extra_connectors=zone_outlines.get(net, ()))
+            except Exception:
+                islands = []
+            pad_island: dict = {}
+            for idx, isl in enumerate(islands):
+                for m in isl:
+                    if m and m[0] == "pad":
+                        pad_island.setdefault((m[1], str(m[2])), idx)
+            bad: dict = {}
+            for key, pads in multi.items():
+                idxs = {pad_island.get((r, str(n)), -1)
+                        for r, n in pads}
+                if len(idxs) != 1 or -1 in idxs:
+                    bad[key] = sorted("%s.%s" % (r, n)
+                                      for r, n in pads)
+            if bad:
+                detail = "; ".join(
+                    "region %s: %s" % (k, ", ".join(v))
+                    for k, v in sorted(bad.items()))
+                out["connectivity_splits"][net] = {
+                    "regions": {str(k): v for k, v in bad.items()}}
+                out["failed_reasons"][net] = (
+                    f"{net} copper split within a board region on "
+                    f"the final board ({detail}) — a routed net must "
+                    f"be one connected trace per region")
+        try:
+            touched = net_shorts(model, net)
+        except Exception:
+            continue
+        if touched:
+            out["copper_shorts"][net] = {"touches": touched}
+            out["failed_reasons"][net] = (
+                f"{net} copper touches {', '.join(touched)} "
+                f"on the final board — routed net must not short")
+    return out
+
+
+def commit_shaped_copper(incoming_tree, stored, new_results, changed,
+                         emit_common, routing_grid,
+                         protected=(), max_passes: int = 5) -> tuple:
+    """Write back shaped copper that passes the final-copper audit.
+
+    Builds the post-shape tree (rip up ``changed``, apply their new
+    copper), runs :func:`audit_routed_tree`, and reverts any net whose
+    new copper splits or shorts — restoring its incoming routes and
+    copper — then repeats until the audit is clean. The incoming board
+    is audit-clean, so reverting can only remove violations and the
+    loop terminates (worst case: everything reverted). Protected nets
+    are never ripped or reverted. Returns ``(tree, final_changed,
+    reverted)``; ``final_changed`` is the subset of ``changed``
+    actually kept, for tallies and reports.
+    """
+    from ..io import rip_up_nets
+    from .output import apply_routes_to_tree, routes_to_tracks_vias
+
+    keep_out = set(protected or ())
+    incoming = [n for n in dict.fromkeys(changed or ()) if n not in keep_out]
+    active = {n: new_results[n] for n in incoming if n in new_results}
+    reverted: list = []
+    tree = incoming_tree
+    for _ in range(max(1, int(max_passes))):
+        try:
+            new_t, new_v, new_a = routes_to_tracks_vias(
+                dict(active), routing_grid, **emit_common)
+            tree = apply_routes_to_tree(
+                rip_up_nets(incoming_tree, set(active)), new_t,
+                new_v, new_a)
+        except Exception:
+            break
+        try:
+            audit = audit_routed_tree(
+                tree, {**stored,
+                       **{n: active[n] for n in active}})
+        except Exception:
+            break
+        dirty = sorted(set(audit.get("connectivity_splits", {}))
+                       | set(audit.get("copper_shorts", {})))
+        dirty = [n for n in dirty if n in active]
+        if not dirty:
+            break
+        for n in dirty:
+            active.pop(n, None)
+            if n not in reverted:
+                reverted.append(n)
+    final_changed = [n for n in incoming if n in active]
+    return tree, final_changed, sorted(reverted)
+
+
+def dust_rescue_ok(hit_cells, branches, arc_pieces, grid, model, net_name,
                     track_half_mm: float, clearance_mm: float) -> bool:
     """Whether a gate trip is endpoint-local dust the smoothed copper may
     keep (proven clean), as opposed to a real excursion mid-route.
-
-    True only when every tripped cell box sits in the routed net's own
-    pad-entry neighborhood — within ``clearance + track_half + one grid
-    cell + the pad's own half-extent`` of its pad copper, the entry
-    halo where the raster cannot resolve a legal pad approach — *and*
-    the full-class margin (:func:`_rescue_margin`) clears
-    ``clearance_mm``. Mid-route trips — shove gap flights, keepout
-    grazes away from terminals — never qualify, so flows that assume
-    raw geometry are untouched.
     """
     if not hit_cells:
         return False
@@ -1174,7 +1408,7 @@ def rescue_eligible(hit_cells, branches, arc_pieces, grid, model, net_name,
         if not near:
             return False
     try:
-        margin = _rescue_margin(branches, arc_pieces, grid, model,
+        margin = _touch_margin(branches, arc_pieces, grid, model,
                                 net_name, track_half_mm)
     except Exception:
         return False

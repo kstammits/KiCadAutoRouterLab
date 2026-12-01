@@ -486,6 +486,43 @@ def _smooth_run(
     return cur
 
 
+def attachment_pins(branches) -> Set[Tuple[int, int]]:
+    """Waypoint cells where one branch leans on another (T-junctions).
+
+    For every branch endpoint, pin the nearby waypoints (Chebyshev ≤ 1
+    cell) of every *other* branch: the endpoint's own cell is already
+    pinned, but a sweep over the neighbor's merely adjacent interior
+    cell erases the joint while every gate stays green — the fit then
+    spans the gap and the emitted stub ends in air. Pinning forces a
+    run boundary there, so collapse/fillet must keep the joint cell
+    and emission still touches it. Only endpoints lean outward —
+    parallel mid-runs are untouched, so dense routing keeps its
+    smoothing.
+    """
+    ends: List[Tuple[int, int]] = []
+    for b in branches or ():
+        try:
+            if b:
+                ends.append((int(b[0][0]), int(b[0][1])))
+                ends.append((int(b[-1][0]), int(b[-1][1])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if not ends:
+        return set()
+    out: Set[Tuple[int, int]] = set()
+    for b in branches or ():
+        try:
+            pts = [(int(w[0]), int(w[1])) for w in b]
+        except (TypeError, ValueError, IndexError):
+            continue
+        for w in pts:
+            for e in ends:
+                if max(abs(w[0] - e[0]), abs(w[1] - e[1])) <= 1:
+                    out.add(w)
+                    break
+    return out
+
+
 def _split_runs(
     path: List[Tuple[int, int, int]],
     pinned: Set[Tuple[int, int]],

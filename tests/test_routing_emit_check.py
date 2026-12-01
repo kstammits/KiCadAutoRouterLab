@@ -16,7 +16,7 @@ from kicad_autorouter.board_model.model import (
     BoardRegion, Footprint, Pad, Point, Track, Via,
 )
 from kicad_autorouter.routing.verify import (
-    copper_violate_is_graze,
+    copper_clears,
     fitted_pieces_violate,
     gate_touch_margin,
 )
@@ -285,7 +285,7 @@ def test_resolve_gate_trip_mid_route_dust_still_falls_back():
 
 def _tiebreak(model, clearance_mm=0.21):
     # Emitted track: row 5 centerline y=0.55, copper edge at 0.675.
-    return copper_violate_is_graze(
+    return copper_clears(
         [[(0, 5, 0), (12, 5, 0)]], [()], _BoardGrid(), model,
         "X1", 0.125, clearance_mm)
 

@@ -142,10 +142,12 @@ class SingleNetRouter:
         # Safety net: bound A* node expansions per search so a hard/blocked
         # net fails fast instead of hanging the server thread for minutes.
         self.max_expansions = max_expansions
-        # THT via mask: True at (row, col) where through-hole pads allow free layer transition
+        # THT via mask: True at (row, col) where through-hole pads allow
+        # a free layer transition (the barrel already exists, so hopping
+        # there beats drilling a fresh via).
         self.tht_via_mask = tht_via_mask if tht_via_mask is not None else np.zeros((self.H, self.W), dtype=bool)
         # Via-block mask: True at (row, col) where vias are forbidden (SMD
-        # pad solder/fanout areas). THT-free transitions win ties.
+        # pad solder/fanout areas).
         self.via_block_mask = via_block_mask if via_block_mask is not None else np.zeros((self.H, self.W), dtype=bool)
         # Via clearance halo radius (cells): a drilled via's annulus plus
         # clearance to foreign copper. 0 = single-cell check.
@@ -188,6 +190,7 @@ class SingleNetRouter:
         should_cancel=None,  # fn() -> bool — checked between pairs + inside A*
         seed_cells: Optional[List[Tuple[int, int, int]]] = None,  # kept same-net copper to join
         trunk_root: Optional[Tuple[int, int, int]] = None,  # trunk-growth root terminal (ground nets): attach each terminal to the root tree supply-outward instead of Kruskal chaining
+        tht_cells: Collection[Tuple[int, int]] = (),  # (col, row) of plated-THT terminals: the barrel joins every copper layer, so the search may terminate (and resume) on whichever layer it reaches first instead of hopping to the footprint layer
     ) -> RouteResult:
         """Route a net connecting all terminals.
 
@@ -317,6 +320,20 @@ class SingleNetRouter:
             if should_cancel is not None and should_cancel():
                 raise RoutingCancelled(f"cancelled before pair {(i, j)}")
             si, sj = terminals[i], terminals[j]
+            # Layer-neutral start/goal for THT terminals: search from
+            # both layers and guide without a layer term, so copper
+            # stays on the trunk layer instead of diving to the
+            # footprint layer and wandering back.
+            si_tht = (si[0], si[1]) in tht
+            sj_tht = (sj[0], sj[1]) in tht
+            if si_tht:
+                _alt = [(si[0], si[1], ll) for ll in range(self.n_layers)
+                        if ll != si[2]]
+            else:
+                _alt = []
+            _h2d = bool(si_tht or sj_tht)
+            # THT goal accepts either layer (twin cells in the goal
+            # mask); guide the search layer-agnostically below.
             window = for_pair(
                 si[0], si[1], sj[0], sj[1], self.W, self.H,
                 self.window_margin_cells,
@@ -391,6 +408,8 @@ class SingleNetRouter:
                     goal_mask=goal,
                     passable=seed_mask,
                     expansion_allowance=allowance,
+                    alt_starts=_alt,
+                    heuristic_2d=_h2d,
                 )
                 dt_attempt = time.perf_counter() - t_attempt
                 expansions_total += result.expansions
@@ -545,11 +564,21 @@ class SingleNetRouter:
         # records edge (i, K), which the path genuinely spans.
         all_term_mask = np.zeros((self.n_layers, self.H, self.W), dtype=bool)
         term_index: Dict[Tuple[int, int, int], int] = {}
+        tht = set((int(c), int(r)) for c, r in (tht_cells or ()))
         for idx, t in enumerate(terminals):
             c, r, l = tuple(t)
             if 0 <= l < self.n_layers and 0 <= r < self.H and 0 <= c < self.W:
                 all_term_mask[l, r, c] = True
             term_index[tuple(t)] = idx
+            # Plated barrels join every copper layer: accept the twin
+            # cell on every other layer as the same terminal, so the
+            # trunk ends where it arrives instead of hopping down to
+            # the footprint layer and wandering back up.
+            if (c, r) in tht:
+                for ll in range(self.n_layers):
+                    if ll != l and 0 <= r < self.H and 0 <= c < self.W:
+                        all_term_mask[ll, r, c] = True
+                    term_index[(c, r, ll)] = idx
 
         for i, j in pair_order:
             if uf.components == 1:
@@ -578,12 +607,19 @@ class SingleNetRouter:
             si_cell = tuple(terminals[i])
             all_goal = all_term_mask.copy()
             all_goal[si_cell[2], si_cell[1], si_cell[0]] = False
+            if (si_cell[0], si_cell[1]) in tht:
+                for ll in range(self.n_layers):
+                    all_goal[ll, si_cell[1], si_cell[0]] = False
             same = uf.find(i)
             for k, t in enumerate(terminals):
                 if k != i and uf.find(k) == same:
                     c, r, l = tuple(t)
                     if 0 <= l < self.n_layers and 0 <= r < self.H and 0 <= c < self.W:
                         all_goal[l, r, c] = False
+                    if (c, r) in tht:
+                        for ll in range(self.n_layers):
+                            if 0 <= r < self.H and 0 <= c < self.W:
+                                all_goal[ll, r, c] = False
             term_goal = all_goal if base is None else (base | all_goal)
             success, path, cost = _search_pair(i, j, term_goal, seed_mask)
             if success:
@@ -938,6 +974,8 @@ class SingleNetRouter:
         goal_mask: Optional[np.ndarray] = None,  # (n_layers, H, W) bool: any True cell is a valid goal
         passable: Optional[np.ndarray] = None,  # (n_layers, H, W) bool: kept same-net copper — walkable + valid goal
         expansion_allowance: Optional[int] = None,  # stop this search after this many pops (net budget remainder; None = no cap)
+        alt_starts: Collection[Tuple[int, int, int]] = (),  # extra g=0 roots (THT twin layer): layer-neutral start
+        heuristic_2d: bool = False,  # drop the layer term from h: twin goals make layer guidance pure bias
     ) -> RouteResult:
         """A* search on 3D grid with via transitions.
 
@@ -971,8 +1009,12 @@ class SingleNetRouter:
         # tolled corridor an inflated heuristic thrashes (repeated
         # re-expansion) instead of guiding.
         hw = self.cost_map.heuristic_weight if heuristic_weight is None else heuristic_weight
-        def heuristic(c, r, l):
-            return (abs(c - gc) + abs(r - gr) + abs(l - gl)) * self.cost_map.base_cost * hw
+        if heuristic_2d:
+            def heuristic(c, r, l):
+                return (abs(c - gc) + abs(r - gr)) * self.cost_map.base_cost * hw
+        else:
+            def heuristic(c, r, l):
+                return (abs(c - gc) + abs(r - gr) + abs(l - gl)) * self.cost_map.base_cost * hw
 
         # Quick goal_mask check for start cell (passable alone does not
         # trivially succeed: connector searches start on kept copper and
@@ -994,8 +1036,26 @@ class SingleNetRouter:
         seq = itertools.count()
         start_h = heuristic(sc, sr, sl)
         start_spread = max(abs(sc - gc), abs(sr - gr))
-        start_h_unweighted = abs(sc - gc) + abs(sr - gr) + abs(sl - gl)
-        heapq.heappush(open_set, (start_h, start_spread, start_h_unweighted, 0, next(seq), sc, sr, sl))
+        if heuristic_2d:
+            start_h_unweighted = abs(sc - gc) + abs(sr - gr)
+        else:
+            start_h_unweighted = abs(sc - gc) + abs(sr - gr) + abs(sl - gl)
+        # All roots up front, layer 0 first: exact ties break toward
+        # the primary side deterministically (the footprint-layer
+        # primary used to win ties by push accident).
+        _roots = [(sc, sr, sl)]
+        for _alt in sorted(set(tuple(a) for a in (alt_starts or ()))):
+            try:
+                _ac, _ar, _al = int(_alt[0]), int(_alt[1]), int(_alt[2])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if (_ac, _ar, _al) in _roots:
+                continue
+            if not (0 <= _ar < self.H and 0 <= _ac < self.W
+                    and 0 <= _al < self.n_layers):
+                continue
+            _roots.append((_ac, _ar, _al))
+        _roots.sort(key=lambda t: t[2])
 
         # g_score array clipped to the window: [layer, row - r0, col - c0].
         # Small windows shrink both the allocation and the expansion flood.
@@ -1007,7 +1067,20 @@ class SingleNetRouter:
         g_score = np.full(
             (self.n_layers, r1 - r0 + 1, c1 - c0 + 1), INF, dtype=np.int32
         )
-        g_score[sl, sr - r0, sc - c0] = 0
+        for _rc, _rr, _rl in _roots:
+            _in_window = (c0 <= _rc <= c1 and r0 <= _rr <= r1)
+            if not _in_window and (_rc, _rr, _rl) != (sc, sr, sl):
+                continue
+            if g_score[_rl, _rr - r0, _rc - c0] <= 0:
+                continue
+            g_score[_rl, _rr - r0, _rc - c0] = 0
+            _ah = heuristic(_rc, _rr, _rl)
+            _aspread = max(abs(_rc - gc), abs(_rr - gr))
+            if heuristic_2d:
+                _ah0 = abs(_rc - gc) + abs(_rr - gr)
+            else:
+                _ah0 = abs(_rc - gc) + abs(_rr - gr) + abs(_rl - gl)
+            heapq.heappush(open_set, (_ah, _aspread, _ah0, 0, next(seq), _rc, _rr, _rl))
 
         # Local bindings for the hot expansion loop: per-neighbor method
         # calls and ``self.`` attribute lookups dominate A* runtime, so
@@ -1145,7 +1218,10 @@ class SingleNetRouter:
                     g_score[l, nr - r0, nc - c0] = ng
                     parent[(nc, nr, l)] = (c, r, l)
                     nf = ng + heuristic(nc, nr, l)
-                    nh = abs(nc - gc) + abs(nr - gr) + abs(l - gl)
+                    if heuristic_2d:
+                        nh = abs(nc - gc) + abs(nr - gr)
+                    else:
+                        nh = abs(nc - gc) + abs(nr - gr) + abs(l - gl)
                     nspread = max(abs(nc - gc), abs(nr - gr))
                     heappush(open_set, (nf, nspread, nh, ng, next(seq), nc, nr, l))
 
@@ -1163,7 +1239,10 @@ class SingleNetRouter:
                     g_score[nl, r - r0, c - c0] = ng
                     parent[(c, r, nl)] = (c, r, l)
                     nf = ng + heuristic(c, r, nl)
-                    nh = abs(c - gc) + abs(r - gr) + abs(nl - gl)
+                    if heuristic_2d:
+                        nh = abs(c - gc) + abs(r - gr)
+                    else:
+                        nh = abs(c - gc) + abs(r - gr) + abs(nl - gl)
                     nspread = max(abs(c - gc), abs(r - gr))
                     heappush(open_set, (nf, nspread, nh, ng, next(seq), c, r, nl))
 

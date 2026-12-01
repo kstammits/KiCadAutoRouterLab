@@ -20,6 +20,7 @@ from kicad_autorouter.board_model import (
     BoardRegion,
     NetConnection,
     Point,
+    arcs,
     board_model,
     tracks,
 )
@@ -165,7 +166,18 @@ def test_single_region_net_never_leaves_outline():
         )
         assert poly.covers(mid), f"SIG left board outline: {tr.start}-{tr.end}"
         checked += 1
-    assert checked > 0, "expected SIG copper"
+    from kicad_autorouter.board_model import sample_circular_arc
+    for ar in arcs(result.pcb_tree):
+        if ar.net_name != "SIG":
+            continue
+        for x, y in sample_circular_arc(
+                (ar.start.x_mm, ar.start.y_mm),
+                (ar.mid.x_mm, ar.mid.y_mm),
+                (ar.end.x_mm, ar.end.y_mm), 12):
+            assert poly.covers(ShapelyPoint(x, y)), \
+                f"SIG arc left board outline: {ar.start}-{ar.end}"
+            checked += 1
+    assert checked > 0, "expected SIG copper (tracks or arcs)"
 
 
 def test_tube111_c2tubeout_stays_inside_outline():

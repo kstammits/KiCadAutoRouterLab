@@ -23,10 +23,9 @@ from kicad_autorouter.io import rip_up_nets
 from kicad_autorouter.routing.output import apply_routes_to_tree
 from kicad_autorouter.routing.pipeline import (
     RoutingParams,
-    RoutingResult,
     refine_routing,
 )
-from kicad_autorouter.routing.flow import apply_polished, run_product_flow
+from kicad_autorouter.routing.flow import polish_board, run_product_flow
 
 from ui.debug_grids import _cost_grid_to_debug
 
@@ -410,10 +409,6 @@ def _run_polish_job(job_id: str) -> None:
     if bundle.get("version") != version_at_start:
         _fail("board changed since routing — re-route first, then polish")
         return
-    routing_grid = STATE.routing_grid
-    if routing_grid is None:
-        _fail("no routing grid — route first")
-        return
     stored = bundle["routes"]
     widths = bundle["widths"]
     missing = sorted({n for n in net_names if n not in stored})
@@ -424,23 +419,18 @@ def _run_polish_job(job_id: str) -> None:
         _fail(f"nothing polishable (missing: {missing}; "
               f"protected: {skipped_protected})")
         return
-    # Shared writeback: polish + convert + splice. The stash has no
-    # RoutingResult, so synthesize the minimal carrier (tallies unused).
-    synth = RoutingResult(
-        tracks_added=0, vias_added=0, arcs_added=0, total_wire_mm=0.0,
-        nets_routed=0, nets_failed=0, drc_clean=True, drc_violations=0,
-        pcb_tree=STATE.pcb_tree,
-        net_routes=dict(stored), width_map=dict(widths),
-    )
+    # Single product entry point: polish through flow.polish_board
+    # (route stands on error; the audit rides along in info).
     try:
-        wb = apply_polished(
-            synth, routing_grid, route_params, todo,
+        _polished, _pinfo = polish_board(
+            STATE.pcb_tree, stored, widths, route_params, todo,
             protected_nets=protected_nets,
             extra_power_nets=extra_power,
             effort=float(route_params.smooth_effort),
             progress_cb=_on_progress,
             should_cancel=_should_cancel,
         )
+        wb = _pinfo["polish_writeback"]
     except Exception as exc:  # noqa: BLE001 — surfaced via poll, never a hang
         logger.exception("polish job %s failed", job_id)
         _fail(f"polish failed: {exc}")
@@ -474,6 +464,13 @@ def _run_polish_job(job_id: str) -> None:
             STATE.cost_grid = None  # copper moved: force a rebuild next run
             STATE.version += 1
             version = STATE.version
+        # Shaped-copper sign-off rides along from polish_board (fail
+        # loudly in the payload, never silent).
+        payload["connectivity_splits"] = dict(
+            _pinfo.get("connectivity_splits", {}))
+        payload["copper_shorts"] = dict(_pinfo.get("copper_shorts", {}))
+        for _n, _r in _pinfo.get("failed_reasons", {}).items():
+            logger.warning("polish job %s: %s", job_id, _r)
         if route_params.run_drc:
             try:
                 drc = run_drc_on_tree(tree)

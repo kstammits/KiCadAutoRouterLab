@@ -503,13 +503,20 @@ def reflow_and_rewrite(
         tht_sites=_tht_sites_by_net(copper_model, routing_grid),
         extra_power=extra_power_nets,
     )
+    # Commit through the final-copper audit: revert any net whose new
+    # copper splits or shorts (restores its incoming routes/copper).
+    from .verify import commit_shaped_copper
+    _tree, _kept, _reverted = commit_shaped_copper(
+        result.pcb_tree, stored, new_results, changed, common,
+        routing_grid)
+    tree = _tree
+    if _reverted:
+        report["short_reverts"] = _reverted
+    changed = _kept
     old_tracks, old_vias, old_arcs = routes_to_tracks_vias(
         {n: stored[n] for n in changed}, routing_grid, **common)
     new_tracks, new_vias, new_arcs = routes_to_tracks_vias(
         {n: new_results[n] for n in changed}, routing_grid, **common)
-    tree = apply_routes_to_tree(
-        rip_up_nets(result.pcb_tree, set(changed)), new_tracks,
-        new_vias, new_arcs)
     wire_delta = sum(
         float(getattr(new_results[n], "wire_mm", 0.0) or 0.0)
         - float(getattr(stored[n], "wire_mm", 0.0) or 0.0)

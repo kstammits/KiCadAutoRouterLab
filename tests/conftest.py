@@ -95,19 +95,37 @@ def _param_uses_tube111(item):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items):
-    """Attach tube111/needs_cli marks before `-m` filtering runs."""
+    """Attach tube111/needs_cli marks before `-m` filtering runs.
+
+    Prefix lists are rename-fragile, so the hook also sniffs the test
+    source for direct tube111/kicad-cli references: a rename no longer
+    silently re-enters the fast loop. Prefer explicit inline marks for
+    new tests; this hook is the safety net.
+    """
+    import inspect
     for item in items:
         nodeid = item.nodeid
         lowered = nodeid.lower()
         fixturenames = getattr(item, "fixturenames", ())
+        src_hit = ""
+        try:
+            src_hit = inspect.getsource(item.function).lower()
+        except Exception:
+            pass
         if (
             "tube111" in lowered
             or any(f in fixturenames for f in _TUBE111_FIXTURES)
             or _param_uses_tube111(item)
             or any(nodeid.startswith(p) for p in _TUBE111_NODE_PREFIXES)
+            or ("tube111" in src_hit and "parse_file" in src_hit)
+            or "tube111.kicad_pcb" in src_hit
         ):
             item.add_marker(pytest.mark.tube111)
-        if any(nodeid.startswith(p) for p in _NEEDS_CLI_NODE_PREFIXES):
+        if (
+            any(nodeid.startswith(p) for p in _NEEDS_CLI_NODE_PREFIXES)
+            or "kicad-cli" in src_hit
+            or "kicad_cli" in src_hit
+        ):
             item.add_marker(pytest.mark.needs_cli)
 
 

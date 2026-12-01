@@ -66,6 +66,7 @@ class RoutingResult:
     net_routes: Dict[str, object] = field(default_factory=dict)  # net -> NetRouteResult (server-side only: feeds Polish; never serialized)
     width_map: Dict[str, float] = field(default_factory=dict)  # net -> emitted track width (route-time resolution; feeds Polish)
     net_stats: Dict[str, dict] = field(default_factory=dict)  # net -> per-net cost attribution {ok, expansions, wall_s, timings} (route_raw; benchmarks)
+    stage_trees: Dict[str, object] = field(default_factory=dict)  # opt-in intermediate copper (stage name -> pcb tree); see record_stage_trees
 
 
 from .route_raw import RawRoutes, route_raw
@@ -188,7 +189,19 @@ def _finish_with_stages(
     stage splices improved copper back into the tree and never fails
     the route — any error keeps the incoming copper; a cancel marks the
     result cancelled instead.
+
+    With ``params.record_stage_trees`` set, each stage snapshots its
+    output tree into ``result.stage_trees`` ("routed", "reflowed",
+    "viajogged", "lifted") for before/after review.
     """
+    record = bool(getattr(params, "record_stage_trees", False))
+    if record and finished.pcb_tree is not None:
+        try:
+            finished = replace(finished, stage_trees={
+                **dict(getattr(finished, "stage_trees", None) or {}),
+                "routed": finished.pcb_tree})
+        except Exception:
+            pass
     if (
         int(getattr(params, "reflow_max_nets", 0) or 0) > 0
         and finished.pcb_tree is not None
@@ -203,6 +216,13 @@ def _finish_with_stages(
                 extra_power_nets=extra_power_nets,
                 should_cancel=should_cancel,
             )
+            if record and finished.pcb_tree is not None:
+                try:
+                    finished = replace(finished, stage_trees={
+                        **dict(getattr(finished, "stage_trees", None) or {}),
+                        "reflowed": finished.pcb_tree})
+                except Exception:
+                    pass
         except RoutingCancelled:
             finished = replace(finished, cancelled=True)
         except Exception:  # noqa: BLE001 — route stands, reflow skipped
@@ -221,6 +241,13 @@ def _finish_with_stages(
                 extra_power_nets=extra_power_nets,
                 should_cancel=should_cancel,
             )
+            if record and finished.pcb_tree is not None:
+                try:
+                    finished = replace(finished, stage_trees={
+                        **dict(getattr(finished, "stage_trees", None) or {}),
+                        "viajogged": finished.pcb_tree})
+                except Exception:
+                    pass
         except RoutingCancelled:
             finished = replace(finished, cancelled=True)
         except Exception:  # noqa: BLE001 — route stands, viajog skipped
@@ -239,6 +266,13 @@ def _finish_with_stages(
                 extra_power_nets=extra_power_nets,
                 should_cancel=should_cancel,
             )
+            if record and finished.pcb_tree is not None:
+                try:
+                    finished = replace(finished, stage_trees={
+                        **dict(getattr(finished, "stage_trees", None) or {}),
+                        "lifted": finished.pcb_tree})
+                except Exception:
+                    pass
         except RoutingCancelled:
             finished = replace(finished, cancelled=True)
         except Exception:  # noqa: BLE001 — route stands, lift skipped

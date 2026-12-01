@@ -622,6 +622,7 @@ def retry_failed_with_shove(
         base_gnd = gnd_pad_components(model)
         routed_here.add(net)
         rep.routed = True
+        rep.route = (result.net_routes or {}).get(net)
         reports[net] = rep
     return model, tree, reports
 
@@ -733,5 +734,6 @@ def retry_failed_with_signal_shove(
         base_gnd = gnd_pad_components(model)
         routed_here.add(net)
         rep.routed = True
+        rep.route = (result.net_routes or {}).get(net)
         reports[net] = rep
     return model, tree, reports

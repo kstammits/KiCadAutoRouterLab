@@ -698,16 +698,18 @@ def pad_copper_polygon(pad) -> Polygon:
     hw, hh = w / 2.0, h / 2.0
     rect = Polygon([rot(-hw, -hh), rot(hw, -hh), rot(hw, hh), rot(-hw, hh)])
     if shape == "oval":
-        # Capsule ends (pour._paint_pad construction, but with the board
-        # sign convention): spine offset along local x by (w-h)/2, end
-        # discs of radius min/2.
-        ex, ey = ca * (w - h) / 2.0, sa * (w - h) / 2.0
+        # Exact stadium along the long axis (same spine as the router's
+        # _pad_spine_mm): a rect+discs union misplaces the end discs on
+        # tall pads (w<h) and overcovers corners. Segment buffer is exact
+        # for both orientations.
+        if w >= h:
+            lx, ly = (w - h) / 2.0, 0.0
+        else:
+            lx, ly = 0.0, (h - w) / 2.0
         r_end = min(w, h) / 2.0
-        ends = [
-            Point(cx - ex, cy - ey).buffer(r_end),
-            Point(cx + ex, cy + ey).buffer(r_end),
-        ]
-        return unary_union([rect, *ends])
+        if r_end <= 0:
+            return Point(cx, cy)
+        return LineString([rot(-lx, -ly), rot(lx, ly)]).buffer(r_end)
     return rect
 
 
