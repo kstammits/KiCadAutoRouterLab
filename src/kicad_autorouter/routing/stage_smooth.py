@@ -10,6 +10,7 @@ from .grid import RoutingGrid
 from .obstacles import BLOCKED, stamp_square
 from .router import RouteResult as NetRouteResult
 from .verify import fitted_pieces_violate, gate_touch_margin, dust_rescue_ok
+from .verify import _tally as _gate_tally
 from .smooth import smooth_branch_pieces, smooth_grid_path, smoothed_wire_mm
 from .smooth import resolve_config as resolve_smooth_config
 from .biarc import pieces_wire_cells
@@ -27,6 +28,7 @@ def _resolve_gate_trip(raw_res, smoothed_res, violations,
     proves endpoint-local dust, keep the smoothed copper; else fall back
     to the pre-smooth search path (re-gated, single fallback, no loops).
     """
+    _gate_tally("smooth_gate.trips")
     is_touch, margin = gate_touch_margin(
         list(_branch_paths(smoothed_res)),
         tuple(getattr(smoothed_res, "arc_pieces", ()) or ()),
@@ -40,6 +42,7 @@ def _resolve_gate_trip(raw_res, smoothed_res, violations,
         detail = "; ".join(violations[:3])
         if len(violations) > 3:
             detail += f" (+{len(violations) - 3} more)"
+        _gate_tally("smooth_gate.touch_loud_fail")
         return None, (
             f"emit gate: fitted copper crosses hard exclusion "
             f"({detail}; {margin_txt}); failing loudly instead "
@@ -66,6 +69,7 @@ def _resolve_gate_trip(raw_res, smoothed_res, violations,
         except Exception:
             rescued = False
         if rescued:
+            _gate_tally("smooth_gate.dust_rescued")
             return smoothed_res, None, False
     raw_violations = fitted_pieces_violate(
         list(_branch_paths(raw_res)), (),
@@ -75,12 +79,14 @@ def _resolve_gate_trip(raw_res, smoothed_res, violations,
         detail = "; ".join(raw_violations[:3])
         if len(raw_violations) > 3:
             detail += f" (+{len(raw_violations) - 3} more)"
+        _gate_tally("smooth_gate.graze_loud_fail")
         return None, (
             f"emit gate: smoothed copper grazes hard exclusion "
             f"({margin_txt}) but the raw search path also trips "
             f"({detail}); failing loudly instead "
             f"of writing DRC-dirty copper"
         ), False
+    _gate_tally("smooth_gate.raw_fallback_adopted")
     return raw_res, None, True
 
 
@@ -123,7 +129,7 @@ def smooth_cfg_kwargs(cfg: dict) -> dict:
 
 
 def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_threshold: int = 100,
-                   pinned=None, soft_mask=None, clearance_radius: int = 0,
+                   pinned=None, soft_mask=None,
                    blocked_mask=None,
                    fit_arcs: bool = False, max_radius_mm: float = 1.0,
                    min_leg_mm: float = 0.3, sample_mm: float = 0.05,
@@ -152,18 +158,19 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
     collapsing — only corners with roomy legs survive. ``0`` keeps legacy
     shortcut-everything smoothing.
 
-    The shortcut footprint covers ``max(corridor - 1, clearance_radius)``
-    so smoothed copper keeps clearance to neighboring tracks, and
-    penalized cells (other nets' pad rings, edge keepout) block shortcuts
-    except inside ``soft_mask`` (this net's own pads). ``blocked_mask`` is
+    The shortcut footprint covers ``corridor - 1`` (track copper only).
+    Clearance lives in the stamped corridors on the cost grid, so the
+    feeler must not add it again — counting clearance on both sides
+    strands the pull in channels that are legally walkable (the same
+    single-count rule the hard exclusion already uses: its disc bakes
+    pad copper + clearance + track half-width, so it is tested with
+    the copper half-width). Penalized cells (other nets' pad rings,
+    edge keepout) block shortcuts except inside ``soft_mask`` (this
+    net's own pads). ``blocked_mask`` is
     the per-net hard exclusion (foreign-THT rings): shortcuts may never
-    cross it, with no soft exemption. The exclusion disc already bakes pad
-    copper + clearance + track half-width, so it is tested with the track
-    copper half-width (``corridor - 1``) rather than the full clearance
-    halo — otherwise clearance is counted twice and no detour chord is
-    ever walkable. The cost grid keeps the full halo.
+    cross it, with no soft exemption. The cost grid keeps the full halo.
     """
-    corridor_radius = max(max(0, corridor - 1), max(0, clearance_radius))
+    corridor_radius = max(0, corridor - 1)
     hard_radius = max(0, corridor - 1)
 
     # Collect all branch endpoints as pinned points (Steiner connections).

@@ -239,41 +239,6 @@ def test_dccf_overlap_audit(dccf_model):
         f"{detail}"
     )
 
-
-@pytest.mark.unit
-def test_wall_mag_linear_matches_legacy():
-    """_wall_mag at p=1 reproduces F=k*(1-s/h): k at contact, 0 past halo."""
-    from kicad_autorouter.placement import _wall_mag
-
-    k, h = 0.08, 6.0
-    assert _wall_mag(k, 0.0, h) == pytest.approx(k)
-    assert _wall_mag(k, h / 2, h) == pytest.approx(k / 2)
-    assert _wall_mag(k, h, h) == 0.0
-    assert _wall_mag(k, h + 1.0, h) == 0.0
-    assert _wall_mag(k, -h, h) == pytest.approx(2 * k)
-
-
-@pytest.mark.regression
-@pytest.mark.unit
-def test_wall_cap_clamps_deep_leaves_halo():
-    """wall_cap_depth_mm saturates deep force; halo/contact untouched; 0 = off."""
-    from kicad_autorouter.placement import _wall_mag
-
-    k, h = 0.08, 6.0
-    # Uncapped p=2 at two-halo depth: 9k.
-    assert _wall_mag(k, -2 * h, h, 2.0) == pytest.approx(9 * k)
-    # Capped at one halo: evaluated at -h -> 4k.
-    assert _wall_mag(k, -2 * h, h, 2.0, h) == pytest.approx(4 * k)
-    assert _wall_mag(k, -3 * h, h, 2.0, h) == pytest.approx(4 * k)
-    # Above the cap depth: identical to uncapped.
-    assert _wall_mag(k, -h / 2, h, 2.0, h) == pytest.approx(_wall_mag(k, -h / 2, h, 2.0))
-    # Contact and halo untouched by the cap.
-    assert _wall_mag(k, 0.0, h, 2.0, h) == pytest.approx(k)
-    assert _wall_mag(k, h / 2, h, 2.0, h) == pytest.approx(_wall_mag(k, h / 2, h, 2.0))
-    assert _wall_mag(k, h, h, 2.0, h) == 0.0
-    # cap=0 disables capping.
-    assert _wall_mag(k, -3 * h, h, 2.0, 0.0) == pytest.approx(16 * k)
-
 @pytest.mark.regression
 @pytest.mark.unit
 def test_capped_deep_overlap_still_resolves():

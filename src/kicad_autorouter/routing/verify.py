@@ -44,6 +44,48 @@ _SHARED_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
 _SHARED_CACHE_MAX = 8
 
 
+# Branch-gate decision counters (measurement only). Always-on dict
+# increments at each gate verdict; routing decisions never read them.
+# Snapshot with :func:`gate_stats_snapshot` from experiment drivers.
+_GATE_STATS: dict = {}
+
+# H4 (polish ranking under two margins) needs the expensive full-class
+# margin per candidate: computed only while an experiment driver flips
+# this flag, never in production runs.
+_MEASURE_RANKING_MARGIN = False
+
+
+def _tally(key: str, amount: int = 1) -> None:
+    try:
+        _GATE_STATS[key] = _GATE_STATS.get(key, 0) + int(amount)
+    except Exception:
+        pass
+
+
+def _record(key: str, value) -> None:
+    try:
+        _GATE_STATS.setdefault(key, []).append(value)
+    except Exception:
+        pass
+
+
+def gate_stats_snapshot() -> dict:
+    """Copy of the gate decision counters for experiment drivers."""
+    try:
+        return {k: (list(v) if isinstance(v, list) else v)
+                for k, v in _GATE_STATS.items()}
+    except Exception:
+        return {}
+
+
+def reset_gate_stats() -> None:
+    """Clear the gate decision counters (experiment drivers)."""
+    try:
+        _GATE_STATS.clear()
+    except Exception:
+        pass
+
+
 def share_group_key(model_fingerprint: int, vias_fingerprint: int,
                     grid, clearance_mm: float, track_half_mm: float,
                     extra_margin_mm: float, region_tag) -> tuple:
@@ -682,6 +724,110 @@ def _emitted_segs(branches, arc_pieces):
                 yield (c1, r1, c2, r2, l1)
 
 
+def emitted_crossings(branches, arc_pieces):
+    """Self-intersections of emitted copper, with provenance.
+
+    Returns a list of ``(x, y, layer, (bi, i), (bj, j), kind)`` where
+    ``(x, y)`` is the crossing in grid-float coordinates, ``(bi, i)``
+    names branch ``bi`` segment ``i`` (``(x1, y1)->(x2, y2)``, same
+    units), and ``kind`` is ``"x"`` for an interior-interior crossing
+    or ``"t"`` for an endpoint landing strictly inside another
+    segment. Shared endpoints (joints, T-junction meetings, consecutive
+    segments) are not crossings. Fitted pieces participate exactly as
+    emitted (arcs flattened, like :func:`_emitted_segs`); callers that
+    cannot move arc anchors skip pairs touching fitted branches
+    (``bi``/``bj`` still reported so they can tell).
+
+    One shared helper for every shaper: polish vetoes candidates that
+    introduce these (a self-crossing is never the intended copper),
+    groom splits and excises them. Detection only — legality stays
+    with the gates and the final audit.
+    """
+    from shapely.geometry import LineString
+
+    def _is_end(line, px, py, eps=1e-9):
+        try:
+            c0, cn = line.coords[0], line.coords[-1]
+        except (TypeError, ValueError, IndexError):
+            return False
+        return ((abs(c0[0] - px) <= eps and abs(c0[1] - py) <= eps)
+                or (abs(cn[0] - px) <= eps and abs(cn[1] - py) <= eps))
+
+    segs = []  # (layer, LineString, (bi, seg_i), fitted_flag)
+    per_branch = list(arc_pieces or ())
+    use_fitted = bool(per_branch) and len(per_branch) == len(
+        list(branches or ()))
+    for bi, branch in enumerate(branches or ()):
+        pieces = [p for p in (per_branch[bi] if bi < len(per_branch)
+                             else ()) if p]
+        if use_fitted and pieces:
+            k = 0
+            for p in pieces:
+                if not p:
+                    continue
+                if p[0] == "seg":
+                    _, c1, r1, c2, r2, layer = p
+                    if c1 == c2 and r1 == r2:
+                        continue
+                    try:
+                        line = LineString([(float(c1), float(r1)),
+                                           (float(c2), float(r2))])
+                    except (TypeError, ValueError):
+                        continue
+                    segs.append((layer, line, (bi, k), True))
+                    k += 1
+                elif p[0] == "arc":
+                    try:
+                        _, c1, r1, cm, rm, c2, r2, layer = p
+                        pts = _flatten_arc(c1, r1, cm, rm, c2, r2)
+                    except Exception:
+                        continue
+                    for m in range(len(pts) - 1):
+                        (ax, ay), (bx, by) = pts[m], pts[m + 1]
+                        if ax == bx and ay == by:
+                            continue
+                        segs.append((layer,
+                                     LineString([(ax, ay), (bx, by)]),
+                                     (bi, k), True))
+                        k += 1
+            continue
+        pts = list(branch)
+        for i in range(len(pts) - 1):
+            try:
+                c1, r1, l1 = pts[i]
+                c2, r2, l2 = pts[i + 1]
+                x1, y1, x2, y2 = (float(c1), float(r1),
+                                  float(c2), float(r2))
+            except (TypeError, ValueError, IndexError):
+                continue
+            if l1 != l2 or (x1 == x2 and y1 == y2):
+                continue
+            segs.append((l1, LineString([(x1, y1), (x2, y2)]),
+                         (bi, i), False))
+    out = []
+    for a in range(len(segs)):
+        la, ga, pa, _fa = segs[a]
+        for b in range(a + 1, len(segs)):
+            lb, gb, pb, _fb = segs[b]
+            if la != lb:
+                continue
+            try:
+                inter = ga.intersection(gb)
+            except Exception:
+                continue
+            if inter.is_empty or inter.geom_type != "Point":
+                continue
+            px, py = float(inter.x), float(inter.y)
+            # Shared endpoints are joints, not crossings.
+            end_a, end_b = _is_end(ga, px, py), _is_end(gb, px, py)
+            if end_a and end_b:
+                continue
+            # Endpoint-interior touch (T) vs interior-interior (X).
+            kind = "t" if (end_a != end_b) else "x"
+            out.append((px, py, la, pa, pb, kind))
+    return out
+
+
 def gate_touch_margin(branches, arc_pieces, grid, model, net_name,
                       track_half_mm: float, clearance_mm: float = 0.0):
     """Classify an emit-gate trip as real copper touch vs raster graze.
@@ -983,19 +1129,25 @@ def copper_clears(branches, arc_pieces, grid, model, net_name,
     """
     try:
         if not _emit_inside_board(branches, arc_pieces, grid, model):
+            _tally("copper_clears.outside_board")
             return False, 0.0
         margin = _touch_margin(branches, arc_pieces, grid, model,
                                 net_name, track_half_mm)
+        _tally("copper_clears.margin_checked")
     except Exception:
+        _tally("copper_clears.error")
         return False, 0.0
     try:
         rule = float(clearance_mm)
     except (TypeError, ValueError):
         return False, 0.0
     if not math.isfinite(margin):
+        _tally("copper_clears.graze_adopted")
         return True, margin
     if margin >= rule:
+        _tally("copper_clears.graze_adopted")
         return True, margin
+    _tally("copper_clears.margin_veto")
     return False, margin
 
 

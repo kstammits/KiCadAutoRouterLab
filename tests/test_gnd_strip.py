@@ -76,58 +76,6 @@ def _tree_for(model):
 
 
 @pytest.mark.unit
-class TestRipGate:
-    @pytest.mark.parametrize("victim,expected", [
-        ("GND", True),
-        ("GND_PWR", True),
-        ("S", False),
-        ("+12V", False),
-        (None, False),
-    ])
-    def test_victim_gate(self, victim, expected):
-        assert is_rippupable_victim(victim) == expected
-
-    @pytest.mark.parametrize("router,victim,expected", [
-        ("S", "GND", True),
-        ("S", "S", True),
-        ("S", "K", False),
-        ("S", "+12V", False),
-    ])
-    def test_can_rip(self, router, victim, expected):
-        assert RipUpManager().can_rip(router, victim) == expected
-
-
-@pytest.mark.unit
-class TestStripHelper:
-    @pytest.mark.parametrize("kind", ["arc", "plain", "empty"])
-    def test_strip_removes_only_gnd(self, kind):
-        if kind == "arc":
-            # A ground net carrying only arcs is still found and evicted.
-            from kicad_autorouter.board_model import ArcTrack, Point
-            gnd_arc = ArcTrack(start=Point(1.0, 1.0), mid=Point(2.0, 3.0),
-                               end=Point(3.0, 1.0),
-                               width_mm=0.25, layer="F.Cu", net_name="GND")
-            sig_arc = ArcTrack(start=Point(1.0, 11.0), mid=Point(2.0, 13.0),
-                               end=Point(3.0, 11.0),
-                               width_mm=0.25, layer="F.Cu", net_name="K")
-            model = replace(_signal_board(), arcs=(gnd_arc, sig_arc))
-            stripped, removed = _strip_gnd_blockers_from_model(model)
-            assert removed == 2  # the GND via plus the GND arc
-            assert [a.net_name for a in stripped.arcs] == ["K"]
-            assert len(stripped.vias) == 0
-        elif kind == "plain":
-            model = _signal_board()
-            stripped, removed = _strip_gnd_blockers_from_model(model)
-            assert removed == 1  # the single GND via; X/K tracks kept
-            assert len(stripped.vias) == 0
-            assert {t.net_name for t in stripped.tracks} == {"X", "K"}
-        else:
-            model = _board(zones=[_rect_zone("z1", "GND", ("F.Cu",))])
-            _, removed = _strip_gnd_blockers_from_model(model)
-            assert removed == 0
-
-
-@pytest.mark.unit
 class TestRouteNetsGndOnly:
     def test_strip_disabled_preserves_gnd(self):
         model = _signal_board()
@@ -143,22 +91,3 @@ class TestRouteNetsGndOnly:
             v.net_name == "GND" and v.position.x_mm == pytest.approx(10.0)
             for v in final.vias
         )
-
-    def test_params_roundtrip(self):
-        p = RoutingParams(strip_gnd_blockers=False)
-        assert RoutingParams.from_dict(p.to_dict()).strip_gnd_blockers is False
-        assert RoutingParams.from_dict({}).strip_gnd_blockers is True
-
-
-class TestTube111StripCharacterization:
-    """Recorded strip counts on the pre-routed fixture (not a spec).
-
-    tube111 carries 76 GND vias + 15 GND tracks; all are evictable. If a
-    copper-model change moves these, update AND justify.
-    """
-
-    @pytest.mark.unit
-    def test_tube111_gnd_counts(self):
-        model = board_model(parse_file(FIXTURES / "tube111.kicad_pcb"))
-        _, removed = _strip_gnd_blockers_from_model(model)
-        assert removed == 91

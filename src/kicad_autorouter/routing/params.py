@@ -158,10 +158,8 @@ class RoutingParams:
     # (largest lift attempted first; the wire cap is the backstop)
     lift_wire_tolerance: float = 1.50  # Per-net wire cap for adoption
     # (lifts buy copper for radius — authorized to spend it)
-    lift_max_spans: int = 0  # Span-tent attempts per route_nets call
-    # (worst-first by sub-sharp jaggedness). 0 disables span mode.
-    lift_include_ground: bool = False  # Rank ground nets for lift/span.
-    # Pours carry ground, so GND traces buy nothing: both rankers skip
+    lift_include_ground: bool = False  # Rank ground nets for lift.
+    # Pours carry ground, so GND traces buy nothing: the ranker skips
     # ground nets by default. Opt-in only for pour-less boards.
 
     def to_dict(self) -> dict:
@@ -224,7 +222,6 @@ class RoutingParams:
             "lift_max_joints": self.lift_max_joints,
             "lift_dist_mm": self.lift_dist_mm,
             "lift_wire_tolerance": self.lift_wire_tolerance,
-            "lift_max_spans": self.lift_max_spans,
             "lift_include_ground": self.lift_include_ground,
         }
 
@@ -253,7 +250,7 @@ class RoutingParams:
             "viajog_max_nets", "viajog_min_deg",
             "viajog_wire_tolerance", "viajog_window_mm",
             "lift_max_joints", "lift_dist_mm",
-            "lift_wire_tolerance", "lift_max_spans",
+            "lift_wire_tolerance",
             "lift_include_ground",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
@@ -305,7 +302,6 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "reflow_max_nets",
         "viajog_max_nets",
         "lift_max_joints",
-        "lift_max_spans",
     ):
         value = getattr(params, name)
         if isinstance(value, bool) or not isinstance(value, int):
@@ -328,8 +324,6 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         raise ValueError("viajog_max_nets is capped at 64 (worst-first ladder)")
     if params.lift_max_joints > 64:
         raise ValueError("lift_max_joints is capped at 64 (worst-first ladder)")
-    if params.lift_max_spans > 64:
-        raise ValueError("lift_max_spans is capped at 64 (worst-first ladder)")
     if (
         not isinstance(params.window_growth, (int, float))
         or isinstance(params.window_growth, bool)

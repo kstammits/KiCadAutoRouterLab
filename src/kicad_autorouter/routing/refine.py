@@ -50,8 +50,10 @@ def refine_routing(
     (failure-first ordering). The best trial by (nets routed, then
     ``total_wire_mm + via_cost_mm * vias``) goes straight through the
     finish + shape-finishing stages (``finish_routes`` then
-    ``_finish_with_stages`` — reflow/viajog/lift, same stack
-    :func:`route_nets` applies) — no re-route replay. Stitching runs once
+    ``_finish_with_stages`` — reflow/viajog, same stack
+    :func:`route_nets` applies) — no re-route replay. Stage L (lift)
+    runs once downstream in the product flow, after polish, so trials
+    compare pre-lift copper. Stitching runs once
     on the winner, never per trial, so trials compare raw routing alone. If
     every trial fails to route anything, the incoming copper is kept
     untouched (``winner_seed == -1``).

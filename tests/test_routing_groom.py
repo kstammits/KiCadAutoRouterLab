@@ -1,0 +1,233 @@
+"""Grooming tests: pad-buried trim, pad re-entry shortcut, hairpin shortcut.
+
+The final copper stage must remove electrically void copper (segments
+buried in own pads), excursions that leave an own pad and re-enter it,
+and near-180-degree doublebacks — without moving legal copper and
+without adopting chords that approach foreign copper. Arced branches
+and via-anchored runs are never touched.
+"""
+
+import pytest
+
+from types import SimpleNamespace
+
+from kicad_autorouter.board_model.model import (
+    Footprint, Pad, Point, Via,
+)
+from kicad_autorouter.routing.groom import groom_branch, groom_routes
+from kicad_autorouter.routing.groom import _own_pad_polys, _own_via_discs
+from kicad_autorouter.routing.groom import _copper_islands, _own_pad_keys
+from kicad_autorouter.routing.groom import _emitted_track_count
+from kicad_autorouter.routing.groom import _copper_islands, _own_pad_keys
+from kicad_autorouter.routing.params import RoutingParams
+from kicad_autorouter.routing.router import RouteResult
+
+
+pytestmark = [pytest.mark.behavioral, pytest.mark.unit]
+
+
+class _BoardGrid:
+    layers = ("F.Cu", "B.Cu")
+    origin_mm = (0.0, 0.0)
+    resolution_mm = 0.1
+
+    @property
+    def layer_to_idx(self):
+        return {"F.Cu": 0, "B.Cu": 1}
+
+
+def _pad(net, x, y, size=(1.0, 1.0), thru=False, ref="U1",
+         layer="F.Cu"):
+    layers = ("*.Cu",) if thru else (layer,)
+    return Footprint(
+        ref=ref, footprint_id="test:fp", layer=layer,
+        x_mm=x, y_mm=y, angle_deg=0.0,
+        pads=(Pad(number="1", net_name=net,
+                  position=Point(x, y), size_mm=size,
+                  shape="rect", angle_deg=0.0,
+                  pad_type="thru_hole" if thru else "smd",
+                  drill_mm=0.8 if thru else 0.0, layers=layers),),
+    )
+
+
+def _model(net_pads=(), foreign_pads=(), vias=(), net="X1"):
+    fps = tuple(net_pads) + tuple(foreign_pads)
+    conns = [SimpleNamespace(ref=fp.ref, pad_number=p.number)
+             for fp in net_pads for p in fp.pads]
+    return SimpleNamespace(
+        footprints=fps,
+        vias=tuple(vias),
+        copper_layers=("F.Cu", "B.Cu"),
+        net_netclass={}, net_classes={},
+        nets={net: tuple(conns)} if conns else {},
+        by_ref={fp.ref: fp for fp in fps},
+        board_regions=(),
+    )
+
+
+def _route(branches, net="X1"):
+    flat = []
+    for b in branches:
+        flat.extend(b)
+    return RouteResult(
+        path=list(dict.fromkeys(flat)),
+        wire_mm=0.0, via_count=0, cost=0.0, success=True,
+        branches=tuple(tuple(b) for b in branches),
+        arc_pieces=(),
+    )
+
+
+def _half():
+    return 0.125
+
+
+def test_pad_bridged_trunk_cut_vetoed():
+    # C1Output shape, aimed straight at _drop_redundant_segments: two
+    # branches sharing endpoint K=(100,50,0) (one component), a middle
+    # pad covering K and the kink chord into it, ends anchored
+    # elsewhere. Dropping the kink chord abandons no pad (both sides
+    # still touch the middle pad), shrinks emission (3 tracks -> 2,
+    # exposed never up), and passes region checks — yet severs the
+    # trunk into two track-disjoint runs with a pad-bridged air gap.
+    # Track-track continuity is independent of pad copper, so the
+    # trial is vetoed even though the result is DRC-clean either way.
+    from shapely.geometry import box
+    from kicad_autorouter.routing.groom import (
+        _drop_redundant_segments, _track_components)
+    grid = _BoardGrid()
+    p0 = box(-0.2, 4.8, 0.3, 5.3)
+    pm = box(9.4, 4.9, 10.2, 5.7)
+    p1 = box(14.8, 4.8, 15.3, 5.3)
+    own_pads = {0: [p0, pm, p1], 1: []}
+    pad_keys = {(0, 0): ("R1", "1"), (0, 1): ("J10", "7"),
+                (0, 2): ("R2", "1")}
+    pairs = [([(0, 50, 0), (95, 55, 0), (100, 50, 0)], ()),
+             ([(100, 50, 0), (150, 50, 0)], ())]
+    assert _track_components([b for b, _ in pairs]) == 1
+    out, changed, _veto = _drop_redundant_segments(
+        pairs, own_pads, pad_keys, grid, None, "X1", {})
+    assert changed is False
+    assert _track_components([b for b, _ in out]) == 1
+    flat = [tuple(v) for b, _ in out for v in b]
+    assert (100, 50, 0) in flat and (95, 55, 0) in flat
+
+
+def test_hairpin_chord_settles_to_floor():
+    # C1TubeIn shape: a 100-degree V whose apex sits outside the
+    # middle pad while the straight chord dives through it. The chord
+    # margin (0.42 to a foreign pad) sits below the bow's (1.4) yet far
+    # above the floor (0.21 rule + 0.1). Legacy no-regression keeps
+    # the bow; the floor gate takes the chord.
+    grid = _BoardGrid()
+    p0 = _pad("X1", 0.05, 5.05, size=(0.5, 0.5), ref="R1")
+    pm = _pad("X1", 1.05, 5.15, size=(0.5, 0.5), ref="J10")
+    p1 = _pad("X1", 2.05, 5.05, size=(0.5, 0.5), ref="R2")
+    pf = _pad("X2", 1.05, 4.45, size=(0.3, 0.3), ref="R9")
+    model = _model(net_pads=(p0, pm, p1), foreign_pads=(pf,))
+    res = _route([[(0, 50, 0), (10, 62, 0), (20, 50, 0)]], net="X1")
+    params = RoutingParams()
+    new_results, report = groom_routes(
+        {"X1": res}, {"X1": 0.25}, model, grid, params, ["X1"])
+    assert report["nets"]["X1"]["status"] == "groomed"
+    assert new_results["X1"].branches == (((0, 50, 0), (20, 50, 0)),)
+
+
+def test_tee_spoke_lands_grazed_pad():
+    # U2-1 shape: a trunk joint parks just outside its own pad while a
+    # diagonal only corner-clips through it (overlap below two track
+    # widths). The graze is legal but reads as a near-miss, and no
+    # deleter can fix a misplaced vertex by deletion — so the pad grows
+    # a short tee spoke from the joint into its interior.
+    grid = _BoardGrid()
+    p0 = _pad("X1", 0.05, 0.55, size=(0.5, 0.5), ref="R1")
+    pm = _pad("X1", 1.3, 0.55, size=(0.5, 0.5), ref="J10")
+    p1 = _pad("X1", 1.25, 0.95, size=(0.5, 0.5), ref="R2")
+    model = _model(net_pads=(p0, pm, p1))
+    res = _route([[(0, 5, 0), (9, 5, 0), (12, 9, 0)]], net="X1")
+    params = RoutingParams()
+    new_results, report = groom_routes(
+        {"X1": res}, {"X1": 0.25}, model, grid, params, ["X1"])
+    assert report["nets"]["X1"]["status"] == "groomed"
+    assert report["nets"]["X1"]["spokes"] == 1
+    out = [tuple(tuple(v) for v in b)
+           for b in new_results["X1"].branches]
+    assert ((9, 5, 0), (12, 5, 0)) in out
+
+
+def test_tee_spoke_skips_solid_pad():
+    # A trunk diving straight through a pad overlaps it by more than
+    # two track widths: already an unmistakable joint, no spoke.
+    grid = _BoardGrid()
+    p0 = _pad("X1", 0.05, 0.55, size=(0.5, 0.5), ref="R1")
+    pm = _pad("X1", 1.05, 0.55, size=(0.5, 0.5), ref="R2")
+    model = _model(net_pads=(p0, pm))
+    res = _route([[(0, 5, 0), (20, 5, 0)]], net="X1")
+    params = RoutingParams()
+    new_results, report = groom_routes(
+        {"X1": res}, {"X1": 0.25}, model, grid, params, ["X1"])
+    assert report["nets"]["X1"]["status"] == "kept"
+    assert new_results["X1"] is res
+
+
+def test_co_barrel_hop_merge():
+    # J1-1 shape: two branches hop through one THT barrel 0.1mm apart.
+    # The second branch arrives on F.Cu, hops, and doubles back on B.Cu
+    # to a shared joint instead of touching the first branch's F.Cu
+    # stub standing in the same barrel. The hop and its double-back
+    # stub merge away: the branch re-terminates onto the existing F.Cu
+    # vertex, and the load-bearing hop (whose tail carries R2) stays.
+    grid = _BoardGrid()
+    j1 = _pad("X1", 9.45, 7.45, size=(1.7, 1.7), thru=True, ref="J1")
+    r1 = _pad("X1", 8.05, 6.05, size=(0.5, 0.5), thru=True, ref="R1")
+    # R3 locks b1's head (exclusive solid contact: the deleter cannot
+    # lift the head the way it could a shared-only stub), R2 locks b1's
+    # tail solid so no spoke fires there either. Both are single-layer
+    # SMD: a thru pad touched on one layer only would read as grazed
+    # on the other and invite a spoke of its own.
+    r3 = _pad("X1", 9.45, 7.9, size=(0.5, 1.0), ref="R3")
+    r2 = _pad("X1", 9.75, 6.95, size=(1.0, 1.0), ref="R2", layer="B.Cu")
+    model = _model(net_pads=(j1, r1, r3, r2))
+    b1 = [(94, 79, 0), (94, 74, 0), (94, 73, 0), (94, 73, 1),
+          (95, 71, 1), (96, 70, 1), (97, 69, 1), (98, 68, 1),
+          (99, 67, 1)]
+    b2 = [(80, 60, 0), (90, 70, 0), (93, 73, 0),
+          (93, 73, 1), (93, 71, 1), (95, 71, 1)]
+    res = _route([b1, b2], net="X1")
+    params = RoutingParams()
+    new_results, report = groom_routes(
+        {"X1": res}, {"X1": 0.25}, model, grid, params, ["X1"])
+    assert report["nets"]["X1"]["status"] == "groomed"
+    assert report["nets"]["X1"].get("spokes", 0) == 0
+    assert report["nets"]["X1"].get("merges", 0) == 1
+    out = [tuple(tuple(v) for v in b)
+           for b in new_results["X1"].branches]
+    # b1 untouched; b2 re-terminated on F.Cu, hop + stub gone.
+    assert tuple(tuple(v) for v in b1) in out
+    assert ((80, 60, 0), (90, 70, 0), (93, 73, 0), (94, 74, 0)) in out
+    # The doubled-back hop is gone; the load-bearing hop (whose tail
+    # carries R2/R3) stays — one hop left, not zero.
+    hops = [(a, c) for b in out for a, c in zip(b, b[1:])
+            if a[2] != c[2] and a[0] == c[0] and a[1] == c[1]]
+    assert ((93, 73, 0), (93, 73, 1)) not in hops
+    assert ((93, 73, 1), (93, 73, 0)) not in hops
+    assert len(hops) == 1
+
+
+def test_tee_spoke_floor_vetoed():
+    # Same graze as the landing test, but foreign copper sits on the
+    # spoke path: the spoke would violate the margin floor, so no
+    # spoke even though the pad stays grazed.
+    grid = _BoardGrid()
+    p0 = _pad("X1", 0.05, 0.55, size=(0.5, 0.5), ref="R1")
+    pm = _pad("X1", 1.3, 0.55, size=(0.5, 0.5), ref="J10")
+    p1 = _pad("X1", 1.25, 0.95, size=(0.5, 0.5), ref="R2")
+    pf = _pad("X2", 1.275, 0.55, size=(0.15, 0.2), ref="R9")
+    model = _model(net_pads=(p0, pm, p1), foreign_pads=(pf,))
+    res = _route([[(0, 5, 0), (9, 5, 0), (12, 9, 0)]], net="X1")
+    params = RoutingParams()
+    new_results, report = groom_routes(
+        {"X1": res}, {"X1": 0.25}, model, grid, params, ["X1"])
+    out = [tuple(tuple(v) for v in b)
+           for b in new_results["X1"].branches]
+    assert ((9, 5, 0), (12, 5, 0)) not in out
+    assert report["nets"]["X1"].get("spokes", 0) == 0

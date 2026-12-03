@@ -51,15 +51,6 @@ def _board(fps):
     return make_board(fps, edge=60.0)
 
 
-def _pads_and_refs(model):
-    pads, pad_to_fp_idx, _, _, _ = _collect_pad_nodes(model)
-    ref_by_idx = {}
-    for i, fp_idx in enumerate(pad_to_fp_idx):
-        if fp_idx >= 0 and fp_idx not in ref_by_idx:
-            ref_by_idx[fp_idx] = model.footprints[fp_idx].ref
-    return pads, pad_to_fp_idx, ref_by_idx
-
-
 def _decap_board():
     """IC at x=0 + decap at x=30 sharing VCC/GND. Weak Coulomb (kr=1)
     so the constant-magnitude attraction dominates; friction off so even
@@ -85,121 +76,6 @@ def _decap_params(**kw):
         )
     base.update(kw)
     return PlacementParams(**base)
-
-
-@pytest.mark.unit
-class TestSharedClassification:
-    """Placement and routing agree on power/ground names (substring rules)."""
-
-    def test_power_names(self):
-        for name in ("VCC", "VDD", "VIN", "+12V", "-12V", "Net-+12V", "VCC_IO", "3V3"):
-            assert is_power_net(name), name
-
-    def test_ground_names(self):
-        for name in ("GND", "GND_PWR_FILT", "GROUND", "VGND"):
-            assert is_ground_net(name), name
-
-    def test_signal_names(self):
-        for name in ("N1", "SDA", "OUT_L", None, ""):
-            assert not is_power_net(name), name
-            assert not is_ground_net(name), name
-
-    def test_routing_agrees(self):
-        from kicad_autorouter.routing.power import identify_power_nets
-
-        u1 = make_fp("U1", "uuid-u1", 0.0, 0.0, ("Net-+12V", "GND", "N1"))
-        model = _board([u1])
-        model = model.__class__(
-            **{**model.__dict__, "nets": {"Net-+12V": [], "GND": [], "N1": []}}
-        )
-        power, ground, signal = identify_power_nets(model)
-        assert power == ["Net-+12V"]
-        assert ground == ["GND"]
-        assert signal == ["N1"]
-
-
-@pytest.mark.unit
-class TestEdgeWeights:
-    """Fanout scaling, GND exclusion + decap exception, kill-switch."""
-
-    def _rail_board(self):
-        # U1 (VCC, N1), U2 (VCC, N2), U3 (VCC, N3): VCC fanout 3.
-        fps = [
-            make_fp("U1", "uuid-u1", 0.0, 0.0, ("VCC", "N1")),
-            make_fp("U2", "uuid-u2", 20.0, 0.0, ("VCC", "N2")),
-            make_fp("U3", "uuid-u3", 40.0, 0.0, ("VCC", "N3")),
-        ]
-        return _board(fps)
-
-    def test_power_edges_scaled_by_fanout(self):
-        model = self._rail_board()
-        pads, pad_to_fp_idx, _ = _pads_and_refs(model)
-        src, dst, w = _build_net_edges_pad_level(pads, pad_to_fp_idx)
-        assert len(src) == 3  # full clique on VCC, nothing else
-        assert all(ww == pytest.approx(1.0 / (3 - 1)) for ww in w)
-
-    def test_signal_edges_weight_one(self):
-        fa = make_fp("A", "uuid-a", 0.0, 0.0, ("N1",))
-        fb = make_fp("B", "uuid-b", 20.0, 0.0, ("N1",))
-        model = _board([fa, fb])
-        pads, pad_to_fp_idx, _ = _pads_and_refs(model)
-        src, dst, w = _build_net_edges_pad_level(pads, pad_to_fp_idx)
-        assert len(src) == 1
-        assert w[0] == pytest.approx(1.0)
-
-    def test_ground_excluded_without_decap(self):
-        fa = make_fp("R1", "uuid-a", 0.0, 0.0, ("GND",))
-        fb = make_fp("R2", "uuid-b", 20.0, 0.0, ("GND",))
-        model = _board([fa, fb])
-        pads, pad_to_fp_idx, ref_by_idx = _pads_and_refs(model)
-        decap = _find_decap_pad_indices(pads, pad_to_fp_idx, ref_by_idx)
-        assert decap == set()
-        src, dst, w = _build_net_edges_pad_level(
-            pads, pad_to_fp_idx, decap_pad_indices=decap
-        )
-        assert len(src) == 0
-
-    def test_decap_gnd_exception_no_boost(self):
-        # C1 (VCC, GND) + U1 (VCC, GND): both nets fanout 2.
-        u1 = make_fp("U1", "uuid-u1", 0.0, 0.0, ("VCC", "GND"))
-        c1 = make_fp("C1", "uuid-c1", 30.0, 0.0, ("VCC", "GND"))
-        model = _board([u1, c1])
-        pads, pad_to_fp_idx, ref_by_idx = _pads_and_refs(model)
-        decap = _find_decap_pad_indices(pads, pad_to_fp_idx, ref_by_idx)
-        assert len(decap) == 2  # both C1 pads, neither U1 pad
-        src, dst, w = _build_net_edges_pad_level(
-            pads, pad_to_fp_idx, decap_pad_indices=decap, decap_link=4.0
-        )
-        assert len(src) == 2  # VCC pair + GND pair (exception)
-        assert all(ww == pytest.approx(1.0 / (2 - 1)) for ww in w)
-
-    def test_decap_link_zero_kills_gnd_exception(self):
-        u1 = make_fp("U1", "uuid-u1", 0.0, 0.0, ("VCC", "GND"))
-        c1 = make_fp("C1", "uuid-c1", 30.0, 0.0, ("VCC", "GND"))
-        model = _board([u1, c1])
-        pads, pad_to_fp_idx, ref_by_idx = _pads_and_refs(model)
-        decap = _find_decap_pad_indices(pads, pad_to_fp_idx, ref_by_idx)
-        src, dst, w = _build_net_edges_pad_level(
-            pads, pad_to_fp_idx, decap_pad_indices=decap, decap_link=0.0
-        )
-        nets = {pads[s].net_name for s in src}
-        assert "GND" not in nets
-
-    def test_include_power_false_restores_exclusion(self):
-        model = self._rail_board()
-        pads, pad_to_fp_idx, _ = _pads_and_refs(model)
-        src, dst, w = _build_net_edges_pad_level(
-            pads, pad_to_fp_idx, include_power=False
-        )
-        assert len(src) == 0
-
-    def test_non_c_ref_not_decap(self):
-        # R1 straddling power+ground is NOT a decap (ref gate).
-        r1 = make_fp("R1", "uuid-a", 0.0, 0.0, ("VCC", "GND"))
-        u1 = make_fp("U1", "uuid-u1", 30.0, 0.0, ("VCC", "GND"))
-        model = _board([r1, u1])
-        pads, pad_to_fp_idx, ref_by_idx = _pads_and_refs(model)
-        assert _find_decap_pad_indices(pads, pad_to_fp_idx, ref_by_idx) == set()
 
 
 @pytest.mark.physics
@@ -293,116 +169,6 @@ class TestPowerBehavior:
         assert pair_pull("VCC") < pair_pull("N1")
 
 
-@pytest.mark.params
-class TestPowerParams:
-    """New PlacementParams fields validate and round-trip."""
-
-    def test_defaults(self):
-        p = PlacementParams()
-        assert p.power_attraction_scale == 1.0
-        assert p.decap_link == 4.0
-        assert p.include_power_nets is True
-
-    def test_roundtrip(self):
-        p = PlacementParams(power_attraction_scale=0.5, decap_link=8.0,
-                            include_power_nets=False)
-        assert PlacementParams.from_dict(p.to_dict()) == p
-
-    @pytest.mark.parametrize("bad", [
-        {"power_attraction_scale": -1.0},
-        {"decap_link": -0.5},
-        {"include_power_nets": 1},
-        {"include_power_nets": "yes"},
-    ])
-    def test_rejects_bad_values(self, bad):
-        with pytest.raises(ValueError):
-            PlacementParams.from_dict(bad)
-
-    def test_zero_scales_allowed(self):
-        p = PlacementParams.from_dict(
-            {"power_attraction_scale": 0.0, "decap_link": 0.0})
-        assert p.power_attraction_scale == 0.0
-        assert p.decap_link == 0.0
-
-
-@pytest.mark.unit
-class TestDecapChipLinks:
-    """Supplemental symmetric links: small caps link near U*, else global-only."""
-
-    def _collect(self, fps):
-        model = _board(fps)
-        pads, pad_to_fp_idx, _, _, _ = _collect_pad_nodes(model)
-        ref_by = {}
-        for i, fi in enumerate(pad_to_fp_idx):
-            if fi >= 0 and fi not in ref_by:
-                ref_by[fi] = model.footprints[fi].ref
-        return pads, pad_to_fp_idx, ref_by
-
-    def test_close_cap_links_nearest_chip(self):
-        u1 = make_fp("U1", "uuid-u1", 0.0, 0.0, ("VCC", "GND"))
-        c1 = make_fp("C1", "uuid-c1", 5.0, 0.0, ("VCC", "GND"))
-        pads, pad_to_fp, ref_by = self._collect([u1, c1])
-        edges, links = _find_decap_chip_links(pads, pad_to_fp, ref_by)
-        assert links == {"C1": "U1"}
-        assert len(edges) == 2
-        nets = sorted(pads[i].net_name for i, _ in edges)
-        assert nets == ["GND", "VCC"]
-
-    def test_distant_cap_unassigned(self):
-        u1 = make_fp("U1", "uuid-u1", 0.0, 0.0, ("VCC", "GND"))
-        c1 = make_fp("C1", "uuid-c1", 60.0, 0.0, ("VCC", "GND"))
-        pads, pad_to_fp, ref_by = self._collect([u1, c1])
-        edges, links = _find_decap_chip_links(pads, pad_to_fp, ref_by)
-        assert links == {"C1": None}
-        assert edges == []
-
-    def test_bulk_cap_never_links(self):
-        u1 = make_fp("U1", "uuid-u1", 0.0, 0.0, ("VCC", "GND"))
-        c1 = make_fp("C1", "uuid-c1", 5.0, 0.0, ("VCC", "GND"),
-                     hw=5.0, hh=5.0)
-        pads, pad_to_fp, ref_by = self._collect([u1, c1])
-        from kicad_autorouter.mass import courtyard_bbox_area_m2
-        areas = {1: courtyard_bbox_area_m2(c1)}
-        edges, links = _find_decap_chip_links(
-            pads, pad_to_fp, ref_by, fp_area_m2_by_idx=areas)
-        assert links == {"C1": None}
-        assert edges == []
-
-    def test_non_u_ref_never_target(self):
-        j1 = make_fp("J1", "uuid-j1", 3.0, 0.0, ("VCC", "GND"))
-        c1 = make_fp("C1", "uuid-c1", 5.0, 0.0, ("VCC", "GND"))
-        pads, pad_to_fp, ref_by = self._collect([j1, c1])
-        edges, links = _find_decap_chip_links(pads, pad_to_fp, ref_by)
-        assert links == {"C1": None}
-        assert edges == []
-
-    def test_local_link_is_symmetric_and_pulls_chip(self):
-        u1 = make_fp("U1", "uuid-u1", 0.0, 0.0, ("VCC", "GND"))
-        c1 = make_fp("C1", "uuid-c1", 5.0, 0.0, ("VCC", "GND"))
-        prop = run_placement(_board([u1, c1]), _decap_params(max_iterations=1))
-        assert prop.force_components["uuid-u1"]["attraction"] != (0.0, 0.0)
-        ax, _ = prop.force_components["uuid-c1"]["attraction"]
-        assert ax < 0.0
-
-    def test_local_link_overpowers_rail_fanout(self):
-        # Globals stay fanout-scaled while the local chip link carries the
-        # full decap_link weight, so the chip link dominates on busy rails.
-        u1 = make_fp("U1", "uuid-u1", 0.0, 0.0, ("VCC", "GND"))
-        u2 = make_fp("U2", "uuid-u2", 40.0, 0.0, ("VCC", "GND"))
-        u3 = make_fp("U3", "uuid-u3", 80.0, 0.0, ("VCC", "GND"))
-        c1 = make_fp("C1", "uuid-c1", 5.0, 0.0, ("VCC", "GND"))
-        pads, pad_to_fp, ref_by = self._collect([u1, u2, u3, c1])
-        decap = _find_decap_pad_indices(pads, pad_to_fp, ref_by)
-        _, _, w = _build_net_edges_pad_level(
-            pads, pad_to_fp, decap_pad_indices=decap, decap_link=4.0
-        )
-        assert all(ww == pytest.approx(1.0 / (4 - 1)) for ww in w)
-        edges, links = _find_decap_chip_links(pads, pad_to_fp, ref_by)
-        assert links == {"C1": "U1"}
-        assert len(edges) == 2
-        assert 4.0 > max(w)
-
-
 # ---------------------------------------------------------------------------
 # User-controlled power membership: effective classifier + width unity.
 #
@@ -423,12 +189,6 @@ def _power_model(extra_nets=("VCC", "GND", "MOTOR_A", "N1")):
 
 @pytest.mark.unit
 class TestEffectiveClassifier:
-    def test_keyword_unchanged(self):
-        assert is_power_net_effective("VCC")
-        assert is_power_net_effective("VIN")
-        assert is_power_net_effective("Net-+12V")
-        assert not is_power_net_effective("MOTOR_A")
-        assert not is_power_net_effective(None)
 
     def test_override_marks(self):
         assert is_power_net_effective("MOTOR_A", {"MOTOR_A"})

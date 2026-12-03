@@ -38,6 +38,11 @@ browser workflow UI.
 - JS syntax: `./scripts/check_js.sh` (`node --check` all `ui/app-*.js`).
 - Markers: `behavioral structural unit params physics cli server regression minimal dccf tube111 needs_cli slow`.
 - Cleanup: `scripts/clean.sh [--all]` (gitignored scratch only).
+- Test bar: a `behavioral` mark asserts on shipped/product outcomes
+  (copper, audits, legality, responses) — never on helper return values,
+  tables, margins, or formatting. Helper coverage belongs in `structural`
+  or not at all; characterization tests that pin behavior without a
+  reason are deleted, not fixed.
 
 ## Conventions
 
@@ -57,6 +62,9 @@ browser workflow UI.
   ground stays keyword-only. Power wins on overlap.
 - KiCad files are S-expressions, not JSON (`sexpr.py`). `kicad-cli` is at
   `/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli` (not on PATH).
+- Durable understanding lives in tests and `docs/decisions/` (append-only
+  ADRs), never in comments or chat logs. Plans stay in chat, scratch in
+  `/tmp` — nothing committed.
 
 ## Placement dynamics
 

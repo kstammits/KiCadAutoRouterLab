@@ -201,11 +201,34 @@ def _mark_keepout(cost_grid: np.ndarray, grid, keepout) -> None:
     vias-allowed/tracks-forbidden keepout letting a hop through is a
     follow-up (the router checks blockage on the via landing cell).
     Unknown layers are ignored.
+
+    The polygon is inflated by track half-width plus a half-diagonal
+    raster guard (same hard-core rule as foreign-THT exclusion):
+    a centerline in a boundary-adjacent free cell still overlaps the
+    polygon with its copper, and cell-center rasterization can miss
+    boundary cells. Without the guard, a slim pull feeler (or the
+    search itself) can graze the polygon edge while every gate stays
+    green. Falls back to the bare polygon when shapely is unavailable.
     """
     if getattr(keepout, "tracks_allowed", False):
         return
+    polygon = getattr(keepout, "polygon", None)
+    if polygon and len(polygon) >= 3:
+        try:
+            from shapely.geometry import Polygon as _ShapelyPolygon
+            from ..board_model import Point as _BoardPoint
+            ring = [(p.x_mm, p.y_mm) for p in polygon]
+            guard_mm = (0.125 + grid.resolution_mm * math.sqrt(2) / 2.0
+                        if grid.resolution_mm > 0 else 0.125)
+            grown = _ShapelyPolygon(ring).buffer(guard_mm, resolution=8)
+            if not grown.is_empty:
+                coords = list(grown.exterior.coords)
+                polygon = tuple(
+                    _BoardPoint(x, y) for x, y in coords)
+        except Exception:
+            pass
     _mark_polygon_on_layers(
-        cost_grid, grid, getattr(keepout, "polygon", None), keepout.layers, BLOCKED
+        cost_grid, grid, polygon, keepout.layers, BLOCKED
     )
 
 

@@ -59,6 +59,9 @@ from .smooth import (
 from .stitch import _region_masks as _board_region_masks
 from .swoop import _SHARP_JOINT_DEG, _turn_angle_deg, score_result_pieces
 from .verify import fitted_pieces_violate, gate_touch_margin, share_group_key
+from .verify import _tally as _gate_tally, _record as _gate_record
+from .verify import _touch_margin as _full_touch_margin
+from . import verify as _verify_mod
 
 
 def _emitted_sharps(route, res_mm: float) -> int:
@@ -178,6 +181,59 @@ def _terminal_revisits(route) -> int:
 # adoption below still requires beating the incoming copper, so polish
 # never grows wire.
 POLISH_WIRE_TOLERANCE = 1.10
+
+
+def _crossing_veto(branches, arc_pieces) -> bool:
+    """True when emitted copper self-intersects away from shared joints.
+
+    Interior-interior crossings (``"x"``) are never legitimate routed
+    geometry: a loop always contains a deletable arc, so a candidate
+    that introduces one is rejected outright. Endpoint-interior
+    touches (``"t"``) are joints — T-junctions, stubs meeting trunks,
+    branch endpoints landing on shared copper — and are always
+    allowed. Likewise any crossing within half a cell of a branch
+    endpoint is treated as a near-joint, not a loop. Fitted arcs
+    participate exactly as emitted (flattened by the shared helper),
+    since vetoing needs no anchor surgery — only detection.
+    """
+    from .verify import emitted_crossings
+    try:
+        found = emitted_crossings(branches, arc_pieces)
+    except Exception:
+        return False
+    if not found:
+        return False
+    try:
+        ends = set()
+        for b in branches or ():
+            if not b:
+                continue
+            try:
+                ends.add((float(b[0][0]), float(b[0][1]),
+                          int(b[0][2])))
+                ends.add((float(b[-1][0]), float(b[-1][1]),
+                          int(b[-1][2])))
+            except (TypeError, ValueError, IndexError):
+                continue
+    except Exception:
+        ends = set()
+    for px, py, lay, _pa, _pb, kind in found:
+        if kind == "t":
+            continue
+        try:
+            fx, fy = float(px), float(py)
+        except (TypeError, ValueError):
+            continue
+        try:
+            near_joint = any(
+                el == lay and abs(ex - fx) <= 0.5 and abs(ey - fy) <= 0.5
+                for ex, ey, el in ends)
+        except Exception:
+            near_joint = False
+        if near_joint:
+            continue
+        return True
+    return False
 
 
 def polish_routes(
@@ -489,7 +545,6 @@ def _polish_one(
                 _sraw, cost, routing_grid, corridor,
                 pinned=set(pinned) | set(_sp),
                 soft_mask=soft_mask,
-                clearance_radius=clearance_radius,
                 blocked_mask=blocked,
                 fit_arcs=_scfg["fit_arcs"],
                 max_radius_mm=_scfg["max_radius_mm"],
@@ -518,6 +573,7 @@ def _polish_one(
     # within-tolerance selection, so a stub that constrains the pull
     # badly simply loses to the unpinned chain.
     _chains = [(current, set(pinned))]
+    _m_full: dict = {}  # H4 measurement: full-class margin per candidate
     if _start is not current:
         _chains.append((_start, set(pinned) | _pin_extra))
     for _base, _bpins in _chains:
@@ -530,7 +586,6 @@ def _polish_one(
                 best if best is not None else _base,
                 cost, routing_grid, corridor,
                 pinned=set(_bpins), soft_mask=soft_mask,
-                clearance_radius=clearance_radius,
                 blocked_mask=blocked,
                 fit_arcs=cfg["fit_arcs"],
                 max_radius_mm=cfg["max_radius_mm"],
@@ -544,6 +599,19 @@ def _polish_one(
                 tuple(getattr(cand, "arc_pieces", ()) or ()),
                 blocked, routing_grid, share=_verify_share,
             ):
+                continue
+            # Self-intersecting copper is never the intended shape: a
+            # loop always contains a deletable arc, so veto candidates
+            # that introduce one (joints and T-touches are exempt —
+            # see _crossing_veto).
+            try:
+                _vetoed = _crossing_veto(
+                    list(_branch_paths(cand)),
+                    tuple(getattr(cand, "arc_pieces", ()) or ()))
+            except Exception:
+                _vetoed = False
+            if _vetoed:
+                _gate_tally("polish_gate.crossing_veto")
                 continue
             if best is None:
                 best, best_wire = cand, float(getattr(cand, "wire_mm", math.inf))
@@ -559,6 +627,17 @@ def _polish_one(
             except Exception:
                 margin = float("-inf")
             clean.append((cand, wire, margin))
+            _gate_tally("polish_gate.candidates_ranked")
+            if _verify_mod._MEASURE_RANKING_MARGIN:
+                try:
+                    _full_margin = _full_touch_margin(
+                        list(_branch_paths(cand)),
+                        tuple(getattr(cand, "arc_pieces", ()) or ()),
+                        routing_grid, model, net_name, track_half_mm,
+                    )
+                except Exception:
+                    _full_margin = float("-inf")
+                _m_full[id(cand)] = _full_margin
     if not clean:
         return None, {"fanout": False}
     # Roomiest within tolerance of the shortest wins, so a wider swoop
@@ -598,4 +677,23 @@ def _polish_one(
         pool,
         key=lambda c: (-c[2], c[1]),
     )
+    _gate_tally("polish_gate.rank_rounds")
+    if _verify_mod._MEASURE_RANKING_MARGIN:
+        # H4: would full-class margin pick a different winner from the
+        # same pool? Recorded for offline replay of the roomiest rule
+        # (pool as indices into options: pool holds clean tuples, whose
+        # ids are useless offline).
+        try:
+            _opt_index = {id(t): i for i, t in enumerate(clean)}
+            _gate_record("polish_rank_round", {
+                "tol": float(_tol),
+                "winner_id": id(best),
+                "pool_ids": [id(c) for c in pool],
+                "pool_idx": [_opt_index[id(t)] for t in pool],
+                "options": [(float(w), float(m),
+                             float(_m_full.get(id(c), float("-inf"))),
+                             id(c)) for c, w, m in clean],
+            })
+        except Exception:
+            pass
     return best, {"fanout": bool(_fanout)}

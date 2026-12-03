@@ -221,8 +221,6 @@ def _reflow_one(
             pass
     cost = base.copy()
     corridor = _width_cells(width_mm, res_mm)
-    clearance_radius = track_corridor_radius_cells(
-        width_mm, clearance_mm + margin_mm, res_mm)
     via_radius = via_halo_radius_cells(
         params.via_size_mm, clearance_mm, track_half_mm, res_mm,
         extra_mm=float(getattr(params, "via_clearance_extra_mm", 0.0) or 0.0))
@@ -282,7 +280,6 @@ def _reflow_one(
                 current,
                 cost, routing_grid, corridor,
                 pinned=pinned, soft_mask=soft_mask,
-                clearance_radius=clearance_radius,
                 blocked_mask=blocked,
                 fit_arcs=cfg["fit_arcs"],
                 max_radius_mm=cfg["max_radius_mm"] * mult,

@@ -24,16 +24,6 @@ from ._shove_boards import (
 )
 
 
-def _routed_easy(**kw):
-    from kicad_autorouter.routing.pipeline import route_nets
-    model, tree = _easy_board()
-    result, _, grid = route_nets(
-        model, ["S"], set(), params=_params(**kw),
-        original_pcb_tree=tree)
-    assert result.nets_routed == 1, result.failed_reasons
-    return result, grid
-
-
 @pytest.mark.unit
 class TestPolishBoard:
     def _polishable(self):
@@ -107,7 +97,12 @@ class TestRunProductFlow:
         assert info["polish_changed"] == []
 
     def test_refine_winner_passes_finishing_stages(self, monkeypatch):
-        """Adopted refine winners get reflow/viajog/lift, like trials."""
+        """Adopted refine winners get reflow/viajog, like trials.
+
+        Lift moved out of the finishing stack: it runs once downstream
+        in the product flow, after polish, so trials compare pre-lift
+        copper and lift's smoothing survives to the shipped tree.
+        """
         from kicad_autorouter.routing.pipeline import refine_routing
         calls = []
         real_finish = pipeline._finish_with_stages

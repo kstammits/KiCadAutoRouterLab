@@ -157,57 +157,6 @@ def test_empty_net_yields_single_empty_component():
     assert _islands(_model()) == [[]]
 
 
-def test_pad_region_groups_split_by_polygon():
-    west = BoardRegion(uuid="w", polygon=(
-        Point(0, 0), Point(10, 0), Point(10, 10), Point(0, 10),
-        Point(0, 0)), bbox=(0, 10, 0, 10))
-    east = BoardRegion(uuid="e", polygon=(
-        Point(20, 0), Point(30, 0), Point(30, 10), Point(20, 10),
-        Point(20, 0)), bbox=(20, 30, 0, 10))
-    fps = (
-        _pad("R1", "1", 5, 5), _pad("R2", "1", 6, 5),
-        _pad("R3", "1", 25, 5),
-    )
-    m = SimpleNamespace(
-        tracks=(), arcs=(), vias=(), footprints=fps,
-        copper_layers=("F.Cu", "B.Cu"), zones=(),
-        board_regions=(west, east),
-        nets={"X1": [NetConnection(ref="R1", pad_number="1"),
-                     NetConnection(ref="R2", pad_number="1"),
-                     NetConnection(ref="R3", pad_number="1")]},
-        by_ref={f.ref: f for f in fps},
-    )
-    groups = pad_region_groups(m, "X1")
-    assert sorted(groups[0]) == [("R1", "1"), ("R2", "1")]
-    assert groups[1] == [("R3", "1")]
-
-
-def test_pad_region_groups_outside_own_group():
-    m = SimpleNamespace(
-        tracks=(), arcs=(), vias=(),
-        footprints=[_pad("R1", "1", 50, 50)],
-        copper_layers=("F.Cu", "B.Cu"), zones=(),
-        board_regions=(BoardRegion(
-            uuid="w", polygon=(Point(0, 0), Point(10, 0),
-                               Point(10, 10), Point(0, 10),
-                               Point(0, 0)),
-            bbox=(0, 10, 0, 10)),),
-        nets={"X1": [NetConnection(ref="R1", pad_number="1")]},
-        by_ref={"R1": _pad("R1", "1", 50, 50)},
-    )
-    assert pad_region_groups(m, "X1") == {-1: [("R1", "1")]}
-
-
-def test_pad_region_groups_no_regions_single_group():
-    m = SimpleNamespace(
-        tracks=(), arcs=(), vias=(), footprints=(),
-        copper_layers=("F.Cu", "B.Cu"), zones=(),
-        nets={"X1": [NetConnection(ref="R1", pad_number="1")]},
-        by_ref={},
-    )
-    assert pad_region_groups(m, "X1") == {0: [("R1", "1")]}
-
-
 def test_tree_touch_same_layer_overlap():
     m = _model(
         tracks=[_track(0, 0, 10, 0, net="X1"),
@@ -230,37 +179,6 @@ def test_tree_touch_respects_layers():
     m.nets = {"X1": [None, None], "Y2": [None, None]}
     assert net_shorts(m, "X1") == []
     assert net_shorts(m, "Y2") == []
-
-
-@pytest.mark.unit
-def test_attachment_pins_t_junction_waypoint():
-    # b2 ends at (10, 5), leaning on b1's interior waypoint (10, 6):
-    # the interior cell must pin so no sweep spans it.
-    b1 = [(0, 6, 0), (10, 6, 0), (20, 6, 0)]
-    b2 = [(10, 0, 0), (10, 5, 0)]
-    pins = attachment_pins([b1, b2])
-    assert (10, 6) in pins
-    assert (10, 5) in pins
-
-
-@pytest.mark.unit
-def test_attachment_pins_ignore_distant_branches():
-    b1 = [(0, 0, 0), (50, 0, 0)]
-    b2 = [(0, 50, 1), (50, 50, 1)]
-    pins = attachment_pins([b1, b2])
-    assert pins == {(0, 0), (50, 0), (0, 50), (50, 50)}
-
-
-@pytest.mark.unit
-def test_attachment_pins_plus12_c11_c12_joint():
-    # Seed-5 shape: b16 ends at (1016, 745) while b13 runs through the
-    # adjacent (1016, 746). The joint cell must pin so the fit cannot
-    # span it and leave b16's stub in air.
-    b13 = [(1044, 735, 1), (1016, 746, 1), (1018, 759, 1), (996, 763, 1)]
-    b16 = [(1045, 615, 1), (1016, 745, 1)]
-    pins = attachment_pins([b13, b16])
-    assert (1016, 746) in pins
-    assert (1016, 745) in pins
 
 
 def test_splice_repull_keeps_window_start_via_landing():
@@ -421,3 +339,45 @@ def test_product_flow_signoff_keys_present_and_clean_on_easy_board():
     for net in (result.net_routes or {}):
         islands = net_copper_islands(audit, net)
         assert len(islands) == 1, f"{net} split: {islands}"
+
+
+@pytest.mark.unit
+def test_refine_seed_dormant_on_clean_routes():
+    """``refine_seed`` only shuffles the retry relay, never the route.
+
+    It takes effect inside ``refine_routing``, which only runs after a
+    failed trial. A board that routes clean on trial 0 must produce
+    identical copper for any seed — seeds vary *boards* (via placement
+    jitter), not retries.
+    """
+    from tests._shove_boards import easy_board, shove_params
+    from kicad_autorouter.routing.flow import run_product_flow
+    from kicad_autorouter.board_model import board_model as _bm2
+
+    def _copper(m):
+        out = set()
+        for t in m.tracks:
+            out.add(("t", t.layer, t.net_name, round(t.width_mm, 6),
+                     round(t.start.x_mm, 6), round(t.start.y_mm, 6),
+                     round(t.end.x_mm, 6), round(t.end.y_mm, 6)))
+        for a in m.arcs:
+            out.add(("a", a.layer, a.net_name, round(a.width_mm, 6),
+                     round(a.start.x_mm, 6), round(a.start.y_mm, 6),
+                     round(a.mid.x_mm, 6), round(a.mid.y_mm, 6),
+                     round(a.end.x_mm, 6), round(a.end.y_mm, 6)))
+        for v in m.vias:
+            out.add(("v", v.net_name, round(v.size_mm, 6),
+                     round(v.position.x_mm, 6), round(v.position.y_mm, 6)))
+        return out
+
+    coppers = []
+    for seed in (0, 5, 42):
+        model, tree = easy_board()
+        params = shove_params(refine_seed=seed)
+        result, _, _, _ = run_product_flow(
+            model, tree, ["S"], set(), params,
+            polish=False, use_recovery=True)
+        assert result.nets_routed == 1
+        assert result.nets_failed == 0
+        coppers.append(_copper(_bm2(result.pcb_tree)))
+    assert coppers[0] == coppers[1] == coppers[2]

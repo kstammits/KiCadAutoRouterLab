@@ -1,19 +1,22 @@
-"""Route a board end to end and render the before/after gallery — one command.
+"""Place, route, shape, audit, gallery — the full pipeline in one command.
 
 Single product entry point (:func:`run_product_flow` with
-``record_stage_trees``); no direct shaping-stage calls. The "before"
-board is the routed copper before shaping, "after" is the final
-shipped copper, both from the same run, so they differ only by
-shaping.
+``record_stage_trees``); no direct shaping-stage calls. One seed in,
+one board out: the seed drives the placement jitter RNG *and* the
+routing refine seed, so every seed is a distinct board. There is no
+filed-position mode here — jitter is always on. For route-only work
+on a fixed board use scripts/route_board.py.
 
 Usage:
-    .venv/bin/python scripts/seed_gallery.py --seed 6
-    .venv/bin/python scripts/seed_gallery.py --seed 7 --no-gallery --outdir /tmp
-    caffeinate -i .venv/bin/python scripts/seed_gallery.py --seed 6  # long runs
+    .venv/bin/python scripts/seed_gallery.py --seed 13
+    .venv/bin/python scripts/seed_gallery.py --seed 14 --jitter-mm 2.0 --no-gallery
+    caffeinate -i .venv/bin/python scripts/seed_gallery.py --seed 13  # long runs
 
-Writes <outdir>/<prefix>_before.kicad_pcb, <prefix>_after.kicad_pcb,
-<prefix>_routes.pkl, <prefix>_gallery.html, and prints the
-connectivity/short audits ({} is clean; the GND cap is by design).
+Writes <outdir>/<prefix>_placed_s<seed>.kicad_pcb (placed),
+<prefix>_before.kicad_pcb (routed), <prefix>_after.kicad_pcb (shipped),
+<prefix>_routes.pkl, <prefix>_gallery.html, and prints the placement
+summary plus the connectivity/short audit ({} is clean; the GND cap
+is by design). Reproducible: same seed, same board.
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(REPO / "scripts"))
+from place_board import place_board  # noqa: E402
 
 from kicad_autorouter.board_model import board_model  # noqa: E402
 from kicad_autorouter.board_model import sample_circular_arc  # noqa: E402
@@ -174,28 +179,44 @@ def net_pair_html(pre_pcb, post_pcb, picks, title, subtitle):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--board", default="tests/fixtures/tube111.kicad_pcb")
-    ap.add_argument("--seed", type=int, default=5)
+    ap.add_argument("--board", default="tube111", choices=["tube111", "dccf"])
+    ap.add_argument("--seed", type=int, default=5,
+                    help="drives the placement jitter RNG *and* the routing refine seed")
+    ap.add_argument("--jitter-mm", type=float, default=1.0,
+                    help="seeded pre-place footprint perturbation in mm (always on)")
+    ap.add_argument("--max-iterations", type=int, default=1000,
+                    help="placement sim iterations per stage")
     ap.add_argument("--outdir", default="/tmp")
     ap.add_argument("--prefix", default=None,
-                    help="default: <board-stem>_s<seed>")
+                    help="default: <board>_s<seed>")
     ap.add_argument("--effort", type=float, default=2.0)
-    ap.add_argument("--lift-joints", type=int, default=32)
-    ap.add_argument("--lift-spans", type=int, default=6)
+    # No lift knobs: the gallery always runs engine defaults
+    # (RoutingParams). Experiments override programmatically via
+    # RoutingParams.from_dict (see scripts/sweep_params.py), never here.
     ap.add_argument("--no-gallery", action="store_true")
     args = ap.parse_args()
 
-    board = REPO / args.board if not str(args.board).startswith("/") else Path(args.board)
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    prefix = args.prefix or ("%s_s%d" % (board.stem, args.seed))
+    prefix = args.prefix or ("%s_s%d" % (args.board, args.seed))
     before_pcb = outdir / (prefix + "_before.kicad_pcb")
     after_pcb = outdir / (prefix + "_after.kicad_pcb")
     routes_pkl = outdir / (prefix + "_routes.pkl")
     gallery_html = outdir / (prefix + "_gallery.html")
 
     t0 = time.perf_counter()
-    tree = parse_file(str(board))
+    # Stage 0 — place (always): seeded jitter perturbs the filed
+    # positions so each seed is a distinct board.
+    placed = place_board(args.board, outdir,
+                         max_iterations=args.max_iterations,
+                         jitter_mm=args.jitter_mm, seed=args.seed)
+    print("placed: %s (jitter=%.2fmm seed=%d legal=%s)" % (
+        placed["out"], placed["jitter_mm"], placed["seed"],
+        all(st.get("legal", False) for st in placed.get("stages", []))), flush=True)
+    for st in placed.get("stages", []):
+        print("  place/%s: %s" % (st.get("stage"),
+                                  {k: v for k, v in st.items() if k != "stage"}), flush=True)
+    tree = parse_file(placed["out"])
     model = board_model(tree)
     extra = seed_power_nets_from_netclasses(model)
     nets = [n for n, conns in model.nets.items() if len(conns) >= 2]
@@ -205,8 +226,6 @@ def main() -> int:
         refine_seed=args.seed,
         record_stage_trees=True,
         smooth_effort=args.effort,
-        lift_max_joints=args.lift_joints,
-        lift_max_spans=args.lift_spans,
     ))
 
     # One product run: route -> shaping stages -> audit. The "before"
@@ -274,11 +293,12 @@ def main() -> int:
         len(picks), sum(1 for p in picks if "[changed]" in p[1])), flush=True)
     gallery_html.write_text(net_pair_html(
         str(before_pcb), str(after_pcb), picks,
-        "%s seed %d: all nets before/after" % (board.stem, args.seed),
-        "Routed copper (before) vs shipped copper (after) from one "
-        "product run. Bright pink = F.Cu, bright blue = B.Cu, dimmed "
-        "full board behind. AUDIT-FAIL marks nets the final-copper "
-        "audit rejected."))
+        "%s seed %d: all nets before/after" % (args.board, args.seed),
+        "Placed (jitter %.2fmm, seed %d) then routed (before) vs shipped "
+        "copper (after) from one product run. Bright pink = F.Cu, bright "
+        "blue = B.Cu, dimmed full board behind. AUDIT-FAIL marks nets "
+        "the final-copper audit rejected."
+        % (args.jitter_mm, args.seed)))
     print("wrote %s" % gallery_html, flush=True)
     return 0
 

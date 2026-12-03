@@ -14,9 +14,10 @@ Placement: this is recovery-layer orchestration, like :mod:`routing.retry`
 :func:`run_product_flow` (route the board, end to end) or
 :func:`polish_board` (re-smooth already-routed copper, e.g. the UI
 Polish button). The shaping stages (reflow, viajog, lift, polish
-writeback) are private to this module and the pipeline — never user
-entry points. No printing here: progress flows through the callbacks,
-outcomes ride the returned result plus the info dict; callers log.
+writeback) are private to this module and the
+pipeline — never user entry points. No printing here: progress flows
+through the callbacks, outcomes ride the returned result plus the info
+dict; callers log.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import numpy as np
 from ..board_model import BoardModel, board_model
 from ..io import rip_up_nets
 from .grid import RoutingGrid, create_grid_from_model
+from .groom import groom_routes
 from .obstacles import build_occupancy_grid
 from .output import apply_routes_to_tree, routes_to_tracks_vias
 from .params import RoutingParams
@@ -86,6 +88,149 @@ def rebuild_product_grids(
     return cost_grid, routing_grid
 
 
+def apply_groom_tail(
+    out,
+    fixed_results,
+    changed,
+    new_tracks,
+    new_vias,
+    new_arcs,
+    report,
+    widths,
+    routing_grid,
+    params,
+    groom_targets,
+    result=None,
+    *,
+    protected_nets=(),
+    extra_power_nets=(),
+    progress_cb=None,  # fn(net_name, done, total) — best-effort
+    should_cancel=None,  # fn() -> bool — checked between nets
+):
+    """Finishing trim after smoothing (shared tail of polish).
+
+    Drops pad-buried runs, pad re-entries and hairpins from the
+    smoothed winners, then commits again through the final-copper
+    audit. Same keep-only-if-better plus revert-dirty gate as polish,
+    so trimming never worsens the board; on error the incoming result
+    stands. ``report`` is mutated in place (trim keys); returns
+    ``(out, fixed_results, changed, new_tracks, new_vias, new_arcs)``.
+    """
+    if groom_targets and out is not None and getattr(
+            out, "pcb_tree", None) is not None:
+        try:
+            groom_model = board_model(out.pcb_tree)
+            groomed_results, groom_report = groom_routes(
+                fixed_results, widths, groom_model, routing_grid, params,
+                groom_targets,
+                tuple(extra_power_nets),
+                progress_cb=progress_cb,
+                should_cancel=should_cancel,
+            )
+            groom_changed = sorted(
+                n for n, r in groom_report.get("nets", {}).items()
+                if r.get("status") == "groomed")
+            if groom_changed:
+                groom_common = dict(
+                    net_class_widths=widths,
+                    default_width_mm=params.track_width_mm,
+                    power_width_mm=params.power_width_mm,
+                    via_size_mm=params.via_size_mm,
+                    via_drill_mm=params.via_drill_mm,
+                    tht_sites=_tht_sites_by_net(groom_model, routing_grid),
+                    extra_power=tuple(extra_power_nets),
+                )
+                gtree, groom_changed, _g_reverted = commit_shaped_copper(
+                    out.pcb_tree, fixed_results, groomed_results,
+                    groom_changed, groom_common, routing_grid,
+                    protected=set(protected_nets or ()))
+                if _g_reverted:
+                    try:
+                        groom_report["short_reverts"] = _g_reverted
+                    except Exception:
+                        pass
+                g_old_tracks, g_old_vias, g_old_arcs = routes_to_tracks_vias(
+                    {n: fixed_results[n] for n in groom_changed},
+                    routing_grid, **groom_common)
+                g_new_tracks, g_new_vias, g_new_arcs = routes_to_tracks_vias(
+                    {n: groomed_results[n] for n in groom_changed},
+                    routing_grid, **groom_common)
+                gtree = apply_routes_to_tree(
+                    rip_up_nets(out.pcb_tree, set(groom_changed),
+                                set(protected_nets or ())),
+                    g_new_tracks, g_new_vias, g_new_arcs)
+                g_wire_delta = sum(
+                    float(getattr(groomed_results[n], "wire_mm", 0.0)
+                          or 0.0)
+                    - float(getattr(fixed_results[n], "wire_mm", 0.0)
+                            or 0.0)
+                    for n in groom_changed)
+                fixed_results2 = dict(groomed_results)
+                for n in _g_reverted:
+                    if n in fixed_results:
+                        fixed_results2[n] = fixed_results[n]
+                out = replace(
+                    out,
+                    tracks_added=int(getattr(out, "tracks_added", 0) or 0)
+                    + len(g_new_tracks) - len(g_old_tracks),
+                    vias_added=int(getattr(out, "vias_added", 0) or 0)
+                    + len(g_new_vias) - len(g_old_vias),
+                    arcs_added=int(getattr(out, "arcs_added", 0) or 0)
+                    + len(g_new_arcs) - len(g_old_arcs),
+                    total_wire_mm=float(
+                        getattr(out, "total_wire_mm", 0.0) or 0.0)
+                    + g_wire_delta,
+                    pcb_tree=gtree,
+                    net_routes=fixed_results2,
+                )
+                # Carry non-field stage reports across the second
+                # replace (same helper shape as above).
+                try:
+                    _fields2 = {f.name for f in fields(result)}
+                    for _k, _v in vars(result).items():
+                        if _k not in _fields2:
+                            try:
+                                setattr(out, _k, _v)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                # Trimmed copper supersedes polished copper on
+                # groom-changed nets; polish copper still applies
+                # elsewhere.
+                gchanged = set(groom_changed)
+                new_tracks = ([t for t in new_tracks
+                               if getattr(t, "net_name", None) not in gchanged]
+                              + list(g_new_tracks))
+                new_vias = ([v for v in new_vias
+                             if getattr(v, "net_name", None) not in gchanged]
+                            + list(g_new_vias))
+                new_arcs = ([a for a in new_arcs
+                             if getattr(a, "net_name", None) not in gchanged]
+                            + list(g_new_arcs))
+                changed = sorted(set(changed) | gchanged)
+                fixed_results = fixed_results2
+                for n in groom_changed:
+                    try:
+                        report["nets"][n]["trimmed"] = True
+                    except Exception:
+                        pass
+                trim_saved_mm = float(
+                    groom_report.get("wire_saved_mm", 0.0) or 0.0)
+                trim_segs_saved = int(
+                    groom_report.get("segs_saved", 0) or 0)
+                try:
+                    report["trimmed"] = len(groom_changed)
+                    report["trim_saved_mm"] = trim_saved_mm
+                    report["trim_segs_saved"] = trim_segs_saved
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return (out, fixed_results, changed,
+            new_tracks, new_vias, new_arcs)
+
+
 def apply_polished(
     result: RoutingResult,
     routing_grid: RoutingGrid,
@@ -97,14 +242,19 @@ def apply_polished(
     effort: Optional[float] = None,
     progress_cb=None,  # fn(net_name, done, total) — best-effort
     should_cancel=None,  # fn() -> bool — checked between nets
+    trim: bool = True,  # False: skip the groom tail (caller trims later)
 ) -> PolishWriteback:
     """Re-smooth routed nets and splice winners back (shared writeback).
 
     Runs :func:`polish_routes` at ``effort`` (default
     ``params.smooth_effort``) over ``todo``, converts adopted nets, rips
     their old copper (never touching ``protected_nets``), and applies the
-    improved copper. Keep-only-if-better: nets that cannot improve keep
-    their incoming copper, so a polish pass never fails a routed net.
+    improved copper. A private finishing trim then drops pad-buried
+    runs, pad re-entries and hairpins from the polished winners
+    (:func:`apply_groom_tail`, same keep-only-if-better plus
+    revert-dirty gate) and splices the trimmed copper back the same way.
+    Keep-only-if-better: nets that cannot improve keep their incoming
+    copper, so a polish pass never fails a routed net.
     Raises on conversion failure (callers decide: the server keeps the
     route and reports polish-skipped; harnesses record and continue).
     """
@@ -113,6 +263,12 @@ def apply_polished(
     targets = [n for n in (todo or []) if n in stored]
 
     def _unchanged(report: dict) -> PolishWriteback:
+        try:
+            report.setdefault("trimmed", 0)
+            report.setdefault("trim_saved_mm", 0.0)
+            report.setdefault("trim_segs_saved", 0)
+        except Exception:
+            pass
         return PolishWriteback(
             tree=result.pcb_tree, tracks=[], vias=[], arcs=[],
             results=dict(stored),
@@ -141,12 +297,9 @@ def apply_polished(
     changed = sorted(
         n for n, r in report.get("nets", {}).items()
         if r.get("status") == "polished")
-    if not changed:
-        return PolishWriteback(
-            tree=result.pcb_tree, tracks=[], vias=[], arcs=[],
-            results=dict(new_results),
-            report=report, changed=[], result=result,
-        )
+    # No early return when nothing polished: the finishing trim below
+    # still runs (it trims routed copper polish could not improve).
+    # The commit/rip/apply below are no-ops on an empty changed set.
     common = dict(
         net_class_widths=widths,
         default_width_mm=params.track_width_mm,
@@ -208,8 +361,37 @@ def apply_polished(
                     pass
     except Exception:
         pass
+    # Finishing trim (private tail of polish, not a stage): drop
+    # pad-buried runs, pad re-entries and hairpins from the polished
+    # winners, then commit again through the final-copper audit.
+    # Same keep-only-if-better plus revert-dirty gate as above, so
+    # trimming never worsens the board; on error the polished result
+    # stands and the trim is recorded as skipped.
+    groom_targets = [n for n in targets
+                     if n in fixed_results
+                     and n not in set(protected_nets or ())]
+    trim_saved_mm = 0.0
+    trim_segs_saved = 0
+    try:
+        report["trimmed"] = 0
+        report["trim_saved_mm"] = 0.0
+        report["trim_segs_saved"] = 0
+    except Exception:
+        pass
+    if trim and groom_targets and out.pcb_tree is not None:
+        (out, fixed_results, changed,
+         new_tracks, new_vias, new_arcs) = apply_groom_tail(
+            out, fixed_results, changed,
+            new_tracks, new_vias, new_arcs,
+            report, widths, routing_grid, params,
+            groom_targets, result,
+            protected_nets=protected_nets,
+            extra_power_nets=extra_power_nets,
+            progress_cb=progress_cb,
+            should_cancel=should_cancel,
+        )
     return PolishWriteback(
-        tree=tree, tracks=new_tracks, vias=new_vias, arcs=new_arcs,
+        tree=out.pcb_tree, tracks=new_tracks, vias=new_vias, arcs=new_arcs,
         results=fixed_results, report=report,
         changed=changed, result=out,
     )
@@ -231,13 +413,15 @@ def polish_board(
     """Re-smooth already-routed copper (e.g. the UI Polish button).
 
     The single entry point for standalone polishing: never call the
-    shaping stages directly. Runs the shared writeback over ``todo``,
-    then the final-copper audit (splits/shorts fail loudly);
-    keep-only-if-better plus revert-dirty mean the input copper is
-    never worsened. Returns ``(result, info)`` where ``result`` is a
-    minimal :class:`RoutingResult`-shaped carrier (tallies unused) and
-    ``info`` carries ``polish_report`` / ``polish_changed`` /
-    ``connectivity_splits`` / ``copper_shorts`` / ``failed_reasons``.
+    shaping stages directly. Runs the shared writeback over ``todo``
+    (smoothing plus the finishing trim of pad-buried runs, pad
+    re-entries and hairpins), then the final-copper audit
+    (splits/shorts fail loudly); keep-only-if-better plus revert-dirty
+    mean the input copper is never worsened. Returns ``(result, info)``
+    where ``result`` is a minimal :class:`RoutingResult`-shaped carrier
+    (tallies unused) and ``info`` carries ``polish_report`` /
+    ``polish_changed`` / ``connectivity_splits`` / ``copper_shorts`` /
+    ``failed_reasons``.
     """
     info: dict = {
         "polish_report": None,
@@ -305,14 +489,16 @@ def run_product_flow(
     Trial 0 is always a single ``route_nets`` pass. With recovery enabled
     (``use_recovery``, defaulting to ``params.retry_stages``) the full
     staged chain runs on failure (refine relay — whose winner now passes
-    the same reflow/viajog/lift finishing stack as a single trial —
+    the same reflow/viajog finishing stack as a single trial —
     casualty repair, GND/signal shove, each adopt-or-rollback), and grids
     are rebuilt over the final copper. With recovery off, the single
     pass runs on the caller's grids (incremental reuse preserved).
 
     Auto-polish (opt out with ``polish=False`` or ``smooth_effort=0``)
     re-smooths just-routed nets in-thread and splices winners back;
-    keep-only-if-better, so polish never fails the route. On polish
+    keep-only-if-better, so a polish pass never fails the route. Stage L
+    (lift) runs after polish on the polished copper, then the finishing
+    trim, so lift's smoothing survives to the shipped tree. On polish
     error the route stands and ``info`` records the skip.
 
     Returns ``(result, cost_grid, routing_grid, info)`` where
@@ -369,36 +555,63 @@ def run_product_flow(
             "signal_shove_reports": {},
             "grid_rebuild": "caller grids",
         }
+    def _file_stage_tree(res, name):
+        """Opt-in snapshot of one stage's copper (in-place, no replaces).
+
+        ``res.stage_trees`` dicts are built fresh per snapshot upstream,
+        so adding a key mutates only this result lineage — and, unlike
+        ``replace``, drops no non-field stage reports (lift/etc.).
+        """
+        try:
+            if not bool(getattr(params, "record_stage_trees", False)):
+                return
+            if res is None or getattr(res, "pcb_tree", None) is None:
+                return
+            _st = getattr(res, "stage_trees", None)
+            if _st is None:
+                return
+            _st[name] = res.pcb_tree
+        except Exception:
+            pass
+
+    _todo = []
+    _wb = None
+    _ran_polish = False
     if (polish
             and (polish_effort if polish_effort is not None
                  else params.smooth_effort) > 0
             and getattr(result, "net_routes", None)
             and routing_grid is not None
             and result.pcb_tree is not None):
-        todo = [n for n in net_names
-                if n in (getattr(result, "net_routes", None) or {})
-                and n not in protected]
-        if todo:
+        _todo = [n for n in net_names
+                 if n in (getattr(result, "net_routes", None) or {})
+                 and n not in protected]
+        if _todo:
             try:
-                wb = apply_polished(
-                    result, routing_grid, params, todo,
+                _wb = apply_polished(
+                    result, routing_grid, params, _todo,
                     protected_nets=protected,
                     extra_power_nets=tuple(extra_power_nets),
                     effort=polish_effort,
                     progress_cb=(polish_progress_cb if polish_progress_cb
                                  is not None else progress_cb),
                     should_cancel=should_cancel,
+                    trim=False,
                 )
-                result = wb.result
-                info["polish_report"] = wb.report
-                info["polish_changed"] = list(wb.changed)
+                result = _wb.result
+                info["polish_report"] = _wb.report
+                info["polish_changed"] = list(_wb.changed)
+                _ran_polish = True
+                # Post-polish copper before lift rewrites it.
+                _file_stage_tree(result, "polish_routes")
                 # Converted copper for callers sharing mutable state
                 # (the server rebases onto the current tree under lock
                 # instead of assigning result.pcb_tree wholesale).
-                info["polish_writeback"] = wb
+                # Provisional: rebuilt to cover lift+groom below.
+                info["polish_writeback"] = _wb
             except Exception as exc:  # noqa: BLE001 — route stands
                 info["polish_report"] = {"skipped": True,
-                                        "error": str(exc)}
+                                         "error": str(exc)}
                 info["polish_changed"] = []
         else:
             # Nothing routed to polish: same as gated off (no payload key).
@@ -407,6 +620,100 @@ def run_product_flow(
     else:
         info["polish_report"] = None
         info["polish_changed"] = []
+    # Stage L runs after polish, on polished copper: lift's smoothing
+    # used to be unpicked by the polish stage running after it. Same
+    # gate as the old finishing stack (lift_max_joints), independent of
+    # the polish gate, so polish=False still lifts like before.
+    _lifted_nets: List[str] = []
+    if (int(getattr(params, "lift_max_joints", 0) or 0) > 0
+            and result is not None
+            and getattr(result, "pcb_tree", None) is not None
+            and getattr(result, "net_routes", None)):
+        try:
+            from .lift import lift_and_rewrite
+            from .router import RoutingCancelled
+        except ImportError:
+            lift_and_rewrite = None  # type: ignore[assignment]
+            RoutingCancelled = Exception  # type: ignore[assignment]
+        if lift_and_rewrite is not None:
+            try:
+                _pre_lift = result
+                result = lift_and_rewrite(
+                    result, routing_grid, params,
+                    tuple(extra_power_nets),
+                    should_cancel=should_cancel,
+                )
+                _lrep = getattr(result, "lift_report", None) or {}
+                info["lift_report"] = dict(_lrep)
+                try:
+                    _lifted_nets = sorted(
+                        {j.get("net") for j in _lrep.get("joints", [])
+                         if isinstance(j, dict)}
+                        - {None})
+                except Exception:
+                    _lifted_nets = []
+                info["lift_changed"] = list(_lifted_nets)
+                _file_stage_tree(result, "lifted")
+            except RoutingCancelled:
+                try:
+                    result = replace(_pre_lift, cancelled=True)
+                except Exception:
+                    result = _pre_lift
+            except Exception:
+                pass  # lift never fails the route; keep incoming copper
+    if _ran_polish and _wb is not None:
+        # Finishing trim after lift (the same shared tail polish used
+        # to run privately): dead copper removed last, so nothing
+        # unpicks lift's smoothing except the keep-only-if-better trim.
+        try:
+            _widths = dict(getattr(result, "width_map", None) or {})
+            _gtargets = [n for n in _todo
+                         if n in (getattr(result, "net_routes", None) or {})
+                         and n not in protected]
+            (_tresult, _gres, _gchanged,
+             _gt, _gv, _ga) = apply_groom_tail(
+                result, dict(getattr(result, "net_routes", None) or {}),
+                list(info.get("polish_changed") or []),
+                list(_wb.tracks), list(_wb.vias), list(_wb.arcs),
+                _wb.report, _widths, routing_grid, params,
+                _gtargets, result,
+                protected_nets=protected,
+                extra_power_nets=tuple(extra_power_nets),
+                progress_cb=(polish_progress_cb if polish_progress_cb
+                             is not None else progress_cb),
+                should_cancel=should_cancel,
+            )
+            result = _tresult
+            # Rebuild the converted copper over the union of changed
+            # nets: the tail's conversions predate lift, so convert
+            # final copper fresh (same deterministic helper, same
+            # inputs the tail used per net).
+            _final_results = dict(
+                getattr(result, "net_routes", None) or {})
+            _union = sorted(
+                set(info.get("polish_changed") or [])
+                | set(_lifted_nets) | set(_gchanged or []))
+            _gmodel = board_model(result.pcb_tree)
+            _gcommon = dict(
+                net_class_widths=_widths,
+                default_width_mm=params.track_width_mm,
+                power_width_mm=params.power_width_mm,
+                via_size_mm=params.via_size_mm,
+                via_drill_mm=params.via_drill_mm,
+                tht_sites=_tht_sites_by_net(_gmodel, routing_grid),
+                extra_power=tuple(extra_power_nets),
+            )
+            _ft, _fv, _fa = routes_to_tracks_vias(
+                {n: _final_results[n] for n in _union
+                 if n in _final_results},
+                routing_grid, **_gcommon)
+            info["polish_changed"] = _union
+            info["polish_writeback"] = PolishWriteback(
+                tree=result.pcb_tree, tracks=_ft, vias=_fv, arcs=_fa,
+                results=_final_results, report=_wb.report,
+                changed=_union, result=result)
+        except Exception:
+            pass  # trim never fails the route; keep lifted copper
     # Final-copper sign-off: per-region connectivity + shorts over the
     # shipped tree (one shared helper, also used after shaping stages).
     # Split/shorted nets fail loudly; copper stays in the tree for review.
@@ -420,6 +727,8 @@ def run_product_flow(
         except Exception:
             _snaps = {}
         if result is not None and getattr(result, "pcb_tree", None) is not None:
+            # The polish writeback already includes the finishing trim,
+            # so this snapshot is the final shipped copper.
             _snaps["polished"] = result.pcb_tree
         info["stage_trees"] = _snaps
     try:

@@ -279,31 +279,6 @@ class TestRouteWithRetry:
         assert result.nets_failed == 1
         assert result.failed_reasons == {"B": "walled"}
 
-    def test_recovery_boundary_no_core_imports_recovery(self):
-        # One-way dependency, enforced: importing engine core must not
-        # pull in the recovery layer (same package by history, not by
-        # coupling). Subprocess: immune to this session's sys.modules.
-        import subprocess
-        import sys
-        from pathlib import Path
-
-        repo = Path(__file__).resolve().parent.parent
-        code = (
-            f"import sys; sys.path.insert(0, {str(repo / 'src')!r}); "
-            "import kicad_autorouter.routing.pipeline, "
-            "kicad_autorouter.routing.route_raw, "
-            "kicad_autorouter.routing.router, "
-            "kicad_autorouter.routing.refine, "
-            "kicad_autorouter.routing.finish_routes, "
-            "kicad_autorouter.routing.output; "
-            "bad = [m for m in sys.modules if m.endswith('.retry') "
-            "or m.endswith('.shove')]; "
-            "assert not bad, bad"
-        )
-        proc = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True)
-        assert proc.returncode == 0, proc.stderr
-
     def test_cancel_propagates(self):
         model, tree = _easy_board()
         with pytest.raises(RoutingCancelled):

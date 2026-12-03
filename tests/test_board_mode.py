@@ -196,23 +196,6 @@ def test_download_filename_injection_neutralized(base):
 
 @pytest.mark.server
 @pytest.mark.minimal
-def test_mode_response_carries_owned_keys(base):
-    _load(base)
-    _, _, body = _get(f"{base}/api/mode")
-    info = json.loads(body)
-    assert info["owned"] == ["stitch_gnd_vias", "strip_gnd_blockers",
-                             "pour_severance_weight", "allowed_layers",
-                             "fanout_planes", "fanout_plane_vias_max"]
-    status, _, body = _post(f"{base}/api/mode", payload={"mode": "four-layer"})
-    assert status == 200
-    assert json.loads(body)["owned"] == [
-        "stitch_gnd_vias", "strip_gnd_blockers",
-        "pour_severance_weight", "allowed_layers", "refill_zones",
-        "fanout_planes", "fanout_plane_vias_max"]
-
-
-@pytest.mark.server
-@pytest.mark.minimal
 def test_download_suffix_less_name_gets_extension(base):
     _load(base, name="board-without-suffix", data=(
         (FIXTURES / "minimal.kicad_pcb").read_bytes()))

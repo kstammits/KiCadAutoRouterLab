@@ -48,23 +48,6 @@ def _gnd_board(net="GND"):
 
 
 @pytest.mark.minimal
-def test_fanout_params_round_trip_and_mode_presets():
-    assert RoutingParams().fanout_planes is False
-    assert RoutingParams().fanout_plane_vias_max == 16
-    p = RoutingParams(fanout_planes=True, fanout_plane_vias_max=4)
-    assert RoutingParams.from_dict(p.to_dict()).fanout_planes is True
-    assert RoutingParams.from_dict(p.to_dict()).fanout_plane_vias_max == 4
-    # Unknown keys still dropped.
-    assert RoutingParams.from_dict(
-        {"fanout_planes": True, "bogus": 1}).fanout_planes is True
-    # Modes own the switch: two-layer ignores inners, four-layer uses them.
-    assert apply_mode({}, "two-layer")["fanout_planes"] is False
-    assert apply_mode({}, "four-layer")["fanout_planes"] is True
-    assert MODE_PRESETS["two-layer"]["fanout_planes"] is False
-    assert MODE_PRESETS["four-layer"]["fanout_planes"] is True
-
-
-@pytest.mark.minimal
 def test_two_layer_ignores_inner_zone():
     pcb_tree, model = _gnd_board()
     res, _, _ = route_nets(

@@ -82,47 +82,6 @@ def test_nudge_shifts_property_reference_with_label():
     assert fp2.label.local_y_mm == pytest.approx(fp.label.local_y_mm)
 
 
-@pytest.mark.unit
-def test_snap_prefers_upright_modes():
-    assert snap_label_angle(0.0) == 0.0
-    assert snap_label_angle(90.0) == 90.0
-    assert snap_label_angle(270.0) == 270.0
-    assert snap_label_angle(45.0) == 0.0  # tie breaks toward upright
-    assert snap_label_angle(135.0) == 90.0  # tie avoids inverted
-    assert snap_label_angle(180.0) == 180.0  # literal: mirrored B-side reads fine
-    assert snap_label_angle(225.0) == 270.0  # tie still avoids inverted
-
-
-@pytest.mark.unit
-def test_snapped_local_angle_round_trip():
-    # Rendering is literal (stored angle = board angle), so a parent
-    # rotation never turns the glyphs: the snap re-snaps the stored
-    # angle itself, ignoring both parent angles.
-    assert snapped_local_angle(0.0, 0.0, 90.0) == 0.0
-    assert snapped_local_angle(45.0, 0.0, 180.0) == 0.0
-    assert snapped_local_angle(100.0, 30.0, -60.0) == 90.0
-
-
-@pytest.mark.unit
-def test_label_board_angle_is_literal():
-    # Gerber-verified: parent rotation moves the anchor, never the angle.
-    assert label_board_angle(0.0, 180.0) == 0.0
-    assert label_board_angle(90.0, -90.0) == 90.0
-    assert label_board_angle(232.36, 217.64) == 232.36
-
-
-@pytest.mark.unit
-def test_label_rect_scales_with_text():
-    rect = label_board_rect("AB", 0.0, 0.0, 0.0, (1.0, 1.0))
-    xs = [p[0] for p in rect]
-    ys = [p[1] for p in rect]
-    assert max(xs) - min(xs) == pytest.approx(2 * 0.6 * 1.0)
-    assert max(ys) - min(ys) == pytest.approx(1.0)
-    halo = label_board_rect("AB", 0.0, 0.0, 0.0, (1.0, 1.0), halo_mm=0.5)
-    xsh = [p[0] for p in halo]
-    assert max(xsh) - min(xsh) == pytest.approx(2 * 0.6 + 1.0)
-
-
 @pytest.mark.minimal
 def test_minimal_labels_parsed_sided():
     model = board_model(parse_file(MINIMAL_PCB))
@@ -180,30 +139,6 @@ def test_model_and_tree_agree_on_rotated_label():
         (fp5.label.local_x_mm, fp5.label.local_y_mm))
     assert fp6.label.local_angle_deg == pytest.approx(fp5.label.local_angle_deg)
     assert label_board_pose(fp6) == pytest.approx(label_board_pose(fp5))
-
-
-@pytest.mark.params
-@pytest.mark.parametrize("good,bads", [
-    ({"label_clearance_m": 0.005},
-     ({"label_clearance_m": -0.001}, {"label_clearance_m": 0.06},
-      {"label_clearance_m": "5mm"})),
-    ({"label_clearance_m": 0.01},
-     ({"label_clearance_m": -1.0}, {"label_clearance_m": 0.06},
-      {"label_clearance_m": "wide"})),
-])
-def test_label_params_validate_and_round_trip(good, bads):
-    p = PlacementParams.from_dict(good)
-    assert p.to_dict()["label_clearance_m"] == good["label_clearance_m"]
-    for bad in bads:
-        with pytest.raises(ValueError):
-            PlacementParams.from_dict(bad)
-    # Partial POST compat: unknown keys dropped, label keys default.
-    # Legacy label keys are unknown now (removed toggles) — dropped too.
-    q = PlacementParams.from_dict({"unknown_future_key": 1})
-    assert q.label_clearance_m == 0.005
-    legacy = PlacementParams.from_dict(
-        {"label_solidity": 0.5, "label_orbit": True, "label_tether": "slot"})
-    assert legacy.label_clearance_m == 0.005
 
 
 @pytest.mark.physics

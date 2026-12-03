@@ -102,7 +102,6 @@ from .obstacles import (
     via_halo_radius_cells,
 )
 from .finish_routes import finish_routes
-from .lift import lift_and_rewrite
 from .reflow import reflow_and_rewrite
 from .refine import refine_routing, _tangle_groups, _refine_order
 from .viajog import viajog_and_rewrite
@@ -182,7 +181,7 @@ def _finish_with_stages(
     extra_power_nets: Collection[str] = (),
     should_cancel=None,  # fn() -> bool — cooperative cancel
 ) -> RoutingResult:
-    """Apply shape-finishing stages E (reflow), H (viajog), L (lift).
+    """Apply shape-finishing stages E (reflow), H (viajog).
 
     The same stage stack for single trials and refine winners: finishing
     is a property of the result, not of the trial that found it. Each
@@ -190,9 +189,13 @@ def _finish_with_stages(
     the route — any error keeps the incoming copper; a cancel marks the
     result cancelled instead.
 
+    Stage L (lift) runs once in the product flow after polish, where it
+    sees polished copper — not here, so trials compare pre-lift copper
+    and lift's smoothing survives to the shipped tree.
+
     With ``params.record_stage_trees`` set, each stage snapshots its
     output tree into ``result.stage_trees`` ("routed", "reflowed",
-    "viajogged", "lifted") for before/after review.
+    "viajogged") for before/after review.
     """
     record = bool(getattr(params, "record_stage_trees", False))
     if record and finished.pcb_tree is not None:
@@ -251,30 +254,5 @@ def _finish_with_stages(
         except RoutingCancelled:
             finished = replace(finished, cancelled=True)
         except Exception:  # noqa: BLE001 — route stands, viajog skipped
-            pass
-    if (
-        int(getattr(params, "lift_max_joints", 0) or 0) > 0
-        and finished.pcb_tree is not None
-        and getattr(finished, "net_routes", None)
-    ):
-        # Stage L (corner-lift): lift sharp corners outward
-        # for radius, spending wire up to the per-net cap, and splice
-        # improved copper back into the tree.
-        try:
-            finished = lift_and_rewrite(
-                finished, routing_grid, params,
-                extra_power_nets=extra_power_nets,
-                should_cancel=should_cancel,
-            )
-            if record and finished.pcb_tree is not None:
-                try:
-                    finished = replace(finished, stage_trees={
-                        **dict(getattr(finished, "stage_trees", None) or {}),
-                        "lifted": finished.pcb_tree})
-                except Exception:
-                    pass
-        except RoutingCancelled:
-            finished = replace(finished, cancelled=True)
-        except Exception:  # noqa: BLE001 — route stands, lift skipped
             pass
     return finished

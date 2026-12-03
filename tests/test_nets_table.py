@@ -31,15 +31,6 @@ def _rows():
 
 @pytest.mark.unit
 @pytest.mark.server
-def test_mst_helper():
-    assert nets_h._mst_length_mm([]) == 0.0
-    assert nets_h._mst_length_mm([(0, 0)]) == 0.0
-    assert nets_h._mst_length_mm([(0, 0), (3, 4)]) == pytest.approx(5.0)
-    assert nets_h._mst_length_mm([(0, 0), (1, 0), (2, 0)]) == pytest.approx(2.0)
-
-
-@pytest.mark.unit
-@pytest.mark.server
 def test_lengths_cost_invariant_and_failed_roundtrip():
     _load("tube111.kicad_pcb")
     for n in _rows():

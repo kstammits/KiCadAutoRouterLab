@@ -185,62 +185,6 @@ class TestSignalShove:
         keys = _track_keys(final.tracks)
         assert len(set(keys)) == len(keys)
 
-    def test_ledger_pairs_same_xy_walls_per_layer(self):
-        # Same-coords GND walls on both layers must pair ledger nodes
-        # per-layer: a stolen node restores the wrong layer's copper
-        # and double-adds one node while dropping the other.
-        from kicad_autorouter.routing.shove import (
-            boxes_for_net,
-            evict_gnd_in_boxes,
-            _restore_cleared,
-        )
-        model, tree = _wall_board()
-        params = _params()
-        boxes = boxes_for_net(model, "S", 4.0)
-        ev = evict_gnd_in_boxes(model, tree, boxes)
-        assert ev.evicted_count > 0
-        for m in ev.middles:
-            assert m.node is not None
-            lay = m.node.find("layer")
-            assert lay is not None and lay.args[0] == m.track.layer
-        model2, tree2, nrest, _kept = _restore_cleared(
-            ev.model, ev.tree, ev, [], params.clearance_mm)
-        assert nrest == ev.evicted_count
-        final = board_model(tree2)
-
-        def _wire(tracks):
-            import math
-            return sum(math.hypot(t.end.x_mm - t.start.x_mm,
-                                  t.end.y_mm - t.start.y_mm)
-                       for t in tracks)
-
-        # Full restore: same copper length on both sides (eviction
-        # splits tracks, so segmentation differs but copper is whole).
-        assert _wire(model.tracks) == _wire(model2.tracks)
-        assert _wire(model.tracks) == _wire(final.tracks)
-        # ... and no double-added ledger node on either side.
-        key = lambda t: (t.net_name, t.layer,
-                         round(t.start.x_mm, 3), round(t.start.y_mm, 3),
-                         round(t.end.x_mm, 3), round(t.end.y_mm, 3))
-        assert len({key(t) for t in final.tracks}) == len(final.tracks)
-
-    def test_isolated_pads_detection(self):
-        # V2 floats with no kept copper: isolated. V1 sits on a stub:
-        # excluded from the search terminal set.
-        from kicad_autorouter.routing.shove import _isolated_victim_pads
-        v1 = make_fp("V1", "uuid-v1", 1.0, 3.4, ("V",), hw=0.25, hh=0.25)
-        v2 = make_fp("V2", "uuid-v2", 10.0, 20.0, ("V",), hw=0.25, hh=0.25)
-        model, _ = _wall_board(
-            extra_tracks=[_track(1.0, 3.4, 3.0, 3.4, "V", layer="F.Cu",
-                                 width=0.5)],
-            extra_nets={"V": (NetConnection("V1", "1"),
-                              NetConnection("V2", "1"))},
-            extra_fps=[v1, v2],
-        )
-        isolated = _isolated_victim_pads(model, "V")
-        assert len(isolated) == 1
-        assert isolated[0][:2] == (10.0, 20.0)
-
     @pytest.mark.parametrize("case", ["protected", "power", "absent"])
     def test_never_victims(self, case):
         # Protected / power / absent blockers are never severed: same
@@ -271,31 +215,6 @@ class TestSignalShove:
         assert rep.reason == "no signal blockers in shove boxes"
         if case == "absent":
             assert tree2 is tree and model2 is model
-
-    def test_victim_selection_smallest_first_and_capped(self):
-        w1 = make_fp("W1", "uuid-w1", 14.0, 3.4, ("W",), hw=0.25, hh=0.25)
-        w2 = make_fp("W2", "uuid-w2", 16.0, 3.4, ("W",), hw=0.25, hh=0.25)
-        v1 = make_fp("V1", "uuid-v1", 1.0, 3.4, ("V",), hw=0.25, hh=0.25)
-        v2 = make_fp("V2", "uuid-v2", 3.0, 3.4, ("V",), hw=0.25, hh=0.25)
-        model, tree = _wall_board(
-            extra_tracks=[
-                _track(1.0, 3.4, 3.0, 3.4, "V", layer="F.Cu", width=0.5),
-                _track(14.0, 3.4, 16.0, 3.4, "W", layer="F.Cu", width=0.5),
-                _track(14.0, 4.4, 16.0, 4.4, "W", layer="F.Cu", width=0.5),
-            ],
-            extra_nets={
-                "V": (NetConnection("V1", "1"), NetConnection("V2", "1")),
-                "W": (NetConnection("W1", "1"), NetConnection("W2", "1")),
-            },
-            extra_fps=[v1, v2, w1, w2],
-        )
-        from kicad_autorouter.routing.shove import boxes_for_net
-        boxes = boxes_for_net(model, "S", 4.0)
-        assert signal_blockers_for_net(model, "S", boxes, set()) == ("V", "W")
-        assert signal_blockers_for_net(
-            model, "S", boxes, set(), max_victims=1) == ("V",)
-        assert signal_blockers_for_net(
-            model, "S", boxes, {"V"}) == ("W",)
 
     def test_cancel_propagates(self):
         model, tree = _collateral_board()

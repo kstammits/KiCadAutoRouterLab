@@ -99,18 +99,6 @@ def test_cap_boundary_and_opt_out():
     assert "max_terminals_per_net" not in res.failed_reasons.get("BIG", "")
 
 
-@pytest.mark.unit
-def test_params_round_trip_terminal_caps():
-    params = RoutingParams(max_terminals_per_net=7, piecemeal_chunk_terminals=5)
-    rt = RoutingParams.from_dict(params.to_dict())
-    assert rt.max_terminals_per_net == 7
-    assert rt.piecemeal_chunk_terminals == 5
-    with pytest.raises(ValueError):
-        RoutingParams.from_dict({"max_terminals_per_net": -1})
-    with pytest.raises(ValueError):
-        RoutingParams.from_dict({"piecemeal_chunk_terminals": -1})
-
-
 def _walled_board() -> BoardModel:
     """Two terminals split by a full-height keepout wall (no clean path).
 
@@ -171,25 +159,6 @@ def test_per_net_budget_zero_disables():
     result, _, _ = route_nets(model, ["BIG"], set(), params=params)
     assert result.nets_routed == 1
     assert "max_expansions_per_net" not in result.failed_reasons.get("BIG", "")
-
-
-@pytest.mark.unit
-def test_per_net_budget_generous_leaves_normal_nets_alone():
-    model = _ladder(2)
-    params = RoutingParams(run_drc=False, stitch_gnd_vias=False)
-    assert params.max_expansions_per_net == 4_000_000
-    result, _, _ = route_nets(model, ["BIG"], set(), params=params)
-    assert result.nets_routed == 1
-
-
-@pytest.mark.unit
-def test_per_net_budget_round_trip():
-    params = RoutingParams(max_expansions_per_net=123)
-    assert RoutingParams.from_dict(params.to_dict()).max_expansions_per_net == 123
-    with pytest.raises(ValueError):
-        RoutingParams.from_dict({"max_expansions_per_net": -1})
-    with pytest.raises(ValueError):
-        RoutingParams.from_dict({"max_expansions_per_net": 2_000_000_000})
 
 
 @pytest.mark.dccf

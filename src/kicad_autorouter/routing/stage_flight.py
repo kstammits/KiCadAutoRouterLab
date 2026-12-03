@@ -17,6 +17,7 @@ from .pour import pour_corridors, pour_net_names, severance_cost
 from .stitch import plan_stitches
 from .stitch import _region_masks as _board_region_masks
 from .verify import fitted_pieces_violate, dust_rescue_ok, share_group_key
+from .verify import _tally as _gate_tally
 from .smooth import own_net_soft_mask, smooth_branch_pieces, smooth_grid_path, smoothed_wire_mm
 from .smooth import resolve_config as resolve_smooth_config
 from .biarc import pieces_wire_cells
@@ -436,7 +437,6 @@ def _route_chunk(
             cand = _smooth_result(
                 raw_res, cost_grid, routing_grid, corridor,
                 pinned=pinned, soft_mask=soft_mask,
-                clearance_radius=clearance_radius,
                 blocked_mask=region_blocked_mask,
                 fit_arcs=cfg["fit_arcs"],
                 max_radius_mm=cfg["max_radius_mm"],
@@ -477,11 +477,13 @@ def _route_chunk(
                 except Exception:
                     rescued = False
                 if rescued:
+                    _gate_tally("flight_gate.dust_rescued")
                     res, violations = cand, []
                     timings["emit_gate_dust_rescued"] = (
                         timings.get("emit_gate_dust_rescued", 0) + 1
                     )
                 else:
+                    _gate_tally("flight_gate.dust_vetoed")
                     res, violations = cand, cand_violations
         # Emit gate: the fitter's stitching loop emits straight connector
         # stubs without re-checking them; a stub that skips collapsed
@@ -529,7 +531,6 @@ def _route_chunk(
                             _stub_raw, cost_grid, routing_grid, corridor,
                             pinned=set(pinned) | set(_stub_pinned),
                             soft_mask=soft_mask,
-                            clearance_radius=clearance_radius,
                             blocked_mask=region_blocked_mask,
                             fit_arcs=_cfg2["fit_arcs"],
                             max_radius_mm=_cfg2["max_radius_mm"],

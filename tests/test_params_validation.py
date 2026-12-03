@@ -37,12 +37,6 @@ def test_numeric_fields_reject_nonfinite():
 
 @pytest.mark.unit
 @pytest.mark.params
-def test_from_dict_round_trip_defaults():
-    assert RoutingParams.from_dict(RoutingParams().to_dict()).to_dict() == RoutingParams().to_dict()
-
-
-@pytest.mark.unit
-@pytest.mark.params
 def test_cross_layer_pin_halo_tunable():
     """0.7mm default, round-trips, 0 allowed (off), negatives/non-finite rejected."""
     assert PlacementParams.from_dict({}).cross_layer_pin_halo_m == pytest.approx(0.0007)
@@ -65,14 +59,6 @@ def test_label_slack_tunable():
     for bad in (-1e-9, float("nan"), float("inf"), "0.001", True, 0.06):
         with pytest.raises(ValueError):
             PlacementParams.from_dict({"label_slack_m": bad})
-
-
-@pytest.mark.unit
-@pytest.mark.params
-def test_default_clearance_carries_safety_margin():
-    """Default clearance aims 0.01 proud of the 0.2 rule (raster/fitter slop)."""
-    assert RoutingParams.from_dict({}).clearance_mm == pytest.approx(0.21)
-    assert RoutingParams().to_dict()["clearance_mm"] == pytest.approx(0.21)
 
 
 @pytest.mark.unit

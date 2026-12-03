@@ -974,7 +974,7 @@ class SingleNetRouter:
         goal_mask: Optional[np.ndarray] = None,  # (n_layers, H, W) bool: any True cell is a valid goal
         passable: Optional[np.ndarray] = None,  # (n_layers, H, W) bool: kept same-net copper — walkable + valid goal
         expansion_allowance: Optional[int] = None,  # stop this search after this many pops (net budget remainder; None = no cap)
-        alt_starts: Collection[Tuple[int, int, int]] = (),  # extra g=0 roots (THT twin layer): layer-neutral start
+        alt_starts: Collection[Tuple[int, int, int]] = (),  # extra roots (THT twin layer): layer-neutral start, pushed goal-layer-first below
         heuristic_2d: bool = False,  # drop the layer term from h: twin goals make layer guidance pure bias
     ) -> RouteResult:
         """A* search on 3D grid with via transitions.
@@ -1040,9 +1040,7 @@ class SingleNetRouter:
             start_h_unweighted = abs(sc - gc) + abs(sr - gr)
         else:
             start_h_unweighted = abs(sc - gc) + abs(sr - gr) + abs(sl - gl)
-        # All roots up front, layer 0 first: exact ties break toward
-        # the primary side deterministically (the footprint-layer
-        # primary used to win ties by push accident).
+        # All roots up front (push order is goal-layer-first below).
         _roots = [(sc, sr, sl)]
         for _alt in sorted(set(tuple(a) for a in (alt_starts or ()))):
             try:
@@ -1055,7 +1053,6 @@ class SingleNetRouter:
                     and 0 <= _al < self.n_layers):
                 continue
             _roots.append((_ac, _ar, _al))
-        _roots.sort(key=lambda t: t[2])
 
         # g_score array clipped to the window: [layer, row - r0, col - c0].
         # Small windows shrink both the allocation and the expansion flood.
@@ -1067,7 +1064,13 @@ class SingleNetRouter:
         g_score = np.full(
             (self.n_layers, r1 - r0 + 1, c1 - c0 + 1), INF, dtype=np.int32
         )
-        for _rc, _rr, _rl in _roots:
+        # Goal-layer-first roots: exact ties break toward the layer the
+        # search is trying to reach, so a twin THT start does not spend
+        # a 5mm via to win a tie its own layer could have walked for
+        # free (the old layer-0-first order handed every tie to red).
+        # Order never overrides f: a genuinely cheaper off-layer route
+        # still wins by arriving with the lower total.
+        for _rc, _rr, _rl in sorted(_roots, key=lambda t: (t[2] != gl, t[2])):
             _in_window = (c0 <= _rc <= c1 and r0 <= _rr <= r1)
             if not _in_window and (_rc, _rr, _rl) != (sc, sr, sl):
                 continue

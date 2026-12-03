@@ -34,57 +34,6 @@ from tests.helpers import ladder_board
 DCCF_PCB = Path(__file__).parent / "fixtures" / "DCCF.sved.kicad_pcb"
 
 
-def _terms(n: int):
-    return [(i, 0, 0) for i in range(n)]
-
-
-@pytest.mark.unit
-def test_chunk_terminals_disjoint_and_cover():
-    chunks = _chunk_terminals(_terms(21), 12)
-    assert [len(c) for c in chunks] == [12, 9]
-    # Disjoint, in order, full coverage.
-    flat = [t for c in chunks for t in c]
-    assert flat == _terms(21)
-
-
-@pytest.mark.unit
-def test_chunk_terminals_small_sizes():
-    assert _chunk_terminals(_terms(12), 12) == [_terms(12)]
-    # Trailing singleton merges into the previous chunk.
-    assert [len(c) for c in _chunk_terminals(_terms(13), 12)] == [13]
-    assert [len(c) for c in _chunk_terminals(_terms(25), 12)] == [12, 13]
-    # Size < 2 routes whole.
-    assert _chunk_terminals(_terms(40), 1) == [_terms(40)]
-    assert _chunk_terminals(_terms(40), 0) == [_terms(40)]
-
-
-def _net_result(cells, expansions=10):
-    branch = tuple(cells)
-    return NetRouteResult(
-        path=list(branch), wire_mm=float(len(branch)), via_count=0,
-        cost=float(len(branch)), success=True, expansions=expansions,
-        branches=(branch,),
-    )
-
-
-@pytest.mark.unit
-def test_merge_chunk_results_concatenates():
-    r = _merge_chunk_results([_net_result([(0, 0, 0), (1, 0, 0)], 7),
-                              _net_result([(1, 0, 0), (2, 0, 0)], 5)])
-    assert r.success
-    assert r.expansions == 12
-    assert r.path == [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
-    assert len(r.branches) == 2
-
-
-@pytest.mark.unit
-def test_check_chunk_coverage():
-    merged = _net_result([(0, 0, 0), (1, 0, 0)])
-    assert _check_chunk_coverage([(0, 0, 0), (1, 0, 0)], merged) is None
-    problem = _check_chunk_coverage([(0, 0, 0), (1, 0, 0), (9, 9, 0)], merged)
-    assert problem is not None and "disconnected" in problem
-
-
 @pytest.mark.unit
 @pytest.mark.parametrize("n", [17, 20, 21])
 def test_ladder_sizes_route_chunked(n):

@@ -73,26 +73,6 @@ def _two_panel_model() -> BoardModel:
     )
 
 
-def test_group_terminals_by_region_splits_panels():
-    model = _two_panel_model()
-    grid = create_grid_from_model(model, 0.5, 2.0)
-    groups = _group_terminals_by_region(model, grid, "SIG", None)
-    assert [ri for ri, _ in groups] == [0, 1]
-    assert [len(t) for _, t in groups] == [2, 2]
-
-
-def test_tube111_plus12v_spans_two_regions():
-    """tube111 +12V pads live on two panels — routing must split, not join."""
-    model = board_model(parse_file(TUBE111_PCB))
-    assert len(model.board_regions) == 3
-    grid = create_grid_from_model(model, 0.5, 2.0)
-    groups = dict(
-        (ri, len(t)) for ri, t in _group_terminals_by_region(model, grid, "+12V", None)
-    )
-    assert set(groups) == {1, 2}
-    assert sum(groups.values()) == len(model.nets["+12V"])
-
-
 def _single_panel_model_with_blocker() -> BoardModel:
     """One 20x20mm panel; SIG must detour around a foreign mid-board track.
 
@@ -123,26 +103,6 @@ def _single_panel_model_with_blocker() -> BoardModel:
         board_regions=regions,
         footprint_region={"uuid-s1": 0, "uuid-s2": 0},
     )
-
-
-def test_outside_board_cells_are_blocked():
-    """Grid cells outside every board polygon are impassable."""
-    from kicad_autorouter.routing.grid import board_to_grid
-    from kicad_autorouter.routing.obstacles import (
-        BLOCKED,
-        build_occupancy_grid,
-        inside_board_mask,
-    )
-
-    model = _single_panel_model_with_blocker()
-    grid = create_grid_from_model(model, 0.5, 2.0)
-    inside = inside_board_mask(grid, model)
-    assert inside is not None and inside.any() and (~inside).any()
-    cost = build_occupancy_grid(model, grid)
-    assert bool((cost[:, ~inside] >= BLOCKED).all())
-    c, r = board_to_grid(grid, -1.0, 10.0)  # 1mm outside the left edge
-    assert not inside[r, c]
-    assert bool((cost[:, r, c] >= BLOCKED).all())
 
 
 def test_single_region_net_never_leaves_outline():

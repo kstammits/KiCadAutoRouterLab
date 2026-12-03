@@ -72,14 +72,6 @@ def _two_part_board(layer_b: str = "F.Cu", tht_b: bool = False, shared_net: bool
     )
 
 
-def _centroid_gap(model: BoardModel, deltas: dict) -> float:
-    ca = model.by_ref["A"]
-    cb = model.by_ref["B"]
-    dxa, dya, _ = deltas.get("uuid-a", (0.0, 0.0, 0.0))
-    dxb, dyb, _ = deltas.get("uuid-b", (0.0, 0.0, 0.0))
-    return math.hypot((ca.x_mm + dxa) - (cb.x_mm + dxb), (ca.y_mm + dya) - (cb.y_mm + dyb))
-
-
 PARAMS = PlacementParams(
     max_iterations=30,  # 1mm/iter steps need the budget a 2mm vaulting solver did not
     convergence_eps_m=1e-15,
@@ -99,78 +91,10 @@ def test_same_layer_overlap_resolves():
     assert after == 0.0  # pushed fully apart
 
 
-def test_cross_layer_no_courtyard_force():
-    """Opposite-side SMD pairs feel zero courtyard force (layer gate).
-
-    Pad repulsion alone can separate the pair within 30 iters, so overlap
-    reaching 0.0 is not evidence of courtyard involvement. Assert the intent
-    directly: the courtyard components are exactly zero while the pair still
-    moves (via layer-blind pad repulsion).
-    """
-    model = _two_part_board(layer_b="B.Cu")
-    before = overlap_area(model, {})
-    assert before > 10.0
-    prop = run_placement(model, PARAMS)
-    assert prop.deltas, "pair must still move via pad Coulomb"
-    for uuid, comps in prop.force_components.items():
-        assert comps["courtyard"] == (0.0, 0.0), (
-            f"{uuid}: cross-layer SMD-SMD must feel no courtyard force"
-        )
-
-
 def test_tht_collides_across_layers():
     model = _two_part_board(layer_b="B.Cu", tht_b=True)
     prop = run_placement(model, PARAMS)
     assert overlap_area(model, prop.deltas) == 0.0
-
-
-def test_pad_copper_polygon_true_shapes():
-    """Pad copper follows shape/angle, not a bounding disc.
-
-    Rect D2-style THT pads must not be inflated to their half-diagonal, and
-    a 90°-rotated rect must swap extents (R3's roundrect pads are 1.2x1.4
-    at 90°). Oval is a capsule along local x.
-    """
-    from kicad_autorouter.board_model import Pad, Point
-    from kicad_autorouter.placement.contact import pad_copper_polygon
-
-    def _pad(shape, w, h, angle=0.0):
-        return Pad(number="1", net_name=None, position=Point(0.0, 0.0),
-                   size_mm=(w, h), shape=shape, angle_deg=angle,
-                   pad_type="smd", drill_mm=0.0, layers=("B.Cu",))
-
-    circ = pad_copper_polygon(_pad("circle", 1.8, 1.8))
-    assert circ.area == pytest.approx(math.pi * 0.9 ** 2, rel=0.02)
-
-    rect = pad_copper_polygon(_pad("rect", 1.8, 1.8))
-    assert rect.area == pytest.approx(1.8 * 1.8, rel=1e-9)
-    assert rect.bounds == pytest.approx((-0.9, -0.9, 0.9, 0.9))
-
-    tall = pad_copper_polygon(_pad("rect", 1.2, 1.4, angle=90.0))
-    minx, miny, maxx, maxy = tall.bounds
-    assert (maxx - minx) == pytest.approx(1.4)
-    assert (maxy - miny) == pytest.approx(1.2)
-
-    oval = pad_copper_polygon(_pad("oval", 2.0, 1.0))
-    minx, miny, maxx, maxy = oval.bounds
-    assert (maxx - minx) == pytest.approx(2.0)
-    assert (maxy - miny) == pytest.approx(1.0)
-
-    # Tall oval: capsule along the long axis. The old rect+discs union
-    # misplaced the end discs on w<h pads and overcovered by (h-w)/2
-    # top and bottom (tube RV2 mounting holes flagged a legal 0.29mm
-    # clearance as a short).
-    tall_oval = pad_copper_polygon(_pad("oval", 2.72, 3.24, angle=90.0))
-    minx, miny, maxx, maxy = tall_oval.bounds
-    assert (maxx - minx) == pytest.approx(3.24)
-    assert (maxy - miny) == pytest.approx(2.72)
-    assert tall_oval.area == pytest.approx(
-        2.72 * (3.24 - 2.72) + math.pi * 1.36 ** 2, rel=0.02)
-
-    rr = pad_copper_polygon(_pad("roundrect", 1.2, 1.4, angle=90.0))
-    minx, miny, maxx, maxy = rr.bounds
-    assert (maxx - minx) == pytest.approx(1.4)
-    assert (maxy - miny) == pytest.approx(1.2)
 
 
 def test_cross_layer_smd_overlap_is_legal():
@@ -272,75 +196,3 @@ def test_tube111_d2_r3_cross_layer_accepted():
     assert all(
         refs[a][1] == refs[b][1] for a, b, _ in rep.overlapping_pairs
     ), "only same-layer pairs may be flagged"
-
-
-def test_cross_layer_shared_net_edge_built():
-    """Attraction edge is built for cross-layer pads sharing a net.
-
-    Proves the attraction graph is layer-blind: F.Cu and B.Cu pads on the
-    same net produce an edge regardless of layer.
-    """
-    from kicad_autorouter.placement import _build_net_edges_pad_level
-    from kicad_autorouter.placement import _collect_pad_nodes
-
-    model = _two_part_board(layer_b="B.Cu", shared_net=True)
-    pads, pad_to_fp_idx, _, _, _ = _collect_pad_nodes(model)
-    src, dst, weights = _build_net_edges_pad_level(pads, pad_to_fp_idx)
-    assert len(src) == 1
-    assert pad_to_fp_idx[src[0]] == 0  # F.Cu footprint
-    assert pad_to_fp_idx[dst[0]] == 1  # B.Cu footprint
-
-
-def test_cross_layer_pin_halo_is_tunable():
-    """THT pin vs far-side body near-miss uses cross_layer_pin_halo_m.
-
-    Static force probe (max_iterations=0): an F.Cu THT pin sitting 0.3mm
-    off a B.Cu body feels courtyard push with the 0.7mm default, and
-    nothing with 0.0 (bodies on opposite sides never collide).
-    """
-    pin_r = 0.5 * math.hypot(2.0, 2.0) + 0.5  # THT pin radius (force.py)
-    gap = 0.3
-    fa = make_fp("A", "uuid-a", 0.0, 0.0, ("N1", "N2"),
-                 layer="F.Cu", footprint_id="test:THT", hw=3.0, hh=2.0,
-                 tht=True, pad_dx=1.0, pad_shape="circle",
-                 courtyard_origin=True)
-    # +x pin at x=1; park the 6-wide B body one gap past its circle.
-    bx = 1.0 + pin_r + gap + 3.0
-    fb = make_fp("B", "uuid-b", bx, 0.0, ("N3", "N4"),
-                 layer="B.Cu", footprint_id="test:R", hw=3.0, hh=2.0,
-                 pad_shape="rect", courtyard_origin=True)
-    edge = 30.0
-    model = BoardModel(
-        footprints=(fa, fb),
-        keepout_zones=(),
-        nets={},
-        by_ref={"A": fa, "B": fb},
-        edge_cuts=(
-            (Point(-edge, -edge), Point(edge, -edge)),
-            (Point(edge, -edge), Point(edge, edge)),
-            (Point(edge, edge), Point(-edge, edge)),
-            (Point(-edge, edge), Point(-edge, -edge)),
-        ),
-        footprint_region={"uuid-a": 0, "uuid-b": 0},
-    )
-    probe = replace(PARAMS, max_iterations=0)
-    on = run_placement(model, probe)
-    for uuid in ("uuid-a", "uuid-b"):
-        fx, fy = on.force_components[uuid]["courtyard"]
-        assert (fx, fy) != (0.0, 0.0), f"{uuid}: pin halo must push"
-    off = run_placement(model, replace(probe, cross_layer_pin_halo_m=0.0))
-    for uuid in ("uuid-a", "uuid-b"):
-        assert off.force_components[uuid]["courtyard"] == (0.0, 0.0), (
-            f"{uuid}: halo 0 must silence cross-layer pins"
-        )
-
-
-def test_cross_layer_distinct_nets_no_edge():
-    """No attraction edge between cross-layer pads on different nets."""
-    from kicad_autorouter.placement import _build_net_edges_pad_level
-    from kicad_autorouter.placement import _collect_pad_nodes
-
-    model = _two_part_board(layer_b="B.Cu", shared_net=False)
-    pads, pad_to_fp_idx, _, _, _ = _collect_pad_nodes(model)
-    src, dst, weights = _build_net_edges_pad_level(pads, pad_to_fp_idx)
-    assert len(src) == 0

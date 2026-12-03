@@ -46,7 +46,7 @@ Test boards: `tests/fixtures/tube111.kicad_pcb` (105 parts, 73 nets) and `tests/
 | **Track / Power Width** | 0.15–0.25 / 0.4–0.8 mm; per-net override, then netclass, then power flag |
 | **Via Cost / Clearance** | 3–10 mm per via; 0.15–0.25 mm spacing |
 | **Grid Resolution** | 0.1 mm default (0.15–0.2 for scouting; finer than 0.1 rarely pays) |
-| **Smoothing Effort** | 0 = raw search path … 2 = full arcs (default), 3 = high-effort retry (route-time smoothing + auto-polish); finishing passes (shape reflow, via-jog cleanup, joint/span lift) run by default after auto-polish — 0 skips them too; the **Polish** button always runs at 3 on its scope (selection, else routed copper) and falls back to a scoped re-route when the board changed since routing |
+| **Smoothing Effort** | 0 = raw search path … 2 = full arcs (default), 3 = high-effort retry (route-time smoothing + auto-polish); finishing passes (shape reflow, via-jog cleanup, joint lift, dead-copper trim) run by default after auto-polish — 0 skips them too; the **Polish** button always runs at 3 on its scope (selection, else routed copper) and falls back to a scoped re-route when the board changed since routing |
 | **GND Stitching / Strip GND Blockers** | On (2-layer mode) — stitching repairs pour islands; strip evicts only GND copper, never signals |
 | **2-layer / 4-layer** | 2-layer collapses to genuine 2-layer on export; 4-layer taps inner planes with stub+vias (`fanout_vias_added`) |
 
@@ -74,10 +74,12 @@ Indicative desktop wall-clock (±30%), measured locally.
 
 Rules of thumb: placement costs ~N^1.2–1.5 per iteration — estimate per-iteration cost × iterations. Routing is ~1 s/net on healthy boards.
 
-> **Caveat:** full-route timings above predate the default-on finishing
-> passes (shape reflow, via-jog cleanup, joint/span lift) — every route
-> now carries that bounded post-processing on top of the table until it
-> is re-measured.
+> **Caveat:** the table timings above are the routing phase. A full
+> default flow (placement ~30 s + route + shape-finishing in reflow →
+> viajog → polish → lift → trim order) runs a few minutes on these
+> boards — roughly 3½ min for tube111, 5½ for DCCF at 0.1 mm.
+> (Span-tent mode was removed; lift is joints-only and runs last so
+> its smoothing ships.)
 
 ---
 
@@ -88,6 +90,8 @@ Rules of thumb: placement costs ~N^1.2–1.5 per iteration — estimate per-iter
 | [`ui/manual.html`](ui/manual.html) | **User:** Placement manual with live before/after examples (placement only; routing lives in the app Route tab) |
 | [`docs/autorouting_glossary.md`](docs/autorouting_glossary.md) | **User:** Pipeline stages, terminology, algorithm guidance |
 | [`docs/si_force_laws.md`](docs/si_force_laws.md) | **Dev reference:** Placement force laws and parameter defaults |
+| [`docs/tests.md`](docs/tests.md) | **Dev:** Suite map — what each test file pins, marker tiers, cull log |
+| [`docs/decisions/`](docs/decisions/) | **Dev:** Append-only architecture decision records |
 | [`docs/README.md`](docs/README.md) | **Dev:** Upstream references with fetch recipes |
 
 Regenerate the manual with `.venv/bin/python scripts/gen_manual.py` (`--check` asserts examples without writing).

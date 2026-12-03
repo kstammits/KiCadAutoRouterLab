@@ -114,41 +114,6 @@ class TestRipUpNetsSexpr:
                              if _net_name_from_node(v.find("net")) == "GND")
         assert gnd_vias_after == gnd_vias_before
 
-    @pytest.mark.unit
-    def test_rip_up_nets_indexed_net_form(self, tube111_tree):
-        """rip_up_nets must handle (net <idx> NAME) segment/via form (KiCad 6+)."""
-        assert _net_name_from_node(SExpr("net", (5, "GND"))) == "GND"
-        assert _net_name_from_node(SExpr("net", ("GND",))) == "GND"
-        assert _net_name_from_node(SExpr("net", (0,))) is None
-        assert _net_name_from_node(SExpr("net", (0, ""))) is None
-
-        seg = SExpr(
-            "segment",
-            (
-                SExpr("start", (0.0, 0.0)),
-                SExpr("end", (1.0, 1.0)),
-                SExpr("net", (5, "GND")),
-            ),
-        )
-        via = SExpr(
-            "via",
-            (
-                SExpr("at", (0.0, 0.0)),
-                SExpr("net", (7, "SIG")),
-            ),
-        )
-        tree = SExpr("kicad_pcb", (seg, via))
-        assert copper_counts_by_net(tree) == {
-            "GND": {"tracks": 1, "arcs": 0, "vias": 0},
-            "SIG": {"tracks": 0, "arcs": 0, "vias": 1},
-        }
-        result = rip_up_nets(tree, {"GND"}, set())
-        assert list(result.children("segment")) == []
-        assert len(list(result.children("via"))) == 1
-        # Protected indexed net is preserved
-        result2 = rip_up_nets(tree, {"GND"}, {"GND"})
-        assert len(list(result2.children("segment"))) == 1
-
 
 class TestPCBTreeVsBoardModelSync:
     """Verify commit_placement and rip_up_nets produce identical track sets."""

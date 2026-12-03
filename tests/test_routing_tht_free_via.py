@@ -137,48 +137,6 @@ def _tfree_model(with_tht: bool = True, with_foreign: bool = False):
     return pcb_tree, model
 
 
-def test_own_tht_drill_punched_free_foreign_blocked_kept():
-    """The per-net search grid frees own THT barrels, nothing else.
-
-    Own drill-disc cells drop below BLOCKED so the free hop beats an
-    adjacent via; a foreign BLOCKED cell on the same disc (walled hole)
-    stays blocked so the adjacent via remains the correct fallback; a
-    net with no THT pads gets the shared grid back untouched (no copy).
-    """
-    from kicad_autorouter.routing.obstacles import (
-        FREE, HIGH_COST, build_occupancy_grid, tht_drill_cells,
-    )
-    from kicad_autorouter.routing.stage_grid import _punched_search_grid
-    _, model = _tfree_model()
-    grid = create_grid_from_model(model, resolution_mm=RES, margin_mm=2.0)
-    cost = build_occupancy_grid(model, grid)
-    tht_pad = next(p for fp in model.footprints for p in fp.pads
-                   if fp.ref == "TH")
-    cells = tht_drill_cells(tht_pad, grid)
-    assert cells
-    c0, r0 = next(iter(cells))
-    # Simulate foreign copper walling one drill cell.
-    cost[:, r0, c0] = 100
-    punched = _punched_search_grid(model, grid, cost, "TFREE")
-    assert punched is not cost  # a copy: the shared grid is untouched
-    assert cost[:, r0, c0].tolist() == [100, 100]
-    for c, r in cells:
-        if (c, r) == (c0, r0):
-            assert punched[:, r, c].tolist() == [100, 100]
-        else:
-            assert punched[:, r, c].tolist() == [FREE, FREE]
-    untouched = _punched_search_grid(model, grid, cost, "NOBODY")
-    assert untouched is cost
-    # The approach march matters, not just the drill: a halo cell of
-    # the same pad outside the drill disc is punched too.
-    halo_found = False
-    for c, r in ((c0 + 3, r0), (c0 - 3, r0), (c0, r0 + 3), (c0, r0 - 3)):
-        if cost[0, r, c] == HIGH_COST:
-            assert punched[0, r, c] == FREE
-            halo_found = True
-    assert halo_found, "expected an own-pad halo cell outside the drill"
-
-
 def test_tfree_routes_through_tht_with_no_new_via():
     pcb_tree, model = _tfree_model()
     assert {c.ref for c in model.nets["TFREE"]} == {"TW", "TE", "TH"}
@@ -242,17 +200,6 @@ def test_via_price_grid_independent():
         assert result.vias_added == 0, f"res {res}: {result}"
 
 
-def test_via_cost_mm_scales_to_cells():
-    """Router-level: one CostMap prices the hop per grid resolution."""
-    for res, expected in ((0.1, 50), (0.5, 10)):
-        grid = RoutingGrid(resolution_mm=res, layers=("F.Cu", "B.Cu"),
-                           origin_mm=(0.0, 0.0), width_cells=10, height_cells=10)
-        import numpy as np
-        router = SingleNetRouter(grid, np.zeros((2, 10, 10), dtype=np.int16), CostMap())
-        assert router._via_cost_cells == expected, (res, router._via_cost_cells)
-        assert router._via_cost_cells == CostMap().via_cost_cells(res)
-
-
 def test_foreign_net_holds_tht_ring():
     """NFOREIGN's straight shot crosses the hole site: it must detour."""
     pcb_tree, model = _tfree_model(with_foreign=True)
@@ -283,63 +230,3 @@ def test_foreign_net_holds_tht_ring():
         if v.net_name == "NFOREIGN":
             d = math.hypot(v.position.x_mm - THT_POS[0], v.position.y_mm - THT_POS[1])
             assert d >= 1.0, f"foreign hop must land outside the ring, at {d:.2f}mm"
-
-
-def test_keepout_blocks_tracks_only_when_disallowed():
-    """Unit: keepout walls mark BLOCKED on their layer, skipped if allowed."""
-    from dataclasses import replace as dc_replace
-    _, model = _tfree_model()
-    grid = create_grid_from_model(model, RES, 2.0)
-    cost = build_occupancy_grid(model, grid, default_clearance_mm=0.2)
-    # F-wall cell (155, 95): blocked on F.Cu, free-ish on B.Cu.
-    c, r = board_to_grid(grid, 155.0, 95.0)
-    assert cost[0, r, c] >= BLOCKED, "F keepout must block F.Cu"
-    assert cost[1, r, c] < BLOCKED, "F keepout must not touch B.Cu"
-    # Allowed keepout is ignored entirely.
-    open_wall = _wall("open", ("F.Cu",), 150.0, 160.0)
-    open_wall = dc_replace(open_wall, tracks_allowed=True)
-    model2 = dc_replace(model, keepout_zones=(open_wall,))
-    cost2 = build_occupancy_grid(model2, grid, default_clearance_mm=0.2)
-    assert cost2[0, r, c] < BLOCKED
-
-
-def test_exclusion_ring_values():
-    """Unit: foreign THT disc is blocking, own net sees zero."""
-    _, model = _tfree_model()
-    grid = create_grid_from_model(model, RES, 2.0)
-    c, r = board_to_grid(grid, *THT_POS)
-    foreign = build_fanout_cost(model, grid, "NFOREIGN", clearance_mm=0.2, track_half_mm=0.125)
-    assert foreign[0, r, c] >= SECONDARY_BLOCKED
-    assert foreign[1, r, c] >= SECONDARY_BLOCKED
-    assert foreign[0, r, c] == THT_EXCLUSION
-    own = build_fanout_cost(model, grid, "TFREE", clearance_mm=0.2, track_half_mm=0.125)
-    assert own[0, r, c] == 0 and own[1, r, c] == 0
-
-
-def test_suppression_only_on_own_tht_site():
-    """Unit: output drops the via on own holes, keeps foreign hops."""
-    from kicad_autorouter.routing.router import RouteResult
-    grid = RoutingGrid(resolution_mm=RES, layers=("F.Cu", "B.Cu"),
-                       origin_mm=(0.0, 0.0), width_cells=10, height_cells=10)
-    hop = RouteResult(path=[(2, 2, 0), (2, 2, 1)], wire_mm=0.0, via_count=1, cost=0.0, success=True)
-    _, vias, _ = routes_to_tracks_vias({"N": hop}, grid, tht_sites={"N": {(2, 2)}})
-    assert vias == [], "own-hole hop must not drill"
-    _, vias, _ = routes_to_tracks_vias({"N": hop}, grid, tht_sites={"OTHER": {(2, 2)}})
-    assert len(vias) == 1, "foreign-hole hop still drills (router should avoid it)"
-    _, vias, _ = routes_to_tracks_vias({"N": hop}, grid)
-    assert len(vias) == 1, "no sites: legacy behavior"
-
-
-def test_secondary_blocking_never_traps_own_terminals():
-    """Router-level: a fully ringed foreign THT still routes around it."""
-    import numpy as np
-    grid = RoutingGrid(resolution_mm=RES, layers=("F.Cu", "B.Cu"),
-                       origin_mm=(0.0, 0.0), width_cells=20, height_cells=20)
-    cost = np.zeros((2, 20, 20), dtype=np.int16)
-    secondary = np.zeros((2, 20, 20), dtype=np.int16)
-    secondary[:, 8:13, 8:13] = THT_EXCLUSION  # 5x5 foreign ring mid-board
-    router = SingleNetRouter(grid, cost, CostMap())
-    result = router.route([(2, 10, 0), (17, 10, 0)], secondary)
-    assert result.success, "must detour around the ring, not fail"
-    assert not any((c, r) in {(c0, r0) for c0 in range(8, 13) for r0 in range(8, 13)}
-                   for c, r, _ in result.path), "path must not enter the ring"

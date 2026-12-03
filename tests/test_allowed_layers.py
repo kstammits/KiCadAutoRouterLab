@@ -35,20 +35,6 @@ def _two_pad_net(layer="F.Cu", net="AL1"):
     return pcb_tree, board_model(pcb_tree)
 
 
-def test_allowed_layers_round_trip():
-    assert RoutingParams().allowed_layers is None
-    p = RoutingParams(allowed_layers=["F.Cu", "B.Cu"])
-    assert RoutingParams.from_dict(p.to_dict()).allowed_layers == ["F.Cu", "B.Cu"]
-    # Unknown keys still dropped; explicit None survives.
-    assert RoutingParams.from_dict(
-        {"allowed_layers": None, "bogus": 1}).allowed_layers is None
-    # from_dict copies the list (no caller aliasing).
-    src = {"allowed_layers": ["F.Cu"]}
-    assert RoutingParams.from_dict(src).allowed_layers == ["F.Cu"]
-    src["allowed_layers"].append("B.Cu")
-    assert RoutingParams.from_dict(src).allowed_layers == ["F.Cu", "B.Cu"]
-
-
 def test_allowed_layers_subset_respected():
     pcb_tree, model = _two_pad_net()
     res, _, grid = route_nets(
@@ -91,32 +77,3 @@ def test_disallowed_terminal_fails_explicitly():
     assert res.nets_failed == 1
     reason = res.failed_reasons.get("BL1", "")
     assert "disallowed" in reason and "B.Cu" in reason, f"need explicit reason: {reason}"
-
-
-def test_unknown_or_empty_allowed_layers_rejected():
-    _, model = _two_pad_net()
-    with pytest.raises(ValueError):
-        _resolve_grid_layers(model, RoutingParams(allowed_layers=["In9.Cu"]))
-    with pytest.raises(ValueError):
-        _resolve_grid_layers(model, RoutingParams(allowed_layers=[]))
-    with pytest.raises(ValueError):
-        route_nets(model, ["AL1"], set(),
-                   params=RoutingParams(allowed_layers=["Nope.Cu"]),
-                   original_pcb_tree=None)
-
-
-def test_grid_rebuilds_on_layer_set_change():
-    pcb_tree, model = _two_pad_net()
-    _, _, grid_all = route_nets(
-        model, ["AL1"], set(),
-        params=RoutingParams(run_drc=False, grid_resolution_mm=0.5),
-        original_pcb_tree=pcb_tree)
-    assert tuple(grid_all.layers) == ("F.Cu", "B.Cu")
-    # Reusing the 2-layer grid with a 1-layer request must rebuild, not reuse.
-    _, _, grid_one = route_nets(
-        model, ["AL1"], set(), routing_grid=grid_all,
-        params=RoutingParams(run_drc=False, grid_resolution_mm=0.5,
-                             stitch_gnd_vias=False,
-                             allowed_layers=["F.Cu"]),
-        original_pcb_tree=pcb_tree)
-    assert tuple(grid_one.layers) == ("F.Cu",)

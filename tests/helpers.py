@@ -443,3 +443,59 @@ def facing_label_pair(label_w_mm: float = 6.0, gap_mm: float = 4.0):
         label=_lab("B", -2.0),
     )
     return replace(make_board([fa, fb]), nets={"N1": (), "N2": (), "N3": ()})
+
+
+UUID_M = "uuid-m"
+UUID_L = "uuid-l"
+
+
+def shear_spin_model():
+    """Locked part grazes one pad of a 2-pad mover -> torque + travel.
+
+    Shared placement scenario (moved from test_motion_roundtrip.py,
+    whose player-agreement tests were culled): the server frames test
+    runs this to get proposal frames.
+    """
+    mover = make_fp("M", UUID_M, 2.0, 0.0, ("N1", "N2"),
+                    footprint_id="test:R", hw=1.5, hh=1.0,
+                    pad_layers=("F.Cu",), pad_shape="circle")
+    locked = make_fp("L", UUID_L, 1.0, 0.3, ("N9",),
+                     footprint_id="test:R", hw=1.5, hh=1.0,
+                     pad_layers=("F.Cu",), pad_shape="circle",
+                     locked=True)
+    edge = 30.0
+    return BoardModel(
+        footprints=(mover, locked),
+        keepout_zones=(),
+        nets={},
+        by_ref={"M": mover, "L": locked},
+        edge_cuts=(
+            (Point(-edge, -edge), Point(edge, -edge)),
+            (Point(edge, -edge), Point(edge, edge)),
+            (Point(edge, edge), Point(-edge, edge)),
+            (Point(-edge, edge), Point(-edge, -edge)),
+        ),
+        footprint_region={UUID_M: 0, UUID_L: 0},
+    )
+
+
+def run_shear_frames():
+    """Run the shear scenario; return (model, proposal with frames)."""
+    from kicad_autorouter.placement import PlacementParams, run_placement
+
+    model = shear_spin_model()
+    # NOTE (SI damping): the default viscous damper bleeds the shear spin
+    # before it reaches the 30° bar, so the scenario runs a stronger
+    # Coulomb shear (kr=1e-6) over 20 iterations (~49°).
+    prop = run_placement(
+        model,
+        PlacementParams(max_iterations=20, convergence_eps_m=1e-15,
+                        repulsion_k_N_m2=1e-06, attraction_k_N=5e-05,
+                        wall_k_N=0.002, wall_halo_m=0.003,
+                        ),
+        movable_uuids={UUID_M},
+        record_frames=True, frame_stride=1,
+    )
+    assert any(abs(fr.get(UUID_M, (0, 0, 0))[2]) > 30.0 for fr in prop.frames), \
+        "scenario must rotate (else sign/pivot errors hide)"
+    return model, prop
