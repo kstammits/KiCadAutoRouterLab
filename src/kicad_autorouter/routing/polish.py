@@ -360,19 +360,14 @@ def polish_routes(
             except Exception:
                 sb, sa = 0, 1
             adopt = sa < sb
-            if not adopt and (_pinfo or {}).get("fanout"):
-                # Exit repair (a fanout stub fired for this net): dropping
-                # a pad-hugging kink — or a doubled-back exit the pull
-                # cannot unpin — is worth tolerance-bounded wire. The eye
-                # reads a clean fanout ray, not a tally.
-                try:
-                    tb = (_terminal_kinks(current),
-                          _terminal_revisits(current))
-                    ta = (_terminal_kinks(improved),
-                          _terminal_revisits(improved))
-                except Exception:
-                    tb, ta = (0, 0), (0, 0)
-                adopt = ta < tb
+            # No exit-repair fallback: a fanout stub that neither
+            # shortens the copper nor removes emitted sharps is
+            # reshuffling, not repair — terminal-kink/revisit tallies
+            # move without the emitted shape improving (s21:
+            # C1Output/C2OutCV/C2OutCVLED stubs adopted on ta<tb with
+            # sa==sb and wire up or flat). The stubbed chain still
+            # competes under the wire/sharps rules above, so proven
+            # exit fixes (s21 C2TubeOut, sa 3->2) keep adopting.
         if adopt:
             new_results[net_name] = improved
             cur[net_name] = improved

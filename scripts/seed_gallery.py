@@ -41,6 +41,7 @@ from kicad_autorouter.board_model.model import (  # noqa: E402
 )
 from kicad_autorouter.routing.flow import run_product_flow  # noqa: E402
 from kicad_autorouter.routing.params import RoutingParams  # noqa: E402
+from kicad_autorouter.routing.power import identify_power_nets  # noqa: E402
 from kicad_autorouter.sexpr import parse_file, to_sexpr  # noqa: E402
 from kicad_autorouter.svg_render import render_board_svg  # noqa: E402
 
@@ -220,6 +221,16 @@ def main() -> int:
     model = board_model(tree)
     extra = seed_power_nets_from_netclasses(model)
     nets = [n for n, conns in model.nets.items() if len(conns) >= 2]
+    # Caller-side composition: power, then ground, then the rest in
+    # file order. The default strategy (smallest_bbox) re-sorts by
+    # bbox anyway, so this only takes effect under route_order=netlist —
+    # kept so a netlist run reproduces the historical power-first order.
+    power, ground, _signal = identify_power_nets(model, extra)
+    in_power = set(power)
+    in_ground = set(ground)
+    nets = ([n for n in nets if n in in_power]
+            + [n for n in nets if n in in_ground]
+            + [n for n in nets if n not in in_power and n not in in_ground])
     print("nets: %d" % len(nets), flush=True)
     params = RoutingParams.from_dict(dict(
         RoutingParams().to_dict(),

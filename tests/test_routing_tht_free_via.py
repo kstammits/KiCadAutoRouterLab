@@ -205,7 +205,8 @@ def test_foreign_net_holds_tht_ring():
     pcb_tree, model = _tfree_model(with_foreign=True)
     result, _, routing_grid = route_nets(
         model, ["TFREE", "NFOREIGN"], set(),
-        params=RoutingParams(run_drc=False, grid_resolution_mm=RES),
+        params=RoutingParams(run_drc=False, grid_resolution_mm=RES,
+                             route_order="netlist"),
         original_pcb_tree=pcb_tree,
     )
     assert result.nets_routed == 2, f"both nets must route: {result}"

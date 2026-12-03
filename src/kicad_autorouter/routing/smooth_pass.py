@@ -490,21 +490,28 @@ def attachment_pins(branches) -> Set[Tuple[int, int]]:
     """Waypoint cells where one branch leans on another (T-junctions).
 
     For every branch endpoint, pin the nearby waypoints (Chebyshev ≤ 1
-    cell) of every *other* branch: the endpoint's own cell is already
-    pinned, but a sweep over the neighbor's merely adjacent interior
-    cell erases the joint while every gate stays green — the fit then
-    spans the gap and the emitted stub ends in air. Pinning forces a
-    run boundary there, so collapse/fillet must keep the joint cell
-    and emission still touches it. Only endpoints lean outward —
-    parallel mid-runs are untouched, so dense routing keeps its
-    smoothing.
+    cell) of every *other* branch on the same layer: the endpoint's
+    own cell is already pinned, but a sweep over the neighbor's merely
+    adjacent interior cell erases the joint while every gate stays
+    green — the fit then spans the gap and the emitted stub ends in
+    air. Pinning forces a run boundary there, so collapse/fillet must
+    keep the joint cell and emission still touches it. Only endpoints
+    lean outward — parallel mid-runs are untouched, so dense routing
+    keeps its smoothing.
+
+    Same-layer only: same-(col, row) cells on different layers share
+    no copper (a real cross-layer joint is a via, and layer
+    transitions already force run boundaries), so a cross-layer pin
+    protects no joint — it only dices runs and freezes elbows the
+    pull could have swept (s21 Net-(D3-Pad2): the F.Cu approach pinned
+    by a B.Cu endpoint at the same cell, staircase kept forever).
     """
-    ends: List[Tuple[int, int]] = []
+    ends: List[Tuple[int, int, int]] = []
     for b in branches or ():
         try:
             if b:
-                ends.append((int(b[0][0]), int(b[0][1])))
-                ends.append((int(b[-1][0]), int(b[-1][1])))
+                ends.append((int(b[0][0]), int(b[0][1]), int(b[0][2])))
+                ends.append((int(b[-1][0]), int(b[-1][1]), int(b[-1][2])))
         except (TypeError, ValueError, IndexError):
             continue
     if not ends:
@@ -512,13 +519,15 @@ def attachment_pins(branches) -> Set[Tuple[int, int]]:
     out: Set[Tuple[int, int]] = set()
     for b in branches or ():
         try:
-            pts = [(int(w[0]), int(w[1])) for w in b]
+            pts = [(int(w[0]), int(w[1]), int(w[2])) for w in b]
         except (TypeError, ValueError, IndexError):
             continue
         for w in pts:
             for e in ends:
+                if w[2] != e[2]:
+                    continue  # cross-layer coincidence shares no copper
                 if max(abs(w[0] - e[0]), abs(w[1] - e[1])) <= 1:
-                    out.add(w)
+                    out.add((w[0], w[1]))
                     break
     return out
 

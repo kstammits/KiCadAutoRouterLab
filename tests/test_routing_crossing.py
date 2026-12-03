@@ -148,7 +148,8 @@ def test_diagonal_nets_route_with_via_crossing():
 
     result, _, _ = route_nets(
         model, ["X2", "X1"], set(),
-        params=RoutingParams(run_drc=False, grid_resolution_mm=0.5),
+        params=RoutingParams(run_drc=False, grid_resolution_mm=0.5,
+                             route_order="netlist"),
         original_pcb_tree=pcb_tree,
     )
 
@@ -188,7 +189,8 @@ def test_diagonal_nets_respect_keepout():
     long sweeps bow far off their chords, so chord approximation would
     misplace the copper.
     """
-    params = RoutingParams(run_drc=False, grid_resolution_mm=0.5)
+    params = RoutingParams(run_drc=False, grid_resolution_mm=0.5,
+                           route_order="netlist")
     base_tree, base_model = _xcross_model()
     base, _, _ = route_nets(
         base_model, ["X2", "X1"], set(),

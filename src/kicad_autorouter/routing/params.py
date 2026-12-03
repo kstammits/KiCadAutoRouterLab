@@ -17,6 +17,7 @@ from ..board_model import (
     netclass_clearance,
     resolve_track_width_mm,
 )
+from .net_order import STRATEGIES as _ROUTE_ORDER_STRATEGIES
 
 
 @dataclass
@@ -70,6 +71,7 @@ class RoutingParams:
     pour_severance_weight: float = 30.0  # Soft cost for tracks severing a pour (0 disables)
     fanout_margin_mm: float = 0.0  # Extra steering push around foreign pads (soft outer halo + smoother corridor + reservation); 0 = DRC clearance only
     congestion_weight: float = 0.5  # Space awareness: soft cost multiplier over not-yet-routed nets' pads (future breakout room); 0 disables. Scales the CONGESTION_HALO tier, still far below the hard gate.
+    route_order: str = "smallest_bbox"  # Attempt order: "netlist" respects the caller's net_names verbatim (GUI composes power/ground first), "smallest_bbox" routes compact terminal bboxes first.
     window_margin_cells: int = 32  # Initial A* bbox dilation around a pair (cells)
     window_growth: float = 2.0  # Search-window expansion factor per retry
     window_retries: int = 3  # Window attempts per pair (last = full board)
@@ -192,6 +194,7 @@ class RoutingParams:
             "pour_severance_weight": self.pour_severance_weight,
             "fanout_margin_mm": self.fanout_margin_mm,
             "congestion_weight": self.congestion_weight,
+            "route_order": self.route_order,
             "window_margin_cells": self.window_margin_cells,
             "window_growth": self.window_growth,
             "window_retries": self.window_retries,
@@ -236,7 +239,7 @@ class RoutingParams:
             "max_expansions_per_net", "max_terminals_per_net",
             "piecemeal_chunk_terminals",
             "stitch_gnd_vias", "strip_gnd_blockers", "stitch_vias_max", "stitch_bridges_max",
-            "stitch_bridge_max_mm", "stitch_bridge_width_mm", "stitch_min_island_mm2", "pour_severance_weight", "fanout_margin_mm", "congestion_weight",
+            "stitch_bridge_max_mm", "stitch_bridge_width_mm", "stitch_min_island_mm2", "pour_severance_weight", "fanout_margin_mm", "congestion_weight", "route_order",
             "window_margin_cells", "window_growth", "window_retries",
             "corridor", "refill_zones", "allowed_layers",
             "arc_fillets", "arc_max_radius_mm", "arc_min_leg_mm",
@@ -377,6 +380,10 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         or any(not isinstance(layer, str) for layer in params.allowed_layers)
     ):
         raise ValueError("allowed_layers must be null or a list of layer names")
+    if not isinstance(params.route_order, str) or params.route_order not in _ROUTE_ORDER_STRATEGIES:
+        raise ValueError(
+            f"route_order must be one of {sorted(_ROUTE_ORDER_STRATEGIES)}"
+        )
 
 
     # Upper bound on total routing cells (all layers) per route_nets call.

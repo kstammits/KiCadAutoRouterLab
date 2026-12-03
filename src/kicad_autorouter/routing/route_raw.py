@@ -19,7 +19,7 @@ from .output import routes_to_tracks_vias, apply_routes_to_tree
 from .output import Arc as OutputArc, Track as OutputTrack, Via as OutputVia
 from .router import RouteResult as NetRouteResult
 from .router_via import ViaOkTracker
-from .power import identify_power_nets
+from .net_order import order_nets
 from .pour import pour_corridors, pour_net_names
 from .stitch import plan_stitches
 from .stage_grid import _default_cost_map, _default_transition_masks, _resolve_grid_layers, _disallowed_terminal_layers, _supply_root_cell, _punched_search_grid, _tht_sites_by_net, _seeded_coverage, _width_cells, _inner_plane_layers_for_net, _plan_plane_stubs
@@ -260,10 +260,7 @@ def route_raw(
     # shared cost grid.
     cost_map = _default_cost_map(params)
 
-    # 5. Identify net classes (user-marked power membership included)
-    power_nets, ground_nets, signal_nets = identify_power_nets(model, extra_power_nets)
-
-    # 5b. Pour-corridor map for severance-aware routing (computed once on
+    # 5. Pour-corridor map for severance-aware routing (computed once on
     # the ripped model; pour nets themselves route without the penalty).
     # Skipped entirely when no requested net can consume it (every
     # requested net owns the pour) — the severance term is provably
@@ -294,10 +291,11 @@ def route_raw(
             corridors, corridor_min_thick = pour_corridors(model, routing_grid)
             timings["pour_s"] = time.perf_counter() - t_pour
 
-    # 6. Separate requested nets into categories
-    requested_power = [n for n in net_names if n in power_nets]
-    requested_ground = [n for n in net_names if n in ground_nets]
-    requested_signal = [n for n in net_names if n in signal_nets]
+    # 6. Attempt order is the caller's composition: "netlist" respects
+    # net_names verbatim (the GUI passes power/ground at the top),
+    # strategies only permute what they are given. Each net's future
+    # set is the sequence tail after it — nets still waiting whose
+    # breakout room the search prices (never forbids).
 
     # Track results
     all_results = {}
@@ -374,12 +372,10 @@ def route_raw(
             nets_routed += 1
             plane_done.add(net_name)
 
-    # Space-awareness order: the actual attempt sequence (power, then
-    # ground, then signal, minus plane-fanout pre-routes). Each net's
-    # future set is the sequence tail after it — nets still waiting
-    # whose breakout room the search prices (never forbids).
+    # Space-awareness order: the actual attempt sequence (the
+    # strategy-ordered request, minus plane-fanout pre-routes).
     attempt_sequence = [n for n in
-                        (requested_power + requested_ground + requested_signal)
+                        order_nets(model, net_names, params.route_order)
                         if n not in plane_done]
     completed: Set[str] = set(plane_done)
 
@@ -674,20 +670,10 @@ def route_raw(
 
     t_route = time.perf_counter()
     try:
-        # 7. Route requested power nets (respects pad layers)
-        for net_name in requested_power:
-            if net_name not in plane_done:
-                _route_one_net_timed(net_name)
-
-        # 8. Route requested ground nets
-        for net_name in requested_ground:
-            if net_name not in plane_done:
-                _route_one_net_timed(net_name)
-
-        # 9. Route signal nets
-        for net_name in requested_signal:
-            if net_name not in plane_done:
-                _route_one_net_timed(net_name)
+        # 7. Route the strategy-ordered request (plane-fanout nets above
+        # already satisfied; widths/trunk/pours stay per-net as before).
+        for net_name in attempt_sequence:
+            _route_one_net_timed(net_name)
     except RoutingCancelled:
         cancelled = True
         for net_name in net_names:
