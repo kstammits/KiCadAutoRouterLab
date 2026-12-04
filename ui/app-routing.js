@@ -245,26 +245,40 @@ async function saveRoutingParams() {
 let routeCancelRequested = false;
 let routeCurrentJobId = null;
 
-// Pre-flight cost estimate: pairwise A* searches per net = k*(k-1)/2 over
-// pad counts (upper bound on terminals), plus a wall-time fit. Shown before
-// the run so a 66-pad GND never surprises: it auto-splits into chunks via
-// max_terminals_per_net / piecemeal_chunk_terminals instead of burning
-// hours of single-flight Steiner searches (chunking off = fail fast).
-// Time fit from docs/benchmarks/routing_2026-11-05.json: first net pays
-// ~2-2.6s fixed (occupancy+grids+via_ok), then ~1s/net (DCCF
-// 1/2/5/10 nets: 2.6/3.3/5.3/11.6s; tube111 1/2: 1.3/1.6s). GND stitching
-// is a separate surcharge measured in docs/benchmarks/stitch_pour_2026-11-05.json.
-function estimateRoutingWork(netNames) {
+// Pre-flight cost estimate: chunk-aware pairwise A* searches per net +
+// a wall-time fit. Shown before the run so a 66-pad GND never surprises:
+// it auto-splits into chunks via max_terminals_per_net /
+// piecemeal_chunk_terminals instead of burning hours of single-flight
+// Steiner searches (chunking off = fail fast). Effective pairs per net =
+// nChunks * c(c-1)/2 with c capped at the chunk size (upper bound on
+// terminals per flight).
+// Time fit from docs/benchmarks/routing_2026-11-18_r2.json (stitch on):
+// tube111 9 nets ~15.7s / 50 nets ~44.6s, DCCF 10 nets ~12.9s / 50 nets
+// ~47.3s — fixed ~7s (occupancy+grids) then ~0.8s/net. The r1 run was
+// slower (75s/57s full-board), so this is the fast side of the range.
+function estimateRoutingWork(netNames, params = {}) {
+  // 0 = disabled: no chunk cap / no terminal cap (over-cap nets fail fast).
+  const chunkRaw = Number(params.piecemeal_chunk_terminals);
+  const chunk = chunkRaw > 0 ? chunkRaw : 0;
+  const termRaw = Number(params.max_terminals_per_net);
+  const termCap = termRaw > 0 ? termRaw : Infinity;
   let pairs = 0;
-  let worst = { net: null, pairs: 0 };
+  let worst = { net: null, pairs: 0, chunks: 0 };
   for (const name of netNames) {
     const row = lastNetsByName.get(name);
-    const k = row?.pad_count ?? 2;
-    const p = k * (k - 1) / 2;
+    const k = Math.min(row?.pad_count ?? 2, termCap);
+    let p, nChunks;
+    if (!chunk || k <= chunk) {
+      nChunks = 1;
+      p = k * (k - 1) / 2;
+    } else {
+      nChunks = Math.ceil(k / chunk);
+      p = nChunks * chunk * (chunk - 1) / 2;
+    }
     pairs += p;
-    if (p > worst.pairs) worst = { net: name, pairs: p };
+    if (p > worst.pairs) worst = { net: name, pairs: p, chunks: nChunks };
   }
-  const seconds = 2 + 1.2 * netNames.length;
+  const seconds = 7 + 0.8 * netNames.length;
   return { pairs, worst, seconds };
 }
 
@@ -689,16 +703,17 @@ async function routeSelectedNets(paramsOverride) {
   // Optional in-memory override (e.g. the polish fallback re-routes at
   // effort 3) without touching the panel sliders.
   const params = { ...readRoutingParams(), ...(paramsOverride || {}) };
-  const est = estimateRoutingWork(nets);
+  const est = estimateRoutingWork(nets, params);
   const expCap = resolveExpCap(params);
   const stitchNote = params.stitch_gnd_vias ? " + GND stitch" : "";
   const estNote = `~${est.pairs} pair-searches across ${nets.length} net${nets.length > 1 ? "s" : ""}` +
     ` (est. up to ≈${Math.round(est.seconds)}s${stitchNote})` +
-    (est.worst.pairs > 100 ? ` — worst: ${est.worst.net} (~${est.worst.pairs}; expect minutes)` : "");
+    ((est.worst.chunks > 3 || est.worst.pairs > 150)
+      ? ` — worst: ${est.worst.net} (~${est.worst.pairs} in ${est.worst.chunks} chunks; expect minutes)` : "");
   // Static estimate, written once: the live line only carries numbers.
   const routeEst = el("route-est");
   if (routeEst) {
-    routeEst.textContent = `est. ~${est.pairs} pair-searches · typical ≈${Math.round(est.seconds)}s${stitchNote} · budget ${fmtExpShort(expCap)}/net`;
+    routeEst.textContent = `est. ~${est.pairs} pair-searches · up to ≈${Math.round(est.seconds)}s${stitchNote} · budget ${fmtExpShort(expCap)}/net`;
     routeEst.title = estNote;
   }
 

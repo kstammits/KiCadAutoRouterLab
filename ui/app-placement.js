@@ -1309,9 +1309,11 @@ on("ghost-kind", "change", e => {
 //
 // UX STAGE 1 — estimate-first: the POST is synchronous, so we show a
 // pre-flight estimate + an elapsed ticker + a client-side timeout backstop.
-// Full-board ms/iter ≈ 0.0045*N^2 + 1 (N = movable non-ghost footprints,
-// from docs/benchmarks/placement_2026-11-04.json), scaled by the moved
-// fraction. Order-of-magnitude only — real boards deviate with courtyard
+// Full-board ms/iter ≈ 6 + 0.2*N (N = movable non-ghost footprints, from
+// docs/benchmarks/placement_2026-11-18_r2.json at 1000 iters: tube111 N=69
+// ~16-20ms/iter, DCCF N=54 ~22ms, holes N=42 ~15ms; vec/kernel variants
+// spread ±20% with physics changes), scaled by the moved fraction.
+// Order-of-magnitude only — real boards deviate with courtyard
 // complexity — and worst-case (runs often converge early), so the line
 // reads "up to".
 function estimatePlacementMs(movableUuids, iters) {
@@ -1321,7 +1323,7 @@ function estimatePlacementMs(movableUuids, iters) {
   const pads = movable.reduce((s, fp) => s + (fp.pad_count ?? 0), 0);
   const nTotal = allFootprints.filter((fp) => !fp.locked && !fp.ghost).length || movable.length;
   const m = movable.length;
-  const fullBoardMsPerIter = 0.0045 * nTotal * nTotal + 1;
+  const fullBoardMsPerIter = 6 + 0.2 * nTotal;
   const frac = nTotal > 0 ? m / nTotal : 1;
   const msPerIter = fullBoardMsPerIter * (0.15 + 0.85 * frac);
   return { ms: Math.max(msPerIter, 0.05) * iters, msPerIter, fps: m, pads };
