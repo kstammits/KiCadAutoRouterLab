@@ -545,6 +545,9 @@ def test_polish_prefers_roomiest_within_ten_percent():
                                return_value=[2.0] * len(cands)), \
              mock.patch.object(polish_mod, "_smooth_result",
                                side_effect=list(cands)), \
+             mock.patch.object(polish_mod, "_rung_wire_mm",
+                               side_effect=lambda _n, c, *_r: (
+                                   float(c.wire_mm), "internal-fallback")), \
              mock.patch.object(polish_mod, "fitted_pieces_violate",
                                return_value=[]), \
              mock.patch.object(polish_mod, "gate_touch_margin",
@@ -567,6 +570,62 @@ def test_polish_prefers_roomiest_within_ten_percent():
 
     assert _run([grazer, swoop], [0.21, 1.0])[0] is swoop
     assert _run([grazer, detour], [0.21, 5.0])[0] is grazer
+
+
+@pytest.mark.unit
+def test_rung_wire_uses_emitted_copper():
+    """Rung choice compares shipped wire, not the in-memory field.
+
+    The arc-heavy candidate's chord-sampled internal wire disagrees with
+    its exact emitted arc length — the helper must return the emitted
+    number and ignore the stale ``wire_mm`` field.
+    """
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from kicad_autorouter.routing.pair import _cand_wire_mm
+    from kicad_autorouter.routing.polish import _emitted_shape, _rung_wire_mm
+
+    arc = ("arc", 0.0, 0.0, 1.0, 1.0, 2.0, 0.0, 0)
+    cand = SimpleNamespace(
+        success=True, path=[(0, 0, 0)],
+        branches=[[(0, 0, 0), (2, 0, 0)]],
+        arc_pieces=[(arc,)], wire_mm=999.0)
+    grid = mock.MagicMock()
+    grid.origin_mm = (0.0, 0.0)
+    grid.resolution_mm = 0.5
+    grid.layers = ["F.Cu"]
+    params = _xparams()
+    wire, source = _rung_wire_mm("S", cand, grid, {"S": 0.25}, params, 0.5)
+    assert source == "emitted"
+    assert wire == pytest.approx(
+        _emitted_shape("S", cand, grid, {"S": 0.25}, params)["wire_mm"])
+    assert wire != pytest.approx(999.0)
+    assert wire != pytest.approx(_cand_wire_mm(cand, 0.5))
+
+
+@pytest.mark.unit
+def test_rung_wire_falls_back_when_conversion_fails():
+    """A failed conversion can never lose a rung: the helper falls back
+    to the never-stale internal recompute and says so."""
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from kicad_autorouter.routing import polish as polish_mod
+    from kicad_autorouter.routing.pair import _cand_wire_mm
+    from kicad_autorouter.routing.polish import _rung_wire_mm
+
+    cand = SimpleNamespace(
+        success=True, path=[(0, 0, 0)],
+        branches=[[(0, 0, 0), (10, 0, 0)]],
+        arc_pieces=(), wire_mm=1234.0)
+    grid = mock.MagicMock()
+    with mock.patch.object(polish_mod, "routes_to_tracks_vias",
+                           side_effect=RuntimeError("no copper")):
+        wire, source = _rung_wire_mm(
+            "S", cand, grid, {"S": 0.25}, _xparams(), 0.1)
+    assert source == "internal-fallback"
+    assert wire == pytest.approx(_cand_wire_mm(cand, 0.1))
 
 
 @pytest.mark.minimal

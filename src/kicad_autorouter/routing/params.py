@@ -128,7 +128,7 @@ class RoutingParams:
     # polish_wire_tolerance caps how much extra wire a rung may spend.
     polish_wire_tolerance: float = 1.10  # Polish rung + adoption wire cap
     record_stage_trees: bool = False  # Snapshot intermediate copper
-    # (post-route, post-reflow/viajog/lift, post-polish) into
+    # (post-route, post-egress/reflow/viajog/lift, post-polish) into
     # info["stage_trees"] for before/after review. Off by default:
     # each snapshot holds a full board tree in memory.
     # Parked-branch revival (standard flow): reflow (Stage E) re-smooths
@@ -154,8 +154,21 @@ class RoutingParams:
     viajog_window_mm: float = 5.0  # Look distance around the via: branch
     # waypoints within this path distance (mm) of the via form the
     # repair window, so nearby copper is in scope for the splice
-    lift_max_joints: int = 32  # Corner lifts per route_nets call
+    # Route-directed pad-exit egress (Stage F, standard flow): nudge the
+    # first interior waypoint of each pad exit toward the local route
+    # continuation, floored so copper never leaves through an acute pad
+    # edge, while copper is still fluid. Runs on freshly routed copper,
+    # before reflow. 0 disables egress.
+    egress_max_exits: int = 16  # Candidate pad exits per route_nets call
+    # (worst-first by relevant-angle deviation). 0 disables the stage.
+    egress_dist_mm: float = 1.0  # Max nudge of the first interior
+    # waypoint toward the relevant ray (exact correction when closer)
+    egress_wire_tolerance: float = 1.10  # Per-net wire cap for adoption
+    # (egress straightens exits — authorized a small spend, not a lift)
+    lift_max_joints: int = 0  # Corner lifts per route_nets call
     # (worst-first by kink angle). 0 disables the stage entirely.
+    # Default off: as late polish the step-away manufactured hairpins
+    # (s2j5nt J2/Q2/R32/C1TubeIn); the budget stays for experiments.
     lift_dist_mm: float = 2.0  # Max outward lift of the corner
     # (largest lift attempted first; the wire cap is the backstop)
     lift_wire_tolerance: float = 1.50  # Per-net wire cap for adoption
@@ -222,6 +235,9 @@ class RoutingParams:
             "viajog_min_deg": self.viajog_min_deg,
             "viajog_wire_tolerance": self.viajog_wire_tolerance,
             "viajog_window_mm": self.viajog_window_mm,
+            "egress_max_exits": self.egress_max_exits,
+            "egress_dist_mm": self.egress_dist_mm,
+            "egress_wire_tolerance": self.egress_wire_tolerance,
             "lift_max_joints": self.lift_max_joints,
             "lift_dist_mm": self.lift_dist_mm,
             "lift_wire_tolerance": self.lift_wire_tolerance,
@@ -252,6 +268,8 @@ class RoutingParams:
             "reflow_mean_hold", "reflow_mean_eps",
             "viajog_max_nets", "viajog_min_deg",
             "viajog_wire_tolerance", "viajog_window_mm",
+            "egress_max_exits", "egress_dist_mm",
+            "egress_wire_tolerance",
             "lift_max_joints", "lift_dist_mm",
             "lift_wire_tolerance",
             "lift_include_ground",
@@ -304,6 +322,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "refine_seeds", "refine_seed",
         "reflow_max_nets",
         "viajog_max_nets",
+        "egress_max_exits",
         "lift_max_joints",
     ):
         value = getattr(params, name)
@@ -327,6 +346,8 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         raise ValueError("viajog_max_nets is capped at 64 (worst-first ladder)")
     if params.lift_max_joints > 64:
         raise ValueError("lift_max_joints is capped at 64 (worst-first ladder)")
+    if params.egress_max_exits > 64:
+        raise ValueError("egress_max_exits is capped at 64 (worst-first ladder)")
     if (
         not isinstance(params.window_growth, (int, float))
         or isinstance(params.window_growth, bool)
@@ -344,6 +365,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
     for name in ("polish_wire_tolerance",
                  "reflow_wire_tolerance",
                  "viajog_wire_tolerance",
+                 "egress_wire_tolerance",
                  "lift_wire_tolerance"):
         value = getattr(params, name)
         if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -352,6 +374,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
             raise ValueError(f"{name} must be a finite number in [1.0, 2.0]")
     for name, lo, hi in (("viajog_min_deg", 10.0, 170.0),
                          ("viajog_window_mm", 1.0, 20.0),
+                         ("egress_dist_mm", 0.25, 2.0),
                          ("lift_dist_mm", 0.5, 5.0),
                          ("reflow_mean_hold", 0.5, 1.0),
                          ("reflow_mean_eps", 1.0, 2.0),

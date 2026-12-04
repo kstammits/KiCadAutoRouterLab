@@ -145,7 +145,7 @@ def test_lift_params_round_trip_and_caps():
     assert q.lift_max_joints == 8
     assert q.lift_dist_mm == 4.0
     assert q.lift_wire_tolerance == 1.5
-    assert RoutingParams().lift_max_joints == 32  # standard flow
+    assert RoutingParams().lift_max_joints == 0  # standard flow: late lift off (egress owns exits)
     assert RoutingParams().lift_wire_tolerance == 1.50
     with pytest.raises(ValueError):
         RoutingParams.from_dict({"lift_max_joints": 65}, strict=True)

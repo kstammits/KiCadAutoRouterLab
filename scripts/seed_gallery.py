@@ -195,6 +195,8 @@ def main() -> int:
     # (RoutingParams). Experiments override programmatically via
     # RoutingParams.from_dict (see scripts/sweep_params.py), never here.
     ap.add_argument("--no-gallery", action="store_true")
+    ap.add_argument("--no-tidy", action="store_true",
+                    help="Skip the tidy placement stage; route from legalize pose.")
     args = ap.parse_args()
 
     outdir = Path(args.outdir)
@@ -210,7 +212,8 @@ def main() -> int:
     # positions so each seed is a distinct board.
     placed = place_board(args.board, outdir,
                          max_iterations=args.max_iterations,
-                         jitter_mm=args.jitter_mm, seed=args.seed)
+                         jitter_mm=args.jitter_mm, seed=args.seed,
+                         skip_tidy=args.no_tidy)
     print("placed: %s (jitter=%.2fmm seed=%d legal=%s)" % (
         placed["out"], placed["jitter_mm"], placed["seed"],
         all(st.get("legal", False) for st in placed.get("stages", []))), flush=True)

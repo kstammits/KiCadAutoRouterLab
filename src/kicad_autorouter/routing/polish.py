@@ -30,6 +30,7 @@ import numpy as np
 
 from ..board_model import BoardModel
 from .grid import RoutingGrid
+from .measure import measure_net_copper
 from .obstacles import (
     build_fanout_cost,
     build_occupancy_grid,
@@ -38,6 +39,8 @@ from .obstacles import (
     track_corridor_radius_cells,
     via_halo_radius_cells,
 )
+from .output import routes_to_tracks_vias
+from .pair import _cand_wire_mm
 from .params import RoutingParams, resolve_clearance
 from .stage_chunks import (
     _apply_route_to_grid,
@@ -97,6 +100,86 @@ def _emitted_sharps(route, res_mm: float) -> int:
             if ang is not None and ang >= float(_SHARP_JOINT_DEG):
                 total += 1
     return total
+
+
+def _emitted_shape(net_name, result, routing_grid, width_map,
+                   params) -> Optional[dict]:
+    """Honest emitted-copper measure for one route result.
+
+    Converts exactly as the writeback would (same branch-by-branch
+    selection) and scores the emitted tracks/arcs — never the
+    in-memory wire field, which a refit can leave behind while the
+    shipped copper changes under it. None when conversion fails.
+    """
+    try:
+        tracks, _vias, arcs = routes_to_tracks_vias(
+            {net_name: result}, routing_grid,
+            net_class_widths=dict(width_map or {}),
+            default_width_mm=float(params.track_width_mm),
+            power_width_mm=float(params.power_width_mm),
+            via_size_mm=float(params.via_size_mm),
+            via_drill_mm=float(params.via_drill_mm))
+    except Exception:
+        return None
+    try:
+        return measure_net_copper(
+            [t for t in tracks if t.net_name == net_name],
+            [a for a in arcs if a.net_name == net_name])
+    except Exception:
+        return None
+
+
+def _rung_wire_mm(net_name, cand, routing_grid, width_map,
+                   params, res_mm: float) -> Tuple[float, str]:
+    """Shipped-wire length of one polish rung candidate.
+
+    Returns ``(wire_mm, source)``. The emitted path converts the
+    candidate exactly as the writeback would and measures that copper
+    — internal piece wire (chord-sampled arcs) can disagree with what
+    ships, and rung selection must compare shipped lengths.
+    ``source`` is ``"emitted"``; when conversion fails the helper falls
+    back to the never-stale internal recompute (``"internal-fallback"``)
+    so a conversion failure can never lose a candidate.
+    """
+    shape = None
+    try:
+        shape = _emitted_shape(
+            net_name, cand, routing_grid, width_map, params)
+    except Exception:
+        shape = None
+    if shape is not None:
+        try:
+            wire = float(shape.get("wire_mm", math.inf))
+        except (TypeError, ValueError):
+            wire = math.inf
+        if math.isfinite(wire):
+            return wire, "emitted"
+    try:
+        return float(_cand_wire_mm(cand, res_mm)), "internal-fallback"
+    except Exception:
+        try:
+            return float(getattr(cand, "wire_mm", math.inf)), "internal-fallback"
+        except (TypeError, ValueError):
+            return math.inf, "internal-fallback"
+
+
+def _shape_no_worse(after: dict, before: dict, eps: float = 1e-9) -> bool:
+    """Pareto bar on emitted shape: no curvature metric regresses."""
+    for key in ("traps", "sharps", "arc_kinks"):
+        if after.get(key, 0) > before.get(key, 0):
+            return False
+    return (after.get("max_turn_deg", 0.0)
+            <= before.get("max_turn_deg", 0.0) + 1e-6)
+
+
+def _shape_better_somewhere(after: dict, before: dict,
+                            eps: float = 1e-9) -> bool:
+    """At least one emitted-shape metric strictly improves."""
+    for key in ("traps", "sharps", "arc_kinks"):
+        if after.get(key, 0) < before.get(key, 0):
+            return True
+    return (after.get("max_turn_deg", 0.0)
+            < before.get("max_turn_deg", 0.0) - 1e-6)
 
 
 def _terminal_kinks(route) -> int:
@@ -272,7 +355,9 @@ def polish_routes(
     (unroutable input: missing result, no path, or unknown width).
     """
     report: dict = {"nets": {}, "polished": 0, "kept": 0, "reverted": 0,
-                    "skipped": 0, "wire_saved_mm": 0.0, "effort": float(effort)}
+                    "skipped": 0, "wire_saved_mm": 0.0, "effort": float(effort),
+                    "rung_wire_sources": {"emitted": 0,
+                                          "internal-fallback": 0}}
     new_results = dict(all_results)
     if float(effort) <= 0.0:
         for name in net_names:
@@ -338,6 +423,12 @@ def polish_routes(
                                         "wire_after_mm": wire_before}
             report["reverted"] += 1
             continue
+        for src, cnt in ((_pinfo or {}).get("rung_wire_sources") or {}).items():
+            if src in report["rung_wire_sources"]:
+                try:
+                    report["rung_wire_sources"][src] += int(cnt)
+                except (TypeError, ValueError):
+                    pass
         wire_after = float(getattr(improved, "wire_mm", wire_before) or wire_before)
         try:
             tol = float(getattr(params, "polish_wire_tolerance", POLISH_WIRE_TOLERANCE)
@@ -346,40 +437,66 @@ def polish_routes(
             tol = POLISH_WIRE_TOLERANCE
         if not math.isfinite(tol) or tol < 1.0:
             tol = POLISH_WIRE_TOLERANCE
-        adopt = wire_after < wire_before - 1e-9
-        if not adopt and wire_after <= wire_before * tol + 1e-9:
-            # Longer copper may still win when it removes sharp joints:
-            # never veto a solution for wire alone. Equal-or-more sharps
-            # with longer wire buys nothing — revert that. Joints are
-            # counted on the emitted copper: fitted pieces where they
-            # exist, else the straight chords (a piece-less net scores
-            # zero sharps otherwise, and no shape win could ever adopt).
-            try:
-                sb = _emitted_sharps(current, res_mm)
-                sa = _emitted_sharps(improved, res_mm)
-            except Exception:
-                sb, sa = 0, 1
-            adopt = sa < sb
-            # No exit-repair fallback: a fanout stub that neither
-            # shortens the copper nor removes emitted sharps is
-            # reshuffling, not repair — terminal-kink/revisit tallies
-            # move without the emitted shape improving (s21:
-            # C1Output/C2OutCV/C2OutCVLED stubs adopted on ta<tb with
-            # sa==sb and wire up or flat). The stubbed chain still
-            # competes under the wire/sharps rules above, so proven
-            # exit fixes (s21 C2TubeOut, sa 3->2) keep adopting.
+        # Honest keep-if-better: compare what would actually ship.
+        # The route's wire field can stand still while a refit lengthens
+        # the emitted copper (s2j5nt J2 +36% at identical wire_mm), so
+        # the adoption compares converted + measured copper, never the
+        # in-memory field. Falls back to the legacy field comparison
+        # only when conversion fails.
+        eb = _emitted_shape(net_name, current, routing_grid, width_map,
+                            params)
+        ea = _emitted_shape(net_name, improved, routing_grid, width_map,
+                            params)
+        if eb is not None and ea is not None:
+            ew_before, ew_after = eb["wire_mm"], ea["wire_mm"]
+            adopt = ew_after < ew_before - 1e-9
+            if not adopt and ew_after <= ew_before * tol + 1e-9:
+                # Longer shipped copper may still win when the emitted
+                # shape Pareto-improves (no metric regresses, at least
+                # one gets better) — count drops alone are not enough
+                # (a 134-degree hairpin is not "fewer sharps").
+                adopt = (_shape_no_worse(ea, eb)
+                         and _shape_better_somewhere(ea, eb))
+            wire_before, wire_after = ew_before, ew_after
+        else:
+            adopt = wire_after < wire_before - 1e-9
+            if not adopt and wire_after <= wire_before * tol + 1e-9:
+                # Longer copper may still win when it removes sharp joints:
+                # never veto a solution for wire alone. Equal-or-more sharps
+                # with longer wire buys nothing — revert that. Joints are
+                # counted on the emitted copper: fitted pieces where they
+                # exist, else the straight chords (a piece-less net scores
+                # zero sharps otherwise, and no shape win could ever adopt).
+                try:
+                    sb = _emitted_sharps(current, res_mm)
+                    sa = _emitted_sharps(improved, res_mm)
+                except Exception:
+                    sb, sa = 0, 1
+                adopt = sa < sb
+                # No exit-repair fallback: a fanout stub that neither
+                # shortens the copper nor removes emitted sharps is
+                # reshuffling, not repair — terminal-kink/revisit tallies
+                # move without the emitted shape improving (s21:
+                # C1Output/C2OutCV/C2OutCVLED stubs adopted on ta<tb with
+                # sa==sb and wire up or flat). The stubbed chain still
+                # competes under the wire/sharps rules above, so proven
+                # exit fixes (s21 C2TubeOut, sa 3->2) keep adopting.
         if adopt:
             new_results[net_name] = improved
             cur[net_name] = improved
             report["nets"][net_name] = {"status": "polished",
                                         "wire_before_mm": wire_before,
-                                        "wire_after_mm": wire_after}
+                                        "wire_after_mm": wire_after,
+                                        "emitted_before": eb,
+                                        "emitted_after": ea}
             report["polished"] += 1
             report["wire_saved_mm"] += wire_before - wire_after
         else:
             report["nets"][net_name] = {"status": "kept",
                                         "wire_before_mm": wire_before,
-                                        "wire_after_mm": wire_before}
+                                        "wire_after_mm": wire_before,
+                                        "emitted_before": eb,
+                                        "emitted_after": eb}
             report["kept"] += 1
     if progress_cb is not None:
         try:
@@ -561,6 +678,7 @@ def _polish_one(
     best: Optional[NetRouteResult] = None
     best_wire = math.inf
     clean: List[Tuple[object, float, float]] = []  # (cand, wire, margin)
+    rung_sources = {"emitted": 0, "internal-fallback": 0}
     # When a fanout stub fired, run the ladder twice: once from the
     # incoming copper (as before) and once from the stubbed base with
     # the stub ends pinned so the pull cannot shortcut the fresh ray
@@ -608,10 +726,13 @@ def _polish_one(
             if _vetoed:
                 _gate_tally("polish_gate.crossing_veto")
                 continue
-            if best is None:
-                best, best_wire = cand, float(getattr(cand, "wire_mm", math.inf))
-            wire = float(getattr(cand, "wire_mm", math.inf))
-            if wire < best_wire:
+            # Rung choice compares shipped wire (emitted conversion), not
+            # the in-memory field: chord-sampled internal wire can rank
+            # arc-heavy rungs differently from the copper that ships.
+            wire, wsrc = _rung_wire_mm(
+                net_name, cand, routing_grid, width_map, params, res_mm)
+            rung_sources[wsrc] = rung_sources.get(wsrc, 0) + 1
+            if best is None or wire < best_wire:
                 best, best_wire = cand, wire
             try:
                 _, margin = gate_touch_margin(
@@ -634,7 +755,7 @@ def _polish_one(
                     _full_margin = float("-inf")
                 _m_full[id(cand)] = _full_margin
     if not clean:
-        return None, {"fanout": False}
+        return None, {"fanout": False, "rung_wire_sources": rung_sources}
     # Roomiest within tolerance of the shortest wins, so a wider swoop
     # beats a grazer when it costs almost nothing; ties (including
     # all-clear boards where every margin is inf) fall back to the
@@ -691,4 +812,5 @@ def _polish_one(
             })
         except Exception:
             pass
-    return best, {"fanout": bool(_fanout)}
+    return best, {"fanout": bool(_fanout),
+                   "rung_wire_sources": rung_sources}

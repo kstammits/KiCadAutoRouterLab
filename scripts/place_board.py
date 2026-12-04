@@ -96,7 +96,7 @@ def _apply_stage(tree, model, proposal) -> tuple:
 
 def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
                 jitter_mm: float = 0.0, seed: int = 0,
-                extra_passes: int = 0) -> dict:
+                extra_passes: int = 0, skip_tidy: bool = False) -> dict:
     src = BOARDS[board]
     model = board_model(parse_file(src))
     tree = parse_file(src)
@@ -152,19 +152,22 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
                    "walls": len(proposal.wall_violations or ())})
     print(f"  legalize: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
           f"nudged={applied} skipped={skipped}", flush=True)
-    # Stage 3: tidy.
-    params = PlacementParams.from_dict(TIDY)
-    proposal = run_placement(model, params)
-    tree, applied, skipped = _apply_stage(tree, model, proposal)
-    model = apply_deltas(model, proposal.deltas or {},
-                         label_deltas=getattr(proposal, "label_deltas", None))
-    stages.append({"stage": "tidy", "applied": applied, "skipped": skipped,
-                   "stop": proposal.stop_reason,
-                   "legal": bool(proposal.legality_is_legal),
-                   "overlaps": len(proposal.overlapping_pairs or ()),
-                   "walls": len(proposal.wall_violations or ())})
-    print(f"  tidy: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
-          f"nudged={applied} skipped={skipped}", flush=True)
+    # Stage 3: tidy (skipped with skip_tidy — legalize pose ships as-is).
+    if skip_tidy:
+        print("  tidy: skipped", flush=True)
+    else:
+        params = PlacementParams.from_dict(TIDY)
+        proposal = run_placement(model, params)
+        tree, applied, skipped = _apply_stage(tree, model, proposal)
+        model = apply_deltas(model, proposal.deltas or {},
+                             label_deltas=getattr(proposal, "label_deltas", None))
+        stages.append({"stage": "tidy", "applied": applied, "skipped": skipped,
+                       "stop": proposal.stop_reason,
+                       "legal": bool(proposal.legality_is_legal),
+                       "overlaps": len(proposal.overlapping_pairs or ()),
+                       "walls": len(proposal.wall_violations or ())})
+        print(f"  tidy: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
+              f"nudged={applied} skipped={skipped}", flush=True)
     # Extra passes: re-run legalize with a fat budget until the geometric
     # audit is clean (zero overlaps, zero wall violations). Default 0
     # leaves the classic 3-stage behavior untouched.
@@ -216,6 +219,8 @@ def main() -> int:
     ap.add_argument("--extra-passes", type=int, default=0,
                     help="Extra legalize passes (2000 iters each) until the "
                          "geometric audit is clean. 0 = classic pipeline.")
+    ap.add_argument("--no-tidy", action="store_true",
+                    help="Skip the tidy stage; the legalize pose ships as-is.")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
@@ -223,7 +228,8 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     summary = [place_board(b, out_dir, args.max_iterations,
                            jitter_mm=args.jitter_mm, seed=args.seed,
-                           extra_passes=args.extra_passes)
+                           extra_passes=args.extra_passes,
+                           skip_tidy=args.no_tidy)
                for b in boards]
     (out_dir / "place_summary.json").write_text(json.dumps(summary, indent=2))
     print(f"wrote {out_dir / 'place_summary.json'}")

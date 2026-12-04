@@ -20,7 +20,7 @@ from collections.abc import Collection
 from dataclasses import replace
 from typing import Dict, List, Optional, Set, Tuple, TypeVar
 
-from ..board_model import BoardModel, BoardRegion, apply_deltas
+from ..board_model import BoardModel, BoardRegion, _assign_board_regions, apply_deltas
 from .contact import _board_bbox, courtyard_is_degenerate
 from .legality import LegalityReport, check_legality
 from .model import _collect_pad_nodes
@@ -154,8 +154,32 @@ def run_placement(
             debug_trace={},
         )
 
-    # Group pads by board region
+    # Group pads by board region. Assignment is refreshed from live
+    # positions on every call: it goes stale the moment anything moves
+    # (jitter, a prior stage, drift), and a part simulated against its
+    # filed region's wall while straddling another cannot settle. A part
+    # inside some region answers to that region's wall; a part inside
+    # none keeps its previous assignment so the homing pull stays alive
+    # and the legality audit keeps judging it (demoting it to -1 would
+    # silently drop it from both physics and the audit, freezing it
+    # wherever it drifted while reporting clean). Parts filed outside
+    # every region (stored -1) keep the old ignore-behavior. Spreading
+    # recovery toward filed homes also beats homing everything to the
+    # nearest wall, which piles garbage into one region. Dict equality
+    # makes this a no-op when nothing crossed a boundary.
     if model.board_regions and model.footprint_region:
+        live_assignment = _assign_board_regions(
+            (*model.footprints, *model.ghost_footprints),
+            [list(region.polygon) for region in model.board_regions],
+        )
+        merged_assignment = dict(model.footprint_region)
+        for uuid, idx in live_assignment.items():
+            if idx >= 0:
+                merged_assignment[uuid] = idx
+            else:
+                merged_assignment.setdefault(uuid, -1)
+        if merged_assignment != model.footprint_region:
+            model = replace(model, footprint_region=merged_assignment)
         all_deltas: Dict[str, Tuple[float, float, float]] = {}
         all_label_deltas: Dict[str, Tuple[float, float]] = {}
         all_forces: Dict[str, Tuple[float, float]] = {}

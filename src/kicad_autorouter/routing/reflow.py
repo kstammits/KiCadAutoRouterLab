@@ -25,6 +25,7 @@ from ..board_model import BoardModel, board_model
 from ..drc import run_drc_on_tree
 from ..io import rip_up_nets
 from .grid import RoutingGrid
+from .measure import emitted_deltas
 from .obstacles import (
     build_fanout_cost,
     build_occupancy_grid,
@@ -514,6 +515,11 @@ def reflow_and_rewrite(
         {n: stored[n] for n in changed}, routing_grid, **common)
     new_tracks, new_vias, new_arcs = routes_to_tracks_vias(
         {n: new_results[n] for n in changed}, routing_grid, **common)
+    try:
+        report["emitted"] = emitted_deltas(
+            old_tracks, old_arcs, new_tracks, new_arcs, changed)
+    except Exception:
+        pass
     wire_delta = sum(
         float(getattr(new_results[n], "wire_mm", 0.0) or 0.0)
         - float(getattr(stored[n], "wire_mm", 0.0) or 0.0)

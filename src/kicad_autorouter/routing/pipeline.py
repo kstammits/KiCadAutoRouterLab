@@ -67,6 +67,7 @@ class RoutingResult:
     width_map: Dict[str, float] = field(default_factory=dict)  # net -> emitted track width (route-time resolution; feeds Polish)
     net_stats: Dict[str, dict] = field(default_factory=dict)  # net -> per-net cost attribution {ok, expansions, wall_s, timings} (route_raw; benchmarks)
     stage_trees: Dict[str, object] = field(default_factory=dict)  # opt-in intermediate copper (stage name -> pcb tree); see record_stage_trees
+    egress_report: Dict[str, object] = field(default_factory=dict)  # Stage F pad-exit report (survives replace; read by flow info)
 
 
 from .route_raw import RawRoutes, route_raw
@@ -102,6 +103,7 @@ from .obstacles import (
     via_halo_radius_cells,
 )
 from .finish_routes import finish_routes
+from .egress import egress_and_rewrite
 from .reflow import reflow_and_rewrite
 from .refine import refine_routing, _tangle_groups, _refine_order
 from .viajog import viajog_and_rewrite
@@ -181,7 +183,7 @@ def _finish_with_stages(
     extra_power_nets: Collection[str] = (),
     should_cancel=None,  # fn() -> bool — cooperative cancel
 ) -> RoutingResult:
-    """Apply shape-finishing stages E (reflow), H (viajog).
+    """Apply shape-finishing stages F (egress), E (reflow), H (viajog).
 
     The same stage stack for single trials and refine winners: finishing
     is a property of the result, not of the trial that found it. Each
@@ -194,8 +196,8 @@ def _finish_with_stages(
     and lift's smoothing survives to the shipped tree.
 
     With ``params.record_stage_trees`` set, each stage snapshots its
-    output tree into ``result.stage_trees`` ("routed", "reflowed",
-    "viajogged") for before/after review.
+    output tree into ``result.stage_trees`` ("routed", "egressed",
+    "reflowed", "viajogged") for before/after review.
     """
     record = bool(getattr(params, "record_stage_trees", False))
     if record and finished.pcb_tree is not None:
@@ -204,6 +206,31 @@ def _finish_with_stages(
                 **dict(getattr(finished, "stage_trees", None) or {}),
                 "routed": finished.pcb_tree})
         except Exception:
+            pass
+    if (
+        int(getattr(params, "egress_max_exits", 0) or 0) > 0
+        and finished.pcb_tree is not None
+        and getattr(finished, "net_routes", None)
+    ):
+        # Stage F (broadside pad-exit egress): straighten pad exits
+        # onto the pad long axis and splice improved copper back
+        # into the tree.
+        try:
+            finished = egress_and_rewrite(
+                finished, routing_grid, params,
+                extra_power_nets=extra_power_nets,
+                should_cancel=should_cancel,
+            )
+            if record and finished.pcb_tree is not None:
+                try:
+                    finished = replace(finished, stage_trees={
+                        **dict(getattr(finished, "stage_trees", None) or {}),
+                        "egressed": finished.pcb_tree})
+                except Exception:
+                    pass
+        except RoutingCancelled:
+            finished = replace(finished, cancelled=True)
+        except Exception:  # noqa: BLE001 — route stands, egress skipped
             pass
     if (
         int(getattr(params, "reflow_max_nets", 0) or 0) > 0

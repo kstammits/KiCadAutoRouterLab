@@ -721,6 +721,7 @@ def run_product_flow(
     info["connectivity_splits"] = {}
     info["copper_shorts"] = {}
     info["copper_edge"] = {}
+    info["egress_report"] = dict(getattr(result, "egress_report", None) or {})
     # Recorded stage snapshots (opt-in via record_stage_trees), plus the
     # final tree, for before/after review without re-running.
     if bool(getattr(params, "record_stage_trees", False)):
