@@ -75,65 +75,31 @@ Split equally over target pads; no reaction on the ghost (infinite mass).
 
 ### Label orbit (parent spring + dead zone + clearance contact)
 Each footprint's silkscreen reference label owns one extra integrated node
-(derived ink mass at `LABEL_INK_DENSITY_KG_M2`, floored at `mass_floor_kg`)
+(ink mass at `LABEL_INK_DENSITY_KG_M2`, floored at `mass_floor_kg`)
 starting at its filed `fp_text` anchor:
 ```
 F_spring = m · (2π·40 Hz)² · excess · û(centroid→node)   outside the dead zone
 ```
-- **Spring home** is the parent's pad centroid: the spring pulls every
-  label toward its own part, and the parent carries its node along
-  exactly each step (zero lag by construction), so the spring governs
-  only the part-relative offset. Filed spots seed the start only.
-- **Dead zone** (`label_slack_m`, default 0.5 mm): inside the dead-zone
-  radius the label feels nothing — contact owns the placement and the
-  friction freeze is the settle state. Beyond it the 40 Hz
-  mass-proportional spring acts on the excess, so the force is
-  continuous at the boundary. Small, so labels parked far away in empty
-  space still feel the pull home.
-- **Clamp ellipse** (`label_orbit_m`, default 3.5 mm reach, floored at
-  1 mm): the node is hard-clamped to a per-label ellipse around its
-  parent's centroid — the escape backstop. Each semi-axis is the reach
-  floored at the parent's body half-extent along that local axis + text
-  extent + 0.5 mm margin, so a stick grows room only along its length
-  and the clamp hugs the flanks instead of parking the label past the
-  ends. Small parts keep the plain orbit disc.
-- **Clearance contact** (loop only): the label's clearance rect (text bbox
-  inflated by the font-relative halo `LABEL_HALO_FONT_FRACTION`, not by a
-  param) pushes through the same `_wall_mag` law as courtyards against
-  nearby bodies, and shares the viscous decay / friction scaled by
-  `m_label / m_ref` so labels share the parts' decay timescale. The halo
-  is a soft settlement force — the finish below scores bare text, so a
-  halo graze never relocates a label. The shove always beats the
-  spring, so ink ends clear of copper and visible after assembly.
-- **Live switch** (`label_clearance_m`, default 5 mm): a boolean gate, not
-  a reach — `0` welds every label at its filed spot (no orbit rows built),
-  any positive value enables orbit. The magnitude sizes nothing.
-- Pads never feel labels: the pad-indexed kernel excludes label rows and
-  the parent body stays the bare courtyard. Label orientation snaps to the
-  nearest readable angle (0/90/180/270; 180 survives for mirrored
-  bottom-side text, exact ties break upright); the final board-local offset
-  is written back to `fp_text (at)`.
-- **Settle repeats until quiet** (`run_label_settle`, `max_passes=3`): one
-  loop rarely finishes — the end-of-loop label de-penetration relocates
-  wedged labels, disturbing the equilibrium just found — so passes repeat
-  from the new state until a pass moves no label (writeback-quiet, 1 nm).
-  Deltas accumulate (frozen bodies share one frame, so offsets add).
-- **Clean-spot search** (four rings of sixteen): a still-dirty label
-  spirals outward from its anchor — current spot, center, then 0.25/0.5/
-  0.75/1.0 of the bound window — and takes the nearest fully-clean
-  candidate, in-ellipse only. Ring gaps can still miss a narrow slot
-  beside a small part; that remainder is reported, not hidden.
-- **One dirt membership, two rects**: eject rounds and search sweeps share
-  the same obstacle set — own body excluded, all copper (including the
-  parent's own) and nearby-neighbor silk included — so the phases cannot
-  disagree about what counts as dirt. Both score bare text rects; the
-  halo lives only in the loop above as a soft settlement force, never as
-  finish dirt. A label buried in its own pads is pushed
-  out and relocated to nearest-clean — least-dirty in-ellipse spot when
-  no fully-clean candidate exists. Eject travel is capped at 2 mm per
-  label; longer moves belong to the search, which picks nearest-clean
-  and otherwise takes least-dirty only if strictly better than staying
-  put.
+- **Spring home** is the parent's pad centroid (filed spots seed the
+  start only; the parent carries its node along exactly each step).
+- **Dead zone** (`label_slack_m`, default 0.5 mm): no force inside;
+  the 40 Hz spring acts on the excess beyond it (continuous at the
+  boundary). **Clamp ellipse** (`label_orbit_m`, default 3.5 mm,
+  floored at 1 mm): hard backstop per label, semi-axes floored at
+  body half-extent + text extent + 0.5 mm.
+- **Clearance contact** (loop only): clearance rect (bbox inflated by
+  `LABEL_HALO_FONT_FRACTION`) pushes through the same `_wall_mag`
+  law; shove beats spring. Finish scores bare text, so a halo graze
+  never relocates a label.
+- **Live switch** (`label_clearance_m`): `0` welds labels at filed
+  spots, any positive value enables orbit. Pads never feel labels;
+  orientation snaps to 0/90/180/270 (ties upright); offsets write
+  back to `fp_text (at)`.
+- **Settle repeats until quiet** (`run_label_settle`, `max_passes=3`);
+  still-dirty labels spiral four rings of sixteen for nearest-clean
+  in-ellipse (eject capped at 2 mm/label). Eject rounds and search
+  share one dirt membership: own body excluded, all copper +
+  neighbor silk included.
 
 ### Tangential assist (sliding assist)
 Applied at courtyard contact pairs only (same-layer body/pin overlap), never
