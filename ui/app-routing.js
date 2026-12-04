@@ -326,6 +326,148 @@ function endBatch({ progress, cancelBtn }) {
   updateNetSelectionUI();
 }
 
+function addBaseTotals(totals, r) {
+  totals.tracks += r.tracks_added || 0;
+  totals.arcs += r.arcs_added || 0;
+  totals.vias += r.vias_added || 0;
+  totals.routed += r.nets_routed || 0;
+  totals.failed += r.nets_failed || 0;
+  totals.expansions += r.expansions || 0;
+  if (r.timings?.astar_s) totals.astarS += r.timings.astar_s;
+}
+
+function addRouteExtras(totals, r, { failures, net, collectPartials = true } = {}) {
+  totals.stitchVias = (totals.stitchVias || 0) + (r.stitch_vias_added || 0);
+  totals.stitchTracks = (totals.stitchTracks || 0) + (r.stitch_tracks_added || 0);
+  totals.gndStripped = (totals.gndStripped || 0) + (r.gnd_stripped || 0);
+  if (r.recovery) {
+    totals.repairFixed = (totals.repairFixed || 0) + (r.recovery.repair_fixed || 0);
+    totals.shoveFixed = (totals.shoveFixed || 0) + (r.recovery.shove_fixed || 0);
+    totals.sigShoveFixed = (totals.sigShoveFixed || 0) + (r.recovery.signal_shove_fixed || 0);
+  }
+  if (r.polish && !r.polish.skipped) {
+    totals.polished = (totals.polished || 0) + (r.polish.polished || 0);
+    totals.polishSaved = (totals.polishSaved || 0) + (r.polish.wire_saved_mm || 0);
+  }
+  if (r.gnd_islands_before) {
+    totals.gndBefore = r.gnd_islands_before;
+    totals.gndAfter = r.gnd_islands_after;
+  }
+  for (const [n, reason] of Object.entries(r.failed_reasons || {})) {
+    const pCount = (r.partial_tracks || []).filter(t => t.net_name === n).length +
+      (r.partial_arcs || []).filter(t => t.net_name === n).length;
+    failures.push(`${n}: ${reason}${pCount ? ` — ${pCount} partial tracks shown in orange (not saved)` : ""}`);
+  }
+  if (collectPartials && ((r.partial_tracks || []).length || (r.partial_vias || []).length || (r.partial_arcs || []).length)) {
+    partialCopperData.push({ net, tracks: r.partial_tracks || [], vias: r.partial_vias || [], arcs: r.partial_arcs || [] });
+  }
+  if (r.debug) showCostGridDebug(r.debug);
+}
+
+async function commitVersion(r) {
+  if (r?.version) {
+    lastVersion = r.version;
+    await fetchAndInjectSVG(r.version);
+    return r.version;
+  }
+  return null;
+}
+
+async function refreshAfterBatch(rolls) {
+  await fetchNets();
+  renderPartialCopperOverlay();
+  try { await refreshRouteMetrics(rolls); } catch { /* metrics are best-effort */ }
+}
+
+function abortBatch400({ diag, totals, failures, net, err, i, n, unit = "nets", prefix = "" }) {
+  failures.push(`${net}: ${err.message}`);
+  totals.failed += n - i;
+  diag.textContent = `${prefix}aborted: ${err.message} — kept ${totals.routed}/${n} ${unit}`;
+  return n;
+}
+
+function summarizeBatch({ totals, failures, doneCount, netCount, lastBoardVersion, elapsedTxt, cancelled }, { prefix = "", maxFailures = 3 } = {}) {
+  const summary = { totals, failures, doneCount, netCount, lastBoardVersion, elapsedTxt, cancelled };
+  return {
+    text: prefix + formatTotalsDiag({ ...summary, maxFailures }),
+    title: formatTotalsDiag(summary),
+  };
+}
+
+// Shared queue driver for route + shuffle: start/poll each net, accumulate
+// totals, commit versions incrementally. Extras (stitch/recovery/polish,
+// partials) only for the route path; shuffle passes perRoll to collect
+// per-roll outcomes. Timed-out partials keep base totals (incl. arcs).
+async function runNetQueue({ nets, params, diag, progress, expCap, estNote = "", estSec = 0, t0 = 0, startNote, collectExtras = true, perRoll = null }) {
+  const totals = { tracks: 0, arcs: 0, vias: 0, routed: 0, failed: 0, expansions: 0, astarS: 0 };
+  const failures = [];
+  let doneCount = 0;
+  let lastBoardVersion = lastVersion;
+  for (let i = 0; i < nets.length; i++) {
+    if (routeCancelRequested) break;
+    const net = nets[i];
+    if (startNote) {
+      const [txt, title] = startNote(i, net);
+      diag.textContent = txt;
+      if (title !== undefined) diag.title = title;
+    }
+    progress.value = i / nets.length;
+    let jobId = null;
+    try {
+      jobId = await startRoutingJob(net, params);
+      routeCurrentJobId = jobId;
+      const { result: r, userCancelled, timedOut } = await pollRoutingJob(jobId, net, i, nets.length, diag, progress, estNote, t0, expCap, estSec);
+      routeCurrentJobId = null;
+      if (userCancelled) break;
+      if (timedOut) {
+        if (r) {
+          totals.tracks += r.tracks_added || 0;
+          totals.arcs += r.arcs_added || 0;
+          totals.vias += r.vias_added || 0;
+          totals.routed += r.nets_routed || 0;
+          const v = await commitVersion(r);
+          if (v) lastBoardVersion = v;
+        }
+        failures.push(`${net}: hit ${ROUTE_JOB_CAP_S / 60}min cap (cancelled server-side, partial kept)`);
+        if (perRoll) perRoll.push({ net, ok: false, note: "cap" });
+        totals.failed += 1;
+        continue;
+      }
+      if (!r) throw new Error("empty job result");
+      addBaseTotals(totals, r);
+      if (collectExtras) addRouteExtras(totals, r, { failures, net });
+      else for (const [nn, reason] of Object.entries(r.failed_reasons || {})) failures.push(`${nn}: ${reason}`);
+      if (perRoll) {
+        perRoll.push({
+          net,
+          ok: (r.nets_failed || 0) === 0,
+          tracks: r.tracks_added || 0,
+          arcs: r.arcs_added || 0,
+          vias: r.vias_added || 0,
+        });
+      }
+      if (!collectExtras && r.debug) showCostGridDebug(r.debug);
+      const v = await commitVersion(r);
+      if (v) lastBoardVersion = v;
+    } catch (err) {
+      routeCurrentJobId = null;
+      if (err?.status === 400) {
+        doneCount = abortBatch400({ diag, totals, failures, net, err, i, n: nets.length, unit: perRoll ? "rolls" : "nets", prefix: perRoll ? "shuffle " : "" });
+        break;
+      }
+      failures.push(`${net}: ${err.message}`);
+      if (perRoll) perRoll.push({ net, ok: false, note: String(err.message || err) });
+      totals.failed += 1;
+    } finally {
+      if (doneCount !== nets.length) {
+        doneCount = i + 1;
+        progress.value = doneCount / nets.length;
+      }
+    }
+  }
+  return { totals, failures, doneCount, lastBoardVersion };
+}
+
 async function postJobWith409Retry(body, url = "/api/routing/jobs") {
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await fetch(url, {
@@ -561,115 +703,24 @@ async function routeSelectedNets(paramsOverride) {
   renderPartialCopperOverlay();
   await clearShuffleTail();
 
-  const totals = { tracks: 0, arcs: 0, vias: 0, routed: 0, failed: 0, expansions: 0, astarS: 0 };
-  const failures = [];
-  let doneCount = 0;
-  let lastBoardVersion = lastVersion;
-
-  for (let i = 0; i < nets.length; i++) {
-    if (routeCancelRequested) break;
-    const net = nets[i];
-    diag.textContent = `net ${i + 1}/${nets.length} (${net}) — starting — ${elapsed()}`;
-    diag.title = estNote;
-    progress.value = i / nets.length;
-
-    let jobId = null;
-    try {
-      jobId = await startRoutingJob(net, params);
-      routeCurrentJobId = jobId;
-      const { result: r, userCancelled, timedOut } = await pollRoutingJob(jobId, net, i, nets.length, diag, progress, estNote, t0, expCap, est.seconds);
-      routeCurrentJobId = null;
-      if (userCancelled) break;
-      if (timedOut) {
-        if (r) {
-          totals.tracks += r.tracks_added || 0;
-          totals.arcs += r.arcs_added || 0;
-          totals.vias += r.vias_added || 0;
-          totals.routed += r.nets_routed || 0;
-          if (r.version) {
-            lastBoardVersion = r.version;
-            lastVersion = r.version;
-            await fetchAndInjectSVG(r.version);
-          }
-        }
-        failures.push(`${net}: hit ${ROUTE_JOB_CAP_S / 60}min cap (cancelled server-side, partial kept)`);
-        totals.failed += 1;
-        continue;
-      }
-      if (!r) throw new Error("empty job result");
-      totals.tracks += r.tracks_added || 0;
-      totals.arcs += r.arcs_added || 0;
-      totals.vias += r.vias_added || 0;
-      totals.routed += r.nets_routed || 0;
-      totals.failed += r.nets_failed || 0;
-      totals.expansions += r.expansions || 0;
-      if (r.timings?.astar_s) totals.astarS += r.timings.astar_s;
-      totals.stitchVias = (totals.stitchVias || 0) + (r.stitch_vias_added || 0);
-      totals.stitchTracks = (totals.stitchTracks || 0) + (r.stitch_tracks_added || 0);
-      totals.gndStripped = (totals.gndStripped || 0) + (r.gnd_stripped || 0);
-      if (r.recovery) {
-        totals.repairFixed = (totals.repairFixed || 0) + (r.recovery.repair_fixed || 0);
-        totals.shoveFixed = (totals.shoveFixed || 0) + (r.recovery.shove_fixed || 0);
-        totals.sigShoveFixed = (totals.sigShoveFixed || 0) + (r.recovery.signal_shove_fixed || 0);
-      }
-      if (r.polish && !r.polish.skipped) {
-        totals.polished = (totals.polished || 0) + (r.polish.polished || 0);
-        totals.polishSaved = (totals.polishSaved || 0) + (r.polish.wire_saved_mm || 0);
-      }
-      if (r.gnd_islands_before) {
-        totals.gndBefore = r.gnd_islands_before;
-        totals.gndAfter = r.gnd_islands_after;
-      }
-      for (const [n, reason] of Object.entries(r.failed_reasons || {})) {
-        const pCount = (r.partial_tracks || []).filter(t => t.net_name === n).length +
-          (r.partial_arcs || []).filter(t => t.net_name === n).length;
-        failures.push(`${n}: ${reason}${pCount ? ` — ${pCount} partial tracks shown in orange (not saved)` : ""}`);
-      }
-      if ((r.partial_tracks || []).length || (r.partial_vias || []).length || (r.partial_arcs || []).length) {
-        partialCopperData.push({ net, tracks: r.partial_tracks || [], vias: r.partial_vias || [], arcs: r.partial_arcs || [] });
-      }
-      if (r.debug) showCostGridDebug(r.debug);
-      // Incremental refresh: show each net's copper as it lands.
-      if (r.version) {
-        lastBoardVersion = r.version;
-        lastVersion = r.version;
-        await fetchAndInjectSVG(r.version);
-      }
-    } catch (err) {
-      routeCurrentJobId = null;
-      if (err?.status === 400) {
-        // Bad params (e.g. oversize grid): every remaining net would fail
-        // the same way — abort the whole batch, keep what's routed.
-        failures.push(`${net}: ${err.message}`);
-        totals.failed += nets.length - i;
-        doneCount = nets.length;
-        diag.textContent = `aborted: ${err.message} — kept ${totals.routed}/${nets.length} nets`;
-        break;
-      }
-      failures.push(`${net}: ${err.message}`);
-      totals.failed += 1;
-    } finally {
-      doneCount = i + 1;
-      progress.value = doneCount / nets.length;
-    }
-  }
+  const { totals, failures, doneCount, lastBoardVersion } = await runNetQueue({
+    nets, params, diag, progress, expCap, estNote, estSec: est.seconds, t0,
+    startNote: (i, net) => [
+      `net ${i + 1}/${nets.length} (${net}) — starting — ${elapsed()}`,
+      estNote,
+    ],
+  });
 
   // Re-fetch nets to update track/via counts. Keep the buttons
   // finally-guaranteed so a throw below never wedges them busy.
   try {
-    await fetchNets();
-    // Board refreshes wipe SVG overlays; re-render partials last so failed
-    // nets stay reviewable (cost grid + per-net secondary stay available via
-    // the Debug checkbox and /api/routing/debug/cost-grid?net=).
-    renderPartialCopperOverlay();
-
-    try { await refreshRouteMetrics([]); } catch { /* metrics are best-effort */ }
-    const summary = {
+    await refreshAfterBatch([]);
+    const { text, title } = summarizeBatch({
       totals, failures, doneCount, netCount: nets.length, lastBoardVersion,
       elapsedTxt: elapsed(), cancelled: routeCancelRequested,
-    };
-    diag.textContent = formatTotalsDiag({ ...summary, maxFailures: 3 });
-    diag.title = formatTotalsDiag(summary);
+    });
+    diag.textContent = text;
+    diag.title = title;
     if (routeEst) routeEst.textContent = `done in ${elapsed()} (est ≈${Math.round(est.seconds)}s) · ${est.pairs} pair-searches`;
   } finally {
     endBatch({ progress, cancelBtn });
@@ -1086,95 +1137,23 @@ async function shuffleRandomNets() {
   const routeEst = el("route-est");
   if (routeEst) routeEst.textContent = "";
 
-  const totals = { tracks: 0, arcs: 0, vias: 0, routed: 0, failed: 0, expansions: 0, astarS: 0 };
-  const failures = [];
   const perRoll = [];
-  let doneCount = 0;
-  let lastBoardVersion = lastVersion;
+  const { totals, failures, doneCount, lastBoardVersion } = await runNetQueue({
+    nets: queue, params, diag, progress, expCap, estNote: "", estSec: 0, t0,
+    collectExtras: false, perRoll,
+    startNote: (i, net) => [
+      `shuffle ${i + 1}/${queue.length} (${net}) — starting — ${elapsed()}`,
+      `Random queue: ${queue.join(", ")}`,
+    ],
+  });
 
-  for (let i = 0; i < queue.length; i++) {
-    if (routeCancelRequested) break;
-    const net = queue[i];
-    diag.textContent = `shuffle ${i + 1}/${queue.length} (${net}) — starting — ${elapsed()}`;
-    diag.title = `Random queue: ${queue.join(", ")}`;
-    progress.value = i / queue.length;
-
-    let jobId = null;
-    try {
-      jobId = await startRoutingJob(net, params);
-      routeCurrentJobId = jobId;
-      const { result: r, userCancelled, timedOut } = await pollRoutingJob(jobId, net, i, queue.length, diag, progress, `shuffle ${i + 1}/${queue.length}`, t0, expCap, 0);
-      routeCurrentJobId = null;
-      if (userCancelled) break;
-      if (timedOut) {
-        if (r) {
-          totals.tracks += r.tracks_added || 0;
-          totals.vias += r.vias_added || 0;
-          totals.routed += r.nets_routed || 0;
-          if (r.version) {
-            lastBoardVersion = r.version;
-            lastVersion = r.version;
-            await fetchAndInjectSVG(r.version);
-          }
-        }
-        failures.push(`${net}: hit ${ROUTE_JOB_CAP_S / 60}min cap (cancelled server-side, partial kept)`);
-        perRoll.push({ net, ok: false, note: "cap" });
-        totals.failed += 1;
-        continue;
-      }
-      if (!r) throw new Error("empty job result");
-      totals.tracks += r.tracks_added || 0;
-      totals.arcs += r.arcs_added || 0;
-      totals.vias += r.vias_added || 0;
-      totals.routed += r.nets_routed || 0;
-      totals.failed += r.nets_failed || 0;
-      totals.expansions += r.expansions || 0;
-      if (r.timings?.astar_s) totals.astarS += r.timings.astar_s;
-      for (const [n, reason] of Object.entries(r.failed_reasons || {})) {
-        failures.push(`${n}: ${reason}`);
-      }
-      perRoll.push({
-        net,
-        ok: (r.nets_failed || 0) === 0,
-        tracks: r.tracks_added || 0,
-        arcs: r.arcs_added || 0,
-        vias: r.vias_added || 0,
-      });
-      if (r.debug) showCostGridDebug(r.debug);
-      if (r.version) {
-        lastBoardVersion = r.version;
-        lastVersion = r.version;
-        await fetchAndInjectSVG(r.version);
-      }
-    } catch (err) {
-      routeCurrentJobId = null;
-      if (err?.status === 400) {
-        failures.push(`${net}: ${err.message}`);
-        totals.failed += queue.length - i;
-        doneCount = queue.length;
-        diag.textContent = `shuffle aborted: ${err.message} — kept ${totals.routed}/${queue.length} rolls`;
-        break;
-      }
-      failures.push(`${net}: ${err.message}`);
-      perRoll.push({ net, ok: false, note: String(err.message || err) });
-      totals.failed += 1;
-    } finally {
-      doneCount = i + 1;
-      progress.value = doneCount / queue.length;
-    }
-  }
-
-  await fetchNets();
-  renderPartialCopperOverlay();
-  try { await refreshRouteMetrics(perRoll); } catch { /* metrics are best-effort */ }
-  const summary = {
+  await refreshAfterBatch(perRoll);
+  const { text, title } = summarizeBatch({
     totals, failures, doneCount, netCount: queue.length, lastBoardVersion,
     elapsedTxt: elapsed(), cancelled: routeCancelRequested,
-  };
-  diag.textContent = `shuffled ${doneCount}/${queue.length} — ` +
-    formatTotalsDiag({ ...summary, maxFailures: 3 });
-  diag.title = `queue: ${queue.slice(0, doneCount).join(", ")} — ` +
-    formatTotalsDiag(summary);
+  }, { prefix: `shuffled ${doneCount}/${queue.length} — ` });
+  diag.textContent = text;
+  diag.title = `queue: ${queue.slice(0, doneCount).join(", ")} — ${title}`;
 
   endBatch({ progress, cancelBtn });
   if (countInput) countInput.disabled = false;
