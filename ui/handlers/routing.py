@@ -11,7 +11,6 @@ import threading
 import time
 import uuid as uuidlib
 from collections import Counter as _Counter
-from urllib.parse import parse_qs
 
 from ui.server import (
     STATE,

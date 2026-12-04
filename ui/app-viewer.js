@@ -592,11 +592,9 @@ function renderCostGridOverlay() {
 
 async function fetchAndInjectSVG(version) {
   let src = boardSrc(version);
-  // Motion owns the viewport while frames are loaded: its (dx, dy, da) group
-  // transforms are deltas vs the COMMITTED board, so the base SVG must be the
-  // committed view. An overlay=1 SVG already sits at the proposal pose
-  // (apply_deltas) — re-applying motion on top doubles every move:
-  // Step-1 looked fine, full Run flipped R8 out).
+  // Motion transforms are deltas vs the COMMITTED board, so the base SVG
+  // must be the committed view: an overlay=1 SVG already sits at the
+  // proposal pose and re-applying motion on top would double every move.
   // Also: force vectors must be rendered INSIDE footprint groups so they move
   // with the parts. Server renders forces at absolute coords; we need forces=0
   // and let the client inject them into the footprint groups.

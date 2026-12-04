@@ -30,8 +30,6 @@ from typing import Collection, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
-from ._numba import njit
-
 # Shared dummy for absent optional masks (Numba has no None-arrays: the
 # accompanying ``has_*`` flag short-circuits before any indexing).
 _EMPTY_BOOL_2D = np.zeros((0, 0), dtype=bool)
@@ -428,9 +426,6 @@ def _steiner_candidates(
         for cc, rr in corners:
             if 0 <= cc < W and 0 <= rr < H and (cc, rr) not in out:
                 out.append((cc, rr))
-    return out
-
-
     return out
 
 

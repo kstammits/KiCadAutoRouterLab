@@ -1,16 +1,13 @@
 """Stage A helpers: terminals, chunking/splicing, rip-up (split from route_raw)."""
 from __future__ import annotations
 import math
-import time
 from dataclasses import replace
 from typing import Collection, Dict, List, Optional, Tuple
 import numpy as np
 from ..board_model import BoardModel, is_ground_net
-from ..io import rip_up_nets
 from .grid import RoutingGrid, board_to_grid
 from .obstacles import bresenham_cells, stamp_square, BLOCKED
 from .router import RouteResult as NetRouteResult
-from .params import RoutingParams
 
 
 

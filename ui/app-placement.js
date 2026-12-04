@@ -378,11 +378,7 @@ window.addEventListener("mouseup", e => {
             const cy = fp.y_mm;
             if (cx >= minX && cx <= maxX && cy >= minY && cy <= maxY) {
               if (!fp.locked && !fp.pinned && !fp.ghost) {
-                if (e.shiftKey) {
-                  selectedUuids.add(uuid);
-                } else {
-                  selectedUuids.add(uuid);
-                }
+                selectedUuids.add(uuid);
               }
             }
           }

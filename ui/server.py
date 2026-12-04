@@ -39,53 +39,8 @@ sys.path.insert(0, str(REPO_ROOT))
 if "ui.server" not in sys.modules:
     sys.modules["ui.server"] = sys.modules[__name__]
 
-from kicad_autorouter.board_model import (
-    board_model,
-    copper_layers as tree_copper_layers,
-    is_ground_net,
-    is_power_net_effective,
-)
-from kicad_autorouter.io import (
-    collapse_to_two_layer,
-    rip_up_nets,
-)
-from kicad_autorouter.mass import courtyard_bbox_area_m2
-from kicad_autorouter.placement import (
-    PlacementParams,
-    PlacementProposal,
-    check_legality,
-    run_placement,
-)
-from kicad_autorouter.placement.model import (
-    collect_pad_nodes,
-    find_decap_chip_links,
-)
-from kicad_autorouter.routing.pipeline import (
-    RoutingParams,
-    terminals_for_net,
-    resolve_clearance,
-    resolve_track_width,
-    route_nets,
-)
-from kicad_autorouter.routing.grid import create_grid_from_model
-from kicad_autorouter.routing.obstacles import build_fanout_cost
-from kicad_autorouter.routing.impedance import (
-    BRIDGE_DEFAULT_MOHM,
-    DEFAULT_GND_MAX_MOHM,
-    DEFAULT_POWER_MAX_MOHM,
-    InletSpec,
-    analyze_power_gnd,
-    suggest_header_mates,
-)
-from kicad_autorouter.routing.pour import gnd_islands
-from kicad_autorouter.routing.power import identify_power_nets
-from kicad_autorouter.strategy import (
-    MODES,
-    MODE_PRESETS,
-    apply_mode,
-    mode_owned_keys,
-)
-from kicad_autorouter.svg_render import decap_fp_uuids, net_colors, render_board_svg
+from kicad_autorouter.placement import PlacementParams
+from kicad_autorouter.routing.pipeline import RoutingParams
 
 from ui.server_state import NUDGE_COALESCE_S, STATE
 from ui.server_jobs import (

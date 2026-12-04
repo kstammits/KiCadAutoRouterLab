@@ -79,14 +79,6 @@ def gate_stats_snapshot() -> dict:
         return {}
 
 
-def reset_gate_stats() -> None:
-    """Clear the gate decision counters (experiment drivers)."""
-    try:
-        _GATE_STATS.clear()
-    except Exception:
-        pass
-
-
 def share_group_key(model_fingerprint: int, vias_fingerprint: int,
                     grid, clearance_mm: float, track_half_mm: float,
                     extra_margin_mm: float, region_tag) -> tuple:

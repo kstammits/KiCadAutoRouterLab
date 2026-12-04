@@ -56,14 +56,6 @@ class DRCResult:
         # counts stay available via violation_count/total_issues.
         return self.filtered_total_issues() == 0 and self.error is None
 
-    def violations_by_type(self) -> dict[str, int]:
-        """Count violations by type."""
-        counts = {}
-        for v in self.violations:
-            vtype = v.get("type", "unknown")
-            counts[vtype] = counts.get(vtype, 0) + 1
-        return counts
-
     def violations_by_severity(self) -> dict[str, int]:
         """Count violations by severity."""
         counts = {}

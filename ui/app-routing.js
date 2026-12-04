@@ -485,8 +485,7 @@ async function routeSelectedNets(paramsOverride) {
   const est = estimateRoutingWork(nets);
   const expCap = Number(params.max_expansions_per_net) > 0
     ? Number(params.max_expansions_per_net) : ROUTE_EXP_CAP_FALLBACK;
-  const stitchNote = params.stitch_gnd_vias
-    ? " + GND stitch (bench: +3s tube111-scale, +17s DCCF-scale)" : "";
+  const stitchNote = params.stitch_gnd_vias ? " + GND stitch" : "";
   const estNote = `~${est.pairs} pair-searches across ${nets.length} net${nets.length > 1 ? "s" : ""}` +
     ` (est. up to ≈${Math.round(est.seconds)}s${stitchNote})` +
     (est.worst.pairs > 100 ? ` — worst: ${est.worst.net} (~${est.worst.pairs}; expect minutes)` : "");
@@ -601,10 +600,8 @@ async function routeSelectedNets(paramsOverride) {
     }
   }
 
-  // Re-fetch nets to update track/via counts.
-  // finally-guaranteed: a throw anywhere below (overlay render, summary
-  // format) must never wedge the route buttons busy — that stuck state
-  // was observed after a failed refine run.
+  // Re-fetch nets to update track/via counts. Keep the buttons
+  // finally-guaranteed so a throw below never wedges them busy.
   try {
     await fetchNets();
     // Board refreshes wipe SVG overlays; re-render partials last so failed

@@ -27,8 +27,7 @@ from kicad_autorouter.routing.impedance import (
     suggest_header_mates,
 )
 from kicad_autorouter.routing.pipeline import resolve_track_width
-from kicad_autorouter.routing.power import identify_power_nets
-from kicad_autorouter.svg_render import decap_fp_uuids, net_colors
+from kicad_autorouter.svg_render import net_colors
 
 logger = logging.getLogger(__name__)
 

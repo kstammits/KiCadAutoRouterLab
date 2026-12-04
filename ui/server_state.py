@@ -223,9 +223,6 @@ class BoardState:
     def get_drc_violations(self) -> list[dict]:
         return self._get_copied("drc_violations", list.copy)
 
-    def set_drc_violations(self, violations: list[dict]) -> int:
-        return self._set_versioned("drc_violations", violations, list.copy)
-
     def snapshot_pcb(self):
         """Return (pcb_tree, version) under a single lock acquisition."""
         with self._lock:
@@ -270,28 +267,10 @@ class BoardState:
         with self._lock:
             return self.selection_version
 
-    def set_pinned_uuids(self, uuids: set[str]) -> int:
-        return self._set_versioned(
-            "pinned_uuids", uuids, set.copy, "selection_version")
-
-    def set_selected_uuids(self, uuids: set[str]) -> int:
-        return self._set_versioned(
-            "selected_uuids", uuids, set.copy, "selection_version")
-
     def replace_selection(self, uuids: set[str]) -> int:
         """Replace the whole selection set (bulk ops, single-select)."""
         return self._set_versioned(
             "selected_uuids", uuids, set, "selection_version")
-
-    def set_selected(self, uuid: str, selected: bool) -> int:
-        """Idempotent single-uuid set (no toggle quirk for optimistic UI)."""
-        with self._lock:
-            if selected:
-                self.selected_uuids.add(uuid)
-            else:
-                self.selected_uuids.discard(uuid)
-            self.selection_version += 1
-            return self.selection_version
 
     def toggle_pinned(self, uuid: str) -> int:
         with self._lock:
@@ -337,20 +316,6 @@ class BoardState:
     def get_protected_nets(self) -> set[str]:
         """Return copy of protected nets set."""
         return self._get_copied("protected_nets", set.copy)
-
-    def set_protected_nets(self, nets: set[str]) -> int:
-        """Replace the entire protected nets set."""
-        return self._set_versioned("protected_nets", nets, set)
-
-    def toggle_protected_net(self, net_name: str) -> int:
-        """Toggle a net's protected status."""
-        with self._lock:
-            if net_name in self.protected_nets:
-                self.protected_nets.remove(net_name)
-            else:
-                self.protected_nets.add(net_name)
-            self.version += 1
-            return self.version
 
     def get_power_override_nets(self) -> set[str]:
         """Return copy of the user-marked power-membership set."""
@@ -408,30 +373,6 @@ class BoardState:
             self.version += 1
             return self.version
 
-    def auto_detect_protected_nets(self) -> int:
-        """Auto-detect power/ground nets and add them to protected set."""
-        if self.model is None:
-            return self.version
-        power_nets, ground_nets, _ = identify_power_nets(
-            self.model, self.get_power_override_nets()
-        )
-        with self._lock:
-            self.protected_nets.update(power_nets)
-            self.protected_nets.update(ground_nets)
-            self.protected_nets.update({"GND", "GND_PWR", "VCC", "VDD", "VSS", "GROUND"})
-            self.version += 1
-            return self.version
-
-    def get_routing_state(self) -> dict:
-        """Get current routing state for UI."""
-        with self._lock:
-            return {
-                "has_cost_grid": self.cost_grid is not None,
-                "has_routing_grid": self.routing_grid is not None,
-                "protected_nets": sorted(self.protected_nets),
-                "power_override_nets": sorted(self.power_override_nets),
-            }
-
     # ==================== Board mode ====================
 
     def set_mode(self, mode: str) -> None:
@@ -449,16 +390,6 @@ class BoardState:
             "inferred": infer_mode(layers),
             "warning": mode_warning(mode, layers),
         }
-
-    def reset_routing_state(self) -> int:
-        """Clear routing state (cost_grid, routing_grid, routing_model)."""
-        with self._lock:
-            self.cost_grid = None
-            self.routing_grid = None
-            self.routing_model = None
-            self.last_polishable = {}
-            self.version += 1
-            return self.version
 
     def set_last_failed(self, reasons: dict) -> None:
         """Record the last routing run's per-net failure reasons.

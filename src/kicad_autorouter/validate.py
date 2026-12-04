@@ -75,17 +75,6 @@ class ValidationReport:
         return [v for v in self.violations
                 if not (isinstance(v, dict) and v.get("type") in ignored_types)]
 
-    def filtered_counts(
-        self, ignored_types: Optional[Set[str]] = None
-    ) -> dict[str, int]:
-        """Per-type counts over the filtered view (the A/B table lens)."""
-        counts: dict[str, int] = {}
-        for v in self.filtered_violations(ignored_types):
-            t = v.get("type", "unknown") if isinstance(v, dict) else "unknown"
-            counts[t] = counts.get(t, 0) + 1
-        return counts
-
-
 def find_kicad_cli() -> str:
     """Return the path to a usable kicad-cli binary, or raise KicadCliNotFound."""
     for candidate in KICAD_CLI_CANDIDATES:
