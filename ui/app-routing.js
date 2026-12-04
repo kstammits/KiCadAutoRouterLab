@@ -289,6 +289,43 @@ const ROUTE_EXP_CAP_FALLBACK = 4_000_000;
 const ROUTE_JOB_CAP_S = 600;
 const ROUTE_JOB_POLL_MS = 1000;
 
+function startTimer() {
+  const t0 = performance.now();
+  return { t0, elapsed: () => `${Math.round((performance.now() - t0) / 1000)}s` };
+}
+
+function resolveExpCap(params, fallback = ROUTE_EXP_CAP_FALLBACK) {
+  return Number(params.max_expansions_per_net) > 0
+    ? Number(params.max_expansions_per_net) : fallback;
+}
+
+function getBatchUI(diag, progressId = "route-progress", cancelId = "route-cancel-btn") {
+  const progress = el(progressId);
+  const cancelBtn = el(cancelId);
+  if (!diag || !progress) {
+    dbgWarn("missing diag/progress nodes");
+    return null;
+  }
+  return { diag, progress, cancelBtn };
+}
+
+function beginBatch({ progress, cancelBtn }) {
+  const { t0, elapsed } = startTimer();
+  setRouteBusy(true);
+  progress.hidden = false;
+  progress.value = 0;
+  if (cancelBtn) cancelBtn.hidden = false;
+  routeCancelRequested = false;
+  return { t0, elapsed };
+}
+
+function endBatch({ progress, cancelBtn }) {
+  setRouteBusy(false);
+  if (cancelBtn) cancelBtn.hidden = true;
+  progress.hidden = true;
+  updateNetSelectionUI();
+}
+
 async function postJobWith409Retry(body, url = "/api/routing/jobs") {
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await fetch(url, {
@@ -497,13 +534,9 @@ function formatTotalsDiag({ totals, failures, doneCount, netCount, lastBoardVers
 
 async function routeSelectedNets(paramsOverride) {
   if (selectedNets.size === 0) return;
-  const diag = routeDiag;
-  const cancelBtn = el("route-cancel-btn");
-  const progress = el("route-progress");
-  if (!diag || !progress) {
-    dbgWarn("missing route diag/progress nodes");
-    return;
-  }
+  const ui = getBatchUI(routeDiag);
+  if (!ui) return;
+  const { diag, progress, cancelBtn } = ui;
 
   const nets = Array.from(selectedNets);
   await saveRoutingParams();
@@ -511,8 +544,7 @@ async function routeSelectedNets(paramsOverride) {
   // effort 3) without touching the panel sliders.
   const params = { ...readRoutingParams(), ...(paramsOverride || {}) };
   const est = estimateRoutingWork(nets);
-  const expCap = Number(params.max_expansions_per_net) > 0
-    ? Number(params.max_expansions_per_net) : ROUTE_EXP_CAP_FALLBACK;
+  const expCap = resolveExpCap(params);
   const stitchNote = params.stitch_gnd_vias ? " + GND stitch" : "";
   const estNote = `~${est.pairs} pair-searches across ${nets.length} net${nets.length > 1 ? "s" : ""}` +
     ` (est. up to ≈${Math.round(est.seconds)}s${stitchNote})` +
@@ -524,11 +556,7 @@ async function routeSelectedNets(paramsOverride) {
     routeEst.title = estNote;
   }
 
-  setRouteBusy(true);
-  progress.hidden = false;
-  progress.value = 0;
-  if (cancelBtn) cancelBtn.hidden = false;
-  routeCancelRequested = false;
+  const { t0, elapsed } = beginBatch({ progress, cancelBtn });
   partialCopperData = [];
   renderPartialCopperOverlay();
   await clearShuffleTail();
@@ -537,8 +565,6 @@ async function routeSelectedNets(paramsOverride) {
   const failures = [];
   let doneCount = 0;
   let lastBoardVersion = lastVersion;
-  const t0 = performance.now();
-  const elapsed = () => `${Math.round((performance.now() - t0) / 1000)}s`;
 
   for (let i = 0; i < nets.length; i++) {
     if (routeCancelRequested) break;
@@ -646,10 +672,7 @@ async function routeSelectedNets(paramsOverride) {
     diag.title = formatTotalsDiag(summary);
     if (routeEst) routeEst.textContent = `done in ${elapsed()} (est ≈${Math.round(est.seconds)}s) · ${est.pairs} pair-searches`;
   } finally {
-    setRouteBusy(false);
-    if (cancelBtn) cancelBtn.hidden = true;
-    progress.hidden = true;
-    updateNetSelectionUI();
+    endBatch({ progress, cancelBtn });
   }
 }
 
@@ -761,13 +784,9 @@ async function routeScopedNets() {
 // the Smoothing Effort slider only governs route-time smoothing and the
 // automatic end-of-route polish, never this button.
 async function polishScopedNets() {
-  const diag = routeDiag;
-  const cancelBtn = el("route-cancel-btn");
-  const progress = el("route-progress");
-  if (!diag || !progress) {
-    dbgWarn("missing route diag/progress nodes");
-    return;
-  }
+  const ui = getBatchUI(routeDiag);
+  if (!ui) return;
+  const { diag, progress, cancelBtn } = ui;
   const copper = n => (n.track_count || 0) + (n.arc_count || 0) + (n.via_count || 0);
   let nets = [...selectedNets];
   if (!nets.length && lastNetsByName && lastNetsByName.size) {
@@ -778,13 +797,7 @@ async function polishScopedNets() {
     diag.textContent = "nothing to polish — route first";
     return;
   }
-  setRouteBusy(true);
-  progress.hidden = false;
-  progress.value = 0;
-  if (cancelBtn) cancelBtn.hidden = false;
-  routeCancelRequested = false;
-  const t0 = performance.now();
-  const elapsed = () => `${Math.round((performance.now() - t0) / 1000)}s`;
+  const { t0, elapsed } = beginBatch({ progress, cancelBtn });
   await saveRoutingParams();
   const params = { ...readRoutingParams(), smooth_effort: 3 };
   try {
@@ -847,10 +860,7 @@ async function polishScopedNets() {
     routeCurrentJobId = null;
     diag.textContent = `polish failed: ${err.message}`;
   } finally {
-    setRouteBusy(false);
-    if (cancelBtn) cancelBtn.hidden = true;
-    progress.hidden = true;
-    updateNetSelectionUI();
+    endBatch({ progress, cancelBtn });
   }
 }
 
@@ -878,23 +888,16 @@ function formatRefineSummary(r) {
 
 async function refineSelectedNets() {
   if (selectedNets.size === 0) return;
-  const diag = routeDiag;
-  const cancelBtn = el("route-cancel-btn");
-  const progress = el("route-progress");
-  if (!diag || !progress) return;
+  const ui = getBatchUI(routeDiag);
+  if (!ui) return;
+  const { diag, progress, cancelBtn } = ui;
 
   const nets = Array.from(selectedNets);
   await saveRoutingParams();
   const params = readRoutingParams();
-  const t0 = performance.now();
-  const elapsed = () => `${Math.round((performance.now() - t0) / 1000)}s`;
+  const { t0, elapsed } = beginBatch({ progress, cancelBtn });
   const deadline = t0 + ROUTE_JOB_CAP_S * 1000;
 
-  setRouteBusy(true);
-  progress.hidden = false;
-  progress.value = 0;
-  if (cancelBtn) cancelBtn.hidden = false;
-  routeCancelRequested = false;
   partialCopperData = [];
   renderPartialCopperOverlay();
   await clearShuffleTail();
@@ -954,10 +957,7 @@ async function refineSelectedNets() {
     routeCurrentJobId = null;
     diag.textContent = `refine failed: ${err.message}`;
   } finally {
-    setRouteBusy(false);
-    if (cancelBtn) cancelBtn.hidden = true;
-    progress.hidden = true;
-    updateNetSelectionUI();
+    endBatch({ progress, cancelBtn });
   }
 }
 
@@ -1075,17 +1075,12 @@ async function shuffleRandomNets() {
     queue.push(pool[Math.floor(Math.random() * pool.length)]);
   }
 
-  const expCap = Number(params.max_expansions_per_net) > 0
-    ? Number(params.max_expansions_per_net) : ROUTE_EXP_CAP_FALLBACK;
+  const expCap = resolveExpCap(params);
   diag.textContent = `shuffle ×${times} from ${pool.length} nets · budget ${fmtExpShort(expCap)}/net`;
   diag.title = `Random queue: ${queue.join(", ")}`;
 
-  setRouteBusy(true);
+  const { t0, elapsed } = beginBatch({ progress, cancelBtn });
   if (countInput) countInput.disabled = true;
-  progress.hidden = false;
-  progress.value = 0;
-  if (cancelBtn) cancelBtn.hidden = false;
-  routeCancelRequested = false;
   // A shuffle run supersedes the last route summary the same way.
   if (routeDiag) routeDiag.textContent = "";
   const routeEst = el("route-est");
@@ -1096,8 +1091,6 @@ async function shuffleRandomNets() {
   const perRoll = [];
   let doneCount = 0;
   let lastBoardVersion = lastVersion;
-  const t0 = performance.now();
-  const elapsed = () => `${Math.round((performance.now() - t0) / 1000)}s`;
 
   for (let i = 0; i < queue.length; i++) {
     if (routeCancelRequested) break;
@@ -1183,11 +1176,8 @@ async function shuffleRandomNets() {
   diag.title = `queue: ${queue.slice(0, doneCount).join(", ")} — ` +
     formatTotalsDiag(summary);
 
-  setRouteBusy(false);
+  endBatch({ progress, cancelBtn });
   if (countInput) countInput.disabled = false;
-  if (cancelBtn) cancelBtn.hidden = true;
-  progress.hidden = true;
-  updateNetSelectionUI();
 }
 
 // Event listeners for routing panel
