@@ -247,9 +247,7 @@ function makeSvgOverlay(cls, visible, data, drawFn) {
   if (!visible || !data) return;
   const svg = viewport?.querySelector("svg");
   if (!svg) return;
-  const g = document.createElementNS(SVG_NS, "g");
-  g.classList.add(cls);
-  g.classList.add("overlay-none");
+  const g = svgEl("g", { class: `${cls} overlay-none` });
   drawFn(g);
   svg.appendChild(g);
 }

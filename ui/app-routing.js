@@ -102,22 +102,26 @@ function routingSliderHtml(def, params, modeOwned, mode = null) {
     `;
 }
 
+function bindRangeNumber(grid) {
+  const mirror = (key, source) => {
+    const range = grid.querySelector(`input[type="range"][data-key="${key}"]`);
+    const num = grid.querySelector(`input[type="number"][data-key="${key}"]`);
+    if (!range || !num) return;
+    if (source === range) num.value = range.value;
+    else range.value = num.value;
+  };
+  grid.addEventListener("input", e => {
+    const key = e.target?.dataset?.key;
+    if (!key) return;
+    if (e.target.type !== "range" && e.target.type !== "number") return;
+    mirror(key, e.target);
+  });
+}
+
 function syncRoutingGrid(grid) {
-  if (!grid) return;
-  grid.querySelectorAll('input[type="range"]').forEach(range => {
-    range.addEventListener("input", e => {
-      const key = e.target.dataset.key;
-      const num = grid.querySelector(`input[type="number"][data-key="${key}"]`);
-      if (num) num.value = range.value;
-    });
-  });
-  grid.querySelectorAll('input[type="number"]').forEach(num => {
-    num.addEventListener("input", e => {
-      const key = e.target.dataset.key;
-      const range = grid.querySelector(`input[type="range"][data-key="${key}"]`);
-      if (range) range.value = num.value;
-    });
-  });
+  if (!grid || grid.dataset.bound) return;
+  grid.dataset.bound = "1";
+  bindRangeNumber(grid);
 }
 // Render routing params sliders (main + Advanced grids). `mode` is the
 // board mode name ("two-layer"/"four-layer"/null when no board): 4-layer-only

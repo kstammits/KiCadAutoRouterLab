@@ -1351,12 +1351,16 @@ const motion = {
   timer: null,
 };
 
+let _motionEls = null;
 function motionEls() {
-  return {
-    slider: el("motion-slider"),
-    readout: el("motion-readout"),
-    playBtn: el("motion-play-btn"),
-  };
+  if (!_motionEls) {
+    _motionEls = {
+      slider: el("motion-slider"),
+      readout: el("motion-readout"),
+      playBtn: el("motion-play-btn"),
+    };
+  }
+  return _motionEls;
 }
 
 function motionSetEnabled(on) {
@@ -1400,8 +1404,6 @@ function drawForceVectors(svg, frameIdx) {
   const fframe = motion.force_frames[frameIdx];
   if (!fframe) return;
 
-  const NS = "http://www.w3.org/2000/svg";
-
   for (const [uuid, comps] of Object.entries(fframe)) {
     const fpGroup = motionFpNode(uuid);
     if (!fpGroup) continue;
@@ -1416,9 +1418,7 @@ function drawForceVectors(svg, frameIdx) {
     if (maxMag <= 0) continue;
 
     // Create a group for this footprint's force vectors (inside the footprint group)
-    const forcesGroup = document.createElementNS(NS, "g");
-    forcesGroup.setAttribute("class", "motion-force-vectors");
-    forcesGroup.setAttribute("pointer-events", "none");
+    const forcesGroup = svgEl("g", { class: "motion-force-vectors", "pointer-events": "none" });
 
     for (const cause of FORCE_CAUSE_ORDER) {
       const vec = comps[cause];
@@ -1436,18 +1436,18 @@ function drawForceVectors(svg, frameIdx) {
       const length = Math.min(Math.max(5.0 * Math.log1p(mag) / Math.log1p(maxMag), 0.5), 3.0);
       const ux = fx / mag, uy = fy / mag;
 
-      const line = document.createElementNS(NS, "line");
       // Absolute board coords at the courtyard anchor. Footprint children are
       // absolute, so the group translate+rotate carries vectors with the part.
       const anchor = motion.forceAnchors?.[uuid] || motion.basePos?.[uuid] || [0.0, 0.0];
-      line.setAttribute("x1", anchor[0].toFixed(3));
-      line.setAttribute("y1", anchor[1].toFixed(3));
-      line.setAttribute("x2", (anchor[0] + ux * length).toFixed(3));
-      line.setAttribute("y2", (anchor[1] + uy * length).toFixed(3));
       // Paint comes from CSS (.motion-force-vectors line.force-<cause>).
-      line.setAttribute("class", `force-${cause}`);
-      line.setAttribute("marker-end", `url(#force-${cause})`);
-      forcesGroup.appendChild(line);
+      forcesGroup.appendChild(svgEl("line", {
+        x1: anchor[0].toFixed(3),
+        y1: anchor[1].toFixed(3),
+        x2: (anchor[0] + ux * length).toFixed(3),
+        y2: (anchor[1] + uy * length).toFixed(3),
+        class: `force-${cause}`,
+        "marker-end": `url(#force-${cause})`,
+      }));
     }
     fpGroup.appendChild(forcesGroup);
   }
@@ -1526,10 +1526,7 @@ function drawMotionTrails() {
   if (!svg) return;
   svg.querySelector("#motion-trails")?.remove();
   if (!motion.frames.length || motion.idx < 1) return;
-  const NS = "http://www.w3.org/2000/svg";
-  const g = document.createElementNS(NS, "g");
-  g.setAttribute("id", "motion-trails");
-  g.setAttribute("pointer-events", "none");
+  const g = svgEl("g", { id: "motion-trails", "pointer-events": "none" });
   for (const uuid of Object.keys(motion.frames[motion.idx])) {
     const base = motion.basePos[uuid];
     if (!base) continue;
@@ -1540,16 +1537,9 @@ function drawMotionTrails() {
       pts.push(`${(base[0] + d[0]).toFixed(3)},${(base[1] + d[1]).toFixed(3)}`);
     }
     if (pts.length < 2) continue;
-    const pl = document.createElementNS(NS, "polyline");
-    pl.setAttribute("points", pts.join(" "));
-    pl.setAttribute("class", "motion-trail");
-    g.appendChild(pl);
+    g.appendChild(svgEl("polyline", { points: pts.join(" "), class: "motion-trail" }));
     const [lx, ly] = pts[pts.length - 1].split(",");
-    const dot = document.createElementNS(NS, "circle");
-    dot.setAttribute("cx", lx); dot.setAttribute("cy", ly);
-    dot.setAttribute("r", "0.25");
-    dot.setAttribute("class", "motion-trail-dot");
-    g.appendChild(dot);
+    g.appendChild(svgEl("circle", { cx: lx, cy: ly, r: "0.25", class: "motion-trail-dot" }));
   }
   // Trails below footprints/vectors: appended top-level groups paint on top,
   // which would cover per-footprint force arrowheads on overlap. Footprint

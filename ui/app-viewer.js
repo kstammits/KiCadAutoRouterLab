@@ -376,32 +376,46 @@ function costLevelName(v) {
   return "blocked ≥100";
 }
 
-// Board-mm geometry of one PNG raster layer. New payloads carry png_*
-// (near-full grid resolution); old bundles only have the downsampled
-// data grid, whose resolution_mm already includes its scale.
-function costPngGeom(layer, originMm, fullResMm) {
-  const cellMm = fullResMm * (layer.png_scale || 1);
+// Board-mm geometry of one raster layer. PNG payloads carry png_*
+// (near-full grid resolution, scaled); legacy bundles only have the
+// downsampled data grid whose resolution_mm already includes its scale.
+function costGeom({ w, h, cellMm }, originMm) {
   return {
     cellMm,
     xMm: originMm[0],
     yMm: originMm[1],
-    wMm: layer.png_width * cellMm,
-    hMm: layer.png_height * cellMm,
+    wMm: w * cellMm,
+    hMm: h * cellMm,
   };
+}
+
+function costPngGeom(layer, originMm, fullResMm) {
+  return costGeom({
+    w: layer.png_width,
+    h: layer.png_height,
+    cellMm: fullResMm * (layer.png_scale || 1),
+  }, originMm);
 }
 
 function costFallbackGeom(layer, originMm, payloadResMm) {
-  return {
-    cellMm: payloadResMm,
-    xMm: originMm[0],
-    yMm: originMm[1],
-    wMm: layer.width * payloadResMm,
-    hMm: layer.height * payloadResMm,
-  };
+  return costGeom({ w: layer.width, h: layer.height, cellMm: payloadResMm }, originMm);
+}
+
+function cssToRgba(css) {
+  const m = css.match(/rgba?\((\d+),(\d+),(\d+)(?:,([\d.]+))?\)/);
+  return [+m[1], +m[2], +m[3], Math.round((m[4] === undefined ? 1 : +m[4]) * 255)];
+}
+
+function terminalDot(x, y, { stroke, title }) {
+  const c = svgEl("circle", {
+    cx: x, cy: y, r: 0.6, fill: "none", stroke, "stroke-width": "0.25",
+  });
+  c.appendChild(svgTitle(title));
+  return c;
 }
 
 function appendCostImage(svg, href, geom) {
-  const img = document.createElementNS("http://www.w3.org/2000/svg", "image");
+  const img = svgEl("image");
   img.classList.add("cost-grid-overlay");
   img.style.pointerEvents = "none";
   img.style.opacity = "0.5";
@@ -429,9 +443,8 @@ function paintCostCanvas(grid, gw, gh, secGrid) {
   const put = (o, v) => {
     if (v <= 0) return;
     const lv = COST_LEVELS.find(l => v <= l.v) || COST_LEVELS[COST_LEVELS.length - 1];
-    const m = lv.css.match(/rgba?\((\d+),(\d+),(\d+)(?:,([\d.]+))?\)/);
-    px[o] = +m[1]; px[o + 1] = +m[2]; px[o + 2] = +m[3];
-    px[o + 3] = Math.round((m[4] === undefined ? 1 : +m[4]) * 255);
+    const [r, g, b, a] = cssToRgba(lv.css);
+    px[o] = r; px[o + 1] = g; px[o + 2] = b; px[o + 3] = a;
   };
   for (let r = 0; r < gh; r++) {
     const row = grid[r];
@@ -445,10 +458,9 @@ function paintCostCanvas(grid, gw, gh, secGrid) {
       for (let c = 0; c < gw; c++) {
         const css = bandCss[row[c] >= 3 ? 3 : row[c]];
         if (!css) continue;
-        const m = css.match(/rgba?\((\d+),(\d+),(\d+)(?:,([\d.]+))?\)/);
+        const [rr, gg, bb, aa] = cssToRgba(css);
         const o = (r * gw + c) * 4;
-        px[o] = +m[1]; px[o + 1] = +m[2]; px[o + 2] = +m[3];
-        px[o + 3] = Math.round((m[4] === undefined ? 1 : +m[4]) * 255);
+        px[o] = rr; px[o + 1] = gg; px[o + 2] = bb; px[o + 3] = aa;
       }
     }
   }
@@ -560,8 +572,7 @@ function renderCostGridOverlay() {
   // coords, identical to grid_to_board either way.
   if (sec?.terminals?.length && secLayer) {
     const fcuIdx = sec.layers.findIndex(l => l.layer === "F.Cu");
-    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    g.classList.add("cost-grid-overlay", "overlay-none");
+    const g = svgEl("g", { class: "cost-grid-overlay overlay-none" });
     for (const t of sec.terminals) {
       if (t.layer !== fcuIdx) continue;
       let cx, cy;
@@ -573,17 +584,10 @@ function renderCostGridOverlay() {
         cx = ox + (t.dc + 0.5) * cellMm;
         cy = oy + (t.dr + 0.5) * cellMm;
       }
-      const cEl = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      cEl.setAttribute("cx", cx);
-      cEl.setAttribute("cy", cy);
-      cEl.setAttribute("r", 0.6);
-      cEl.setAttribute("fill", "none");
-      cEl.setAttribute("stroke", t.sealed ? "#ff2222" : "#22ff44");
-      cEl.setAttribute("stroke-width", "0.25");
-      const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-      title.textContent = `term ${t.idx}: own-cell ${t.own_cell}${t.sealed ? " SEALED" : ""}`;
-      cEl.appendChild(title);
-      g.appendChild(cEl);
+      g.appendChild(terminalDot(cx, cy, {
+        stroke: t.sealed ? "#ff2222" : "#22ff44",
+        title: `term ${t.idx}: own-cell ${t.own_cell}${t.sealed ? " SEALED" : ""}`,
+      }));
     }
     svg.appendChild(g);
   }
