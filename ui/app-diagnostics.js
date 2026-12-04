@@ -3,7 +3,7 @@
 
 on("gnd-islands-btn", "click", fetchGndIslands);
 
-// GND pour continuity overlay (Phase 1 diagnostics): bbox per island,
+// GND pour continuity overlay (diagnostics): bbox per island,
 // red dashed = dead (no pad/via connection, cf. KiCad isolated-fill DRC).
 let gndIslandsData = null;
 let gndIslandsVisible = false;
@@ -195,7 +195,7 @@ on("impedance-btn", "click", fetchImpedance);
 on("inlets-save-btn", "click", saveInlets);
 on("inlets-clear-btn", "click", clearGndInlet);
 
-// ---- Bridges: mated inter-panel pairs (pick two pins + link) ----
+// Bridges: mated inter-panel pairs (pick two pins + link)
 let bridgePick = null; // 'a' | 'b' | null
 function setBridgePick(which) {
   bridgePick = (bridgePick === which) ? null : which;
@@ -205,7 +205,7 @@ function setBridgePick(which) {
   if (pa) pa.textContent = bridgePick === "a" ? "Picking…" : "Pick A";
   if (pb) pb.textContent = bridgePick === "b" ? "Picking…" : "Pick B";
 }
-// ---- Inlet picking: click a pad on the board to fill an inlet row ----
+// Inlet picking: click a pad on the board to fill an inlet row
 let inletPick = null; // 'gnd' | 'pwr' | null
 function setInletPick(which) {
   inletPick = (which === null || inletPick === which) ? null : which;

@@ -314,10 +314,8 @@ def _compute_total_force(
     one-sided so a decoupling cap is pulled toward its target without
     dragging the target (often a large anchored part) into the cap.
     """
-    # ------------------------------------------------------------------
     # Repulsion: all-pairs Coulomb k/d^2 in SI (d in meters).
     # Geometry arrays stay millimeter-native; only the law converts.
-    # ------------------------------------------------------------------
     _charged_arr: Optional[np.ndarray] = None
     _p2f_arr: Optional[np.ndarray] = None
     if ctx is not None:
@@ -339,9 +337,7 @@ def _compute_total_force(
         _p2f_arr,
     )
 
-    # ------------------------------------------------------------------
     # Attraction: constant-magnitude pull along net edges (newtons).
-    # ------------------------------------------------------------------
     attraction = np.zeros((n_pads, 2), dtype=np.float64)
     if has_net_edges:
         diff_edge = pos[dst_idx] - pos[src_idx]
@@ -360,9 +356,7 @@ def _compute_total_force(
             np.add.at(attraction, src_idx[src_mask], force_vec_edge[src_mask])
             np.add.at(attraction, dst_idx[dst_mask], -force_vec_edge[dst_mask])
 
-    # ------------------------------------------------------------------
     # Ghost attraction: centroid-to-centroid springs from ghost to target.
-    # ------------------------------------------------------------------
     ghost_attr_force = np.zeros((n_pads, 2), dtype=np.float64)
     if ghost_attractions:
         for ghost_anchor, target_pad_indices, ka_attr in ghost_attractions:
@@ -379,11 +373,9 @@ def _compute_total_force(
                 for pad_idx in target_pad_indices:
                     ghost_attr_force[pad_idx] += force_per_pad
 
-    # ------------------------------------------------------------------
     # Alignment: orientation-consensus couples + weak position hold
     # (Tidy regime). Zero net torque-free force when off; wall law below
     # vets every rotation the same iteration it happens.
-    # ------------------------------------------------------------------
     align_active = (
         (params.align_angle_k_N > 0.0 or params.align_pos_k_N_m > 0.0)
         and align_targets is not None
@@ -409,9 +401,7 @@ def _compute_total_force(
     poly_force = np.zeros((n_pads_local, 2), dtype=np.float64)
     tangential_force = np.zeros((n_pads_local, 2), dtype=np.float64)
 
-    # ------------------------------------------------------------------
     # Polygon-based courtyard collision from cached shapes.
-    # ------------------------------------------------------------------
     if ctx is not None:
         fp_uuids = ctx.fp_uuids
         fp_local_to_rows = ctx.fp_local_to_rows

@@ -265,7 +265,7 @@ def point_in_label_ellipse(
     The ellipse is centered on the parent-carried ``anchor`` with semi-axes
     ``radii_mm`` along the parent's local axes (which sit at
     ``angle_deg`` in board frame, footprint convention). Scalar radii mean
-    the old disc. Never raises: malformed input reads as outside.
+    a disc. Never raises: malformed input reads as outside.
     """
     try:
         ex, ey = _split_radii(radii_mm)

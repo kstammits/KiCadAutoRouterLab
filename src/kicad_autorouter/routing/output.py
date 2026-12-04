@@ -135,7 +135,7 @@ def routes_to_tracks_vias(
                     net_name=net_name,
                 ))
 
-            # Copper: fitted pieces when present, else legacy chords.
+            # Copper: fitted pieces when present, else chords.
             if use_fitted and fitted[bi]:
                 for p in fitted[bi]:
                     if p[0] == "via":

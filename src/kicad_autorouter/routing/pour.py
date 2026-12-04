@@ -448,7 +448,7 @@ def severance_cost(
     clearance_mm: float,
     weight: float,
 ) -> np.ndarray:
-    """Soft routing penalty for tracks that would sever a pour (Phase 3).
+    """Soft routing penalty for tracks that would sever a pour.
 
     Returns an ``(n_layers, H, W)`` int16 grid (same shape as the fanout
     secondary) with ``weight * (1 - corridor/threshold)`` where the copper

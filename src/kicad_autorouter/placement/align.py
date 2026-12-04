@@ -1,9 +1,7 @@
 """In-dynamics Manhattan snap for the Tidy regime.
 
-Replaces the old geometric tidy post-pass: instead of rotating parts after
-the dynamics (and fighting the next run), orientation snap runs *inside*
-the simulation as pad-force couples, so the wall law vets every rotation
-the same iteration it happens. Legality is enforced by construction, not by
+Orientation snap runs *inside* the simulation as pad-force couples, so
+the wall law vets every rotation the same iteration it happens. Legality is enforced by construction, not by
 a post-hoc gate.
 
 - Snap is to compass modes: pad-pair axes are inherently 180-degree-
@@ -28,10 +26,9 @@ a post-hoc gate.
 - Locked and ghost bodies are context (alignment references) but never
   receive alignment forces. Ghosts are not references either: fixed walls
   carry no orientation opinion.
-- Torque is constant-magnitude (like attraction): proportional torque
-  stalls under viscous damping — terminal drift F*dt/c falls below the
-  convergence epsilon while the error is still large. The deadband is the
-  off-switch, so motion runs at a steady rate until the error is inside it.
+- Torque is constant-magnitude (proportional torque stalls under viscous
+  damping — see docs/si_force_laws.md). The deadband is the off-switch,
+  so motion runs at a steady rate until the error is inside it.
 
 Conventions: positions are millimeter-native like the rest of the solver.
 """
@@ -321,7 +318,7 @@ def apply_align_forces(
     is enforced every step: once the live error is inside half the
     deadband the couple cuts out, so a fast part cannot overshoot the mode
     between recomputes and start mode-hopping (``deadband_deg=0`` keeps the
-    legacy always-on-until-zero behavior). Position hold is a net spring
+    always-on-until-zero behavior). Position hold is a net spring
     toward the recompute anchor, spread evenly over the footprint's pads.
     Row-engaged parts carry a row baseline/pitch target in place of the
     leash anchor (merged by the caller), so the same spring does the
@@ -350,14 +347,14 @@ def apply_align_forces(
                     # (K − target) lands the package on target. K drops out
                     # via the committed pose: K = ref_pair + committed.
                     # For symmetric 2-pad parts K ≡ −target (mod 180) and
-                    # this reduces to the legacy pair-axis error exactly.
+                    # this reduces to the pair-axis error exactly.
                     # Without a committed readout (unit callers) fall back
-                    # to the legacy pair-axis error directly.
+                    # to the pair-axis error directly.
                     pair_target = (ref_axes[li][2] + committed_angles[li]
                                    - float(target_angle))
                     err = _wrap90(pair_target - cur)
                 else:
-                    # No committed readout (unit callers): legacy pair-axis
+                    # No committed readout (unit callers): pair-axis
                     # error, identical for 2-pad parts.
                     err = _wrap90(float(target_angle) - cur)
                 release = 0.5 * deadband_deg if deadband_deg > 0.0 else 0.0
@@ -385,7 +382,7 @@ def apply_align_forces(
     return out
 
 
-# Row hold (Tidy phase 2): shared baselines + even pitch, in-dynamics.
+# Row hold: shared baselines + even pitch, in-dynamics.
 #
 # Detection runs per recompute over movable non-ghost footprints:
 # - angled parts must sit within the deadband of a compass mode, and all

@@ -84,9 +84,7 @@ def handle_post(path, qs, body, handler):
     return None
 
 
-# --------------------------------------------------------------------------- #
 # GET /api/nets
-# --------------------------------------------------------------------------- #
 
 def _mst_length_mm(points) -> float:
     """Euclidean MST total over ``[(x_mm, y_mm)]`` (Prim's, O(n^2)).
@@ -302,9 +300,7 @@ def _handle_terminals(qs):
     return 200, body, "application/json"
 
 
-# --------------------------------------------------------------------------- #
 # POST /api/nets/protected
-# --------------------------------------------------------------------------- #
 
 def _handle_protected_post(body):
     try:
@@ -328,9 +324,7 @@ def _handle_protected_post(body):
     }).encode(), "application/json"
 
 
-# --------------------------------------------------------------------------- #
 # POST /api/nets/power
-# --------------------------------------------------------------------------- #
 
 def _handle_power_post(body):
     try:
@@ -347,9 +341,7 @@ def _handle_power_post(body):
     }).encode(), "application/json"
 
 
-# --------------------------------------------------------------------------- #
 # POST /api/nets/inlets
-# --------------------------------------------------------------------------- #
 
 def _handle_inlets_post(body):
     model, _, _, _, _, _ = STATE.snapshot

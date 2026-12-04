@@ -441,7 +441,7 @@ def polish_routes(
         # The route's wire field can stand still while a refit lengthens
         # the emitted copper (s2j5nt J2 +36% at identical wire_mm), so
         # the adoption compares converted + measured copper, never the
-        # in-memory field. Falls back to the legacy field comparison
+        # in-memory field. Falls back to the field comparison
         # only when conversion fails.
         eb = _emitted_shape(net_name, current, routing_grid, width_map,
                             params)
@@ -773,8 +773,8 @@ def _polish_one(
     # A candidate that drops a pad-hugging kink or a doubled-back exit
     # outranks roominess: the eye reads clean exits, not margins.
     # (No stub fired, or nothing beats the incoming copper, and selection
-    # is exactly the legacy roomiest rule — so a stub that only constrains
-    # the pull can never displace a better legacy candidate.)
+    # is exactly the roomiest rule — so a stub that only constrains
+    # the pull can never displace a better candidate.)
     pool = band
     if _fanout:
         try:

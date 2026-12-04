@@ -68,8 +68,7 @@ def proposal_to_json(proposal, include_frames=True) -> dict:
     }
     frames = getattr(proposal, "frames", None) or []
     if include_frames and frames:
-        # Frames pack (dx, dy, da, ldx, ldy); tolerate 3-tuples from
-        # footprint-only history.
+        # Frames pack (dx, dy, da, ldx, ldy); tolerate 3-tuples.
         def _fr_json(fr):
             o = {}
             for u, d in fr.items():

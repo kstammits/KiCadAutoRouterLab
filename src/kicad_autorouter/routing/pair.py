@@ -1,9 +1,5 @@
-"""Shared route-measurement helpers (kept for lift's verdict).
-
-The pair-joiner stage (uniform-pitch span seating) was excised
-2026-11-24: flat zero on all four full-net boards. What remains are
-the measurement helpers other stages import — coordinate conversion
-and never-stale candidate wire length.
+"""Shared route-measurement helpers: coordinate conversion and
+never-stale candidate wire length.
 """
 
 from __future__ import annotations

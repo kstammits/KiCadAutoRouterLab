@@ -1,41 +1,8 @@
 from __future__ import annotations
-"""Shove reconnect: gap repair + retry (split from shove.py)."""
-"""Local shove: evict-split-restore retry for walled nets.
+"""Local shove: reconnect severed victims across gaps (Tier-2).
 
-Recovery layer (with ``retry``): sever-and-restore retries that run
-*around* the engine core, never inside it — this module may import
-``pipeline``, ``route_raw`` and ``output``, but nothing under
-``routing.*`` may import it back. Callers enter through
-``retry_failed_with_shove`` / ``retry_failed_with_signal_shove``
-(usually via ``retry.route_with_retry``); outcomes ride ``ShoveReport``.
-
-Sequential routing can wall a later net behind rail copper committed by
-an earlier stage. Global eviction would destroy that committed mesh,
-and reordering only moves the blockage (tube116: R28 / R31 / C2OutCV /
-C2OutCVLED fail on a fresh grid with rails present, yet route once the
-copper around their pins is lifted).
-
-This module implements the scoped version: for one failed net, blocker
-copper strictly inside per-pin boxes is cleared from scratch
-model+tree copies (tracks are *split* at the box boundary so
-outside-box copper — and its connectivity — survives untouched), the
-net is routed alone, and cleared copper that still clears the new
-copper is restored. Either the net routes with prior connectivity no
-worse than before, or the net is fully rolled back and the board is
-untouched.
-
-GND shove (``retry_failed_with_shove``) evicts ground copper only,
-tolerates partial restore under the GND pad-components fracture gate,
-and bridges residual GND cuts with one gap flight before giving up
-(same flight machinery as Tier-2, arbitrated by the same gate).
-Signal shove (``retry_failed_with_signal_shove``) additionally severs
-routed non-protected signal blockers and either restores every
-*victim* piece bit-identical (Tier-1; GND leftovers stay under the
-fracture gate) or reconnects severed victims across their gaps
-(Tier-2 gap flights; coverage-gated) — else the attempt rolls back.
-Power/rails/protected nets are never victims. True
-mid-route push-and-shove (displacing live tracks under a violation cost
-model) stays parked per docs/roadmap.md.
+See ``shove_evict.py`` for the evict-split-restore contract and layering
+rules; this module owns the gap-flight reconnect path and its retries.
 """
 
 

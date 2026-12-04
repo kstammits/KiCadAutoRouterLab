@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Clean local scratch + regenerable outputs (all gitignored, server recreates).
 # Usage: scripts/clean.sh [--all]
-#   default : dated test/plan boards, DRC reports, demo outputs, python/pytest
+#   default : dated test/plan boards, DRC reports + hashed drc_<hash> probe
+#             boards, demo outputs, python/pytest
 #             caches, and Quarto's docs/_output + docs/.quarto caches.
 #   --all   : additionally wipes tmp/drc_current.* (server rewrites on next DRC
-#             run) and .mypy_cache.
+#             run) and .mypy_cache (already covered by default drc_* glob,
+#             kept for explicitness).
 
 set -euo pipefail
 
@@ -15,7 +17,9 @@ rm -f tmp/test_*.kicad_pcb tmp/test_*.kicad_prl \
       tmp/plan_*.kicad_pcb tmp/plan_*.kicad_prl \
       tmp/route_*.kicad_pcb tmp/route_*.kicad_prl \
       tmp/drc_report_*.json \
+      tmp/drc_*.kicad_pcb tmp/drc_*.kicad_prl tmp/drc_*.json \
       tmp/drc_sch_*.kicad_sch \
+      tmp/edgeprobe* \
       tmp/magnet_* tmp/tube111_testrender.svg \
       tmp/dccf_regress_200iter.* tmp/repro_dccf_regress.py
 

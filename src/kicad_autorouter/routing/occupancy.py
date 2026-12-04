@@ -183,43 +183,16 @@ def build_fanout_cost(
 ) -> np.ndarray:
     """Build the per-net secondary (fanout) cost grid for ``current_net``.
 
-    Returns a ``(n_layers, H, W)`` int16 grid of graded halos over
-    every *other* net's pads: ``THT_EXCLUSION`` on copper plus the routed
-    track half-width plus a half-diagonal raster guard (cell-center stamps
-    miss boundary cells), ``FANOUT_HALO_STEEP`` over the clearance + half-track margin,
-    ``FANOUT_HALO_OUTER`` for one further clearance-width ring plus
-    ``extra_margin_mm`` of steering push. The current net's own pads are
-    excluded so its terminals can still escape. All other cells are 0.
-
-    ``extra_margin_mm`` is steering-only (never DRC): it widens the soft
-    outer shoulder without touching the hard inner ring, so dense escapes
-    (e.g. between DIP pins) stay routable while the search prefers a wider
-    berth around foreign copper.
-
-    Soft halos are added to the entry cost (never to blockage), so they
-    steer around foreign copper without ever trapping a route. The
-    clearance margin pays a steep toll (``FANOUT_HALO_STEEP``, passable
-    below ``router.SECONDARY_BLOCKED``) instead of blocking, so A* may
-    squeeze through a tight thread when no alternative exists. Only
-    copper plus the routed track half-width (plus the raster guard)
-    carries ``THT_EXCLUSION`` (impassable): foreign tracks can never
-    touch another net's copper, but they may graze its
-    clearance halo at high cost (DRC remains the acceptance check).
-    Own-net exclusion still applies, so the owner connects and hops
-    for free.
-
-    Pads already joined to their net's pour (same-net copper fill under
-    the pad, e.g. a ground pad sitting in its plane) need no breakout
-    room — no trace must ever escape from them — so their steering
-    tolls are halved (``FANOUT_HALO_STEEP``/``FANOUT_HALO_OUTER`` only;
-    the hard core is untouched). Unpoured pads keep full halos.
-
-    Geometry follows the copper: ovals stamp oriented capsules (spine
-    along the major axis per ``pad.angle_deg``), rect-family pads stamp
-    the halo-inflated rect as a polygon (bounding-box exact), round pads
-    degenerate to discs — long slots no longer cast spherical shadows
-    sized by their length, and square pins no longer balloon into
-    capsules.
+    Returns a ``(n_layers, H, W)`` int16 grid of graded halos over every
+    *other* net's pads: ``THT_EXCLUSION`` (impassable) on copper plus the
+    routed track half-width, ``FANOUT_HALO_STEEP`` over the clearance
+    margin, ``FANOUT_HALO_OUTER`` one ring further. The current net's own
+    pads are excluded so its terminals can still escape; all other cells
+    are 0. Halos steer (added to entry cost, never blockage) except the
+    hard core; DRC remains the acceptance check. ``extra_margin_mm``
+    widens only the soft outer shoulder. Pads already joined to their
+    pour get halved steering tolls. Geometry follows the copper: ovals
+    stamp capsules, rects stamp polygons, rounds stamp discs.
     """
     n_layers = len(grid.layers)
     H, W = grid.height_cells, grid.width_cells

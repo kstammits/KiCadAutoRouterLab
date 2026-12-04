@@ -348,7 +348,6 @@ def fit_branch_arcs(
     return pieces
 
 
-# ---------------------------------------------------------------------------
 # Broad sweeps: one arc across a jagged window (short legs, long span).
 #
 # Single-corner `_corner_arc` fillets stay the degenerate case (a 2-edge
@@ -361,7 +360,6 @@ def fit_branch_arcs(
 # the identical `_arc_walkable` clearance gate applies, and surviving
 # window joints get their usual tangent fillets in a second pass
 # ("pass twice" to walk around corners).
-# ---------------------------------------------------------------------------
 
 # Maximum sweep flatness as a multiple of the window chord: arcs flatter
 # than this (subtended angle under ~2.3 deg) are straight lines for every
@@ -500,7 +498,7 @@ def collapse_noisy_windows(
                 mid0 = (i + j) // 2
                 # Mid family: the middle waypoint is one guess at the
                 # sweep's bow; neighbors bow differently through the same
-                # endpoints. Middle first (identical to the old single
+                # endpoints. Middle first (identical to a single
                 # try when it walks), then alternates — the first
                 # walkable wins, so this only ever ADDS adoptions, never
                 # changes one. A blocked middle bow no longer vetoes
@@ -675,7 +673,7 @@ def fit_branch_arcs_with_sweeps(
     single-corner tangent fillets in the same pass
     ("pass twice" to walk around corners). A 2-edge window is exactly the
     single-corner case, so isolated elbows fillet identically to
-    :func:`fit_branch_arcs` — the old pointy corners are subsumed, not
+    :func:`fit_branch_arcs` — pointy corners are subsumed, not
     regressed. Broad endpoints never fillet (no overlapping trims).
 
     ``end_leg_scale`` in (0, 1] relaxes the leg floor for endpoint-adjacent

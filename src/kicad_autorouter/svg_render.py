@@ -854,7 +854,7 @@ def _forces_overlay(model: BoardModel, proposal: PlacementProposal,
     the pushing.
     Lengths use a log scale normalized to the largest visible magnitude —
     raw forces span orders of magnitude (e.g. repulsion ~3 vs courtyard
-    ~3800), which pegged the old linear scale at its cap for every part.
+    ~3800), which would peg a linear scale at its cap for every part.
     Causes under 1% of their footprint's strongest cause are hidden to cut
     clutter. Falls back to a single total-force arrow when the proposal
     carries no per-cause breakdown.
@@ -1050,34 +1050,10 @@ def render_board_svg(
 ) -> str:
     """Build the full SVG document for ``model`` (millimeter user units).
 
-    When ``proposal`` is given, footprints are drawn at their proposed
-    positions with ghost courtyards and displacement arrows marking where
-    they came from.
-
-    Board coordinates (Y-up) are used directly as SVG coordinates (Y-down),
-    matching pcbnew's display orientation (Y+ down on screen).
-
-    Args:
-        model: Board model to render.
-        title: Optional title for the SVG.
-        proposal: Optional placement proposal for overlay.
-        pinned_uuids: Set of footprint UUIDs pinned by user (excluded from movement).
-        selected_uuids: Set of footprint UUIDs currently selected (for move).
-        show_forces: If True, draw force vectors on footprints.
-        drc_violations: Optional list of DRC violation dicts for overlay.
-        drc_ignored_types: Optional set of violation types to ignore in overlay.
-        drc_stale: If True, the violations are from an older board version; draw dimmed.
-        include_force_markers: If True, include force marker definitions (arrowheads)
-            even when show_forces=False. Needed when motion frames exist so the
-            client can draw force vectors client-side with proper markers.
-        extra_power_nets: user-marked power membership (rail colors, rail
-            pad labels, decap halos follow it).
-        show_fills: draw KiCad's cached ``filled_polygon`` islands inside
-            each zone (stale after edits; use --refill-zones to refresh).
-        color_mode: ``"net"`` (default) colors copper per net; ``"layer"``
-            colors tracks/arcs/vias/pads solid by copper layer for front/rear
-            (and inner) distinction in routing mode. Net identity is preserved
-            via ``data-net`` / ``<title>`` in both modes.
+    With ``proposal``, footprints draw at proposed positions with ghost
+    courtyards and displacement arrows. Board Y-up maps directly to SVG
+    Y-down (pcbnew orientation). See the signature for overlay options
+    (title, pins, forces, DRC overlay, fills, color mode).
     """
     colors = net_colors(model, extra_power_nets)
     moved = bool(proposal is not None and proposal.deltas)

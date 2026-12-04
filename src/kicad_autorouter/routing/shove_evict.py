@@ -1,5 +1,4 @@
 from __future__ import annotations
-"""Shove eviction: boxes, clearance, restore (split from shove.py)."""
 """Local shove: evict-split-restore retry for walled nets.
 
 Recovery layer (with ``retry``): sever-and-restore retries that run
@@ -11,9 +10,7 @@ Recovery layer (with ``retry``): sever-and-restore retries that run
 
 Sequential routing can wall a later net behind rail copper committed by
 an earlier stage. Global eviction would destroy that committed mesh,
-and reordering only moves the blockage (tube116: R28 / R31 / C2OutCV /
-C2OutCVLED fail on a fresh grid with rails present, yet route once the
-copper around their pins is lifted).
+and reordering only moves the blockage.
 
 This module implements the scoped version: for one failed net, blocker
 copper strictly inside per-pin boxes is cleared from scratch
@@ -35,7 +32,7 @@ fracture gate) or reconnects severed victims across their gaps
 (Tier-2 gap flights; coverage-gated) — else the attempt rolls back.
 Power/rails/protected nets are never victims. True
 mid-route push-and-shove (displacing live tracks under a violation cost
-model) stays parked per docs/roadmap.md.
+model) is not implemented.
 """
 
 

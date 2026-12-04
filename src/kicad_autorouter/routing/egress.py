@@ -323,7 +323,7 @@ def rank_exits_for_egress(all_results, model: BoardModel,
                 p0_mm = branch_mm[end]
                 if route is None:
                     # Too little same-layer route to establish a direction:
-                    # keep the old broadside tiebreak rather than guessing.
+                    # keep the broadside tiebreak rather than guessing.
                     target, source = axis, "broadside-tiebreak"
                 else:
                     target, source = _relevant_exit_dir(pad, route, p0_mm)

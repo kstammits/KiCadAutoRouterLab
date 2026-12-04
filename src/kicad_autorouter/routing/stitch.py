@@ -1,4 +1,4 @@
-"""Automatic GND continuity repair (Phase 2): stitching vias + bridge tracks.
+"""Automatic GND continuity repair: stitching vias + bridge tracks.
 
 Two mechanisms, both region-aware (tube111-style panels share one file
 but are separate boards — copper must never join across regions):

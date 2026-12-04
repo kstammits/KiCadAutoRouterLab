@@ -139,36 +139,14 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
     """String-pull a successful route before corridor reservation.
 
     Smoothing runs against the pre-route grid (which must NOT yet contain
-    this path's own corridor) so shortcuts are clearance-checked against
-    real obstacles. Each MST branch is smoothed independently (branch
-    endpoints are terminals, so no spoke can be skipped and no teleport
-    segment is ever created); via nodes/layers and ``pinned`` terminals
-    are preserved by ``smooth_grid_path``. Returns a result with smoothed
-    branches, rebuilt union path, and recomputed wire length.
-
-    With ``fit_arcs``, the pull-string also ranks chords by admitted
-    fillet radius and each smoothed run is filleted in place (single
-    clearance gate, where the runs live); fitted arc chains ride on
-    ``result.arc_pieces`` for arc-aware reservation/emission. Topology
-    stays the smoother's job — arcs only round corners, never move them.
-
-    ``keep_min_radius_mm > 0`` additionally spares open corners admitting
-    at least that fillet radius from the pull-string (same gate the
-    fitter uses, so kept corners always become arcs). Staircases keep
-    collapsing — only corners with roomy legs survive. ``0`` keeps legacy
-    shortcut-everything smoothing.
-
-    The shortcut footprint covers ``corridor - 1`` (track copper only).
-    Clearance lives in the stamped corridors on the cost grid, so the
-    feeler must not add it again — counting clearance on both sides
-    strands the pull in channels that are legally walkable (the same
-    single-count rule the hard exclusion already uses: its disc bakes
-    pad copper + clearance + track half-width, so it is tested with
-    the copper half-width). Penalized cells (other nets' pad rings,
-    edge keepout) block shortcuts except inside ``soft_mask`` (this
-    net's own pads). ``blocked_mask`` is
-    the per-net hard exclusion (foreign-THT rings): shortcuts may never
-    cross it, with no soft exemption. The cost grid keeps the full halo.
+    this path's own corridor). Each MST branch is smoothed independently;
+    via nodes/layers and ``pinned`` terminals are preserved. With
+    ``fit_arcs``, the pull-string also ranks chords by admitted fillet
+    radius and fillets in place. ``keep_min_radius_mm > 0`` spares open
+    corners admitting at least that radius. The shortcut footprint covers
+    ``corridor - 1`` (track copper only — clearance is single-counted).
+    Penalized cells block shortcuts except inside ``soft_mask`` (own
+    pads); ``blocked_mask`` (foreign-THT rings) is never crossed.
     """
     corridor_radius = max(0, corridor - 1)
     hard_radius = max(0, corridor - 1)

@@ -78,8 +78,7 @@ Rules of thumb: placement costs ~N^1.2–1.5 per iteration — estimate per-iter
 > default flow (placement ~30 s + route + shape-finishing in reflow →
 > viajog → polish → lift → trim order) runs a few minutes on these
 > boards — roughly 3½ min for tube111, 5½ for DCCF at 0.1 mm.
-> (Span-tent mode was removed; lift is joints-only and runs last so
-> its smoothing ships.)
+> (Lift is joints-only and runs last so its smoothing ships.)
 
 ---
 

@@ -186,7 +186,7 @@ def _mark_zone(cost_grid: np.ndarray, grid, zone):
     KiCad refills around them with the zone clearance. Hard-blocking
     pours made any pad inside a pour unroutable (escape steps refused)
     and denied the router the crossing it needs; the pour-severance
-    secondary (Phase 3) steers tracks toward wide corridors instead,
+    secondary steers tracks toward wide corridors instead,
     and auto-stitching repairs residual fragments. ``_fill_polygon``
     takes the max, so pad HIGH_COST and track BLOCKED cells survive.
     """

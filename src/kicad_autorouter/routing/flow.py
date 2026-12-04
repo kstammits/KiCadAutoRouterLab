@@ -1,9 +1,7 @@
 """Product flow: one route -> polish -> write pipeline for every caller.
 
-The GUI server and the headless scripts used to each re-implement the
-post-route tail (grid rebuild over final copper, auto-polish, polish
-writeback). This module is the single shared implementation: the server
-route jobs, the Polish button, ``scripts/route_board.py``, and the
+The single shared post-route tail (grid rebuild over final copper,
+auto-polish, polish writeback): the server route jobs, the Polish button, ``scripts/route_board.py``, and the
 sweep/benchmark harnesses all run this code, so headless and GUI results
 cannot drift.
 
@@ -622,9 +620,9 @@ def run_product_flow(
         info["polish_report"] = None
         info["polish_changed"] = []
     # Stage L runs after polish, on polished copper: lift's smoothing
-    # used to be unpicked by the polish stage running after it. Same
-    # gate as the old finishing stack (lift_max_joints), independent of
-    # the polish gate, so polish=False still lifts like before.
+    # is preserved (polish no longer runs after it). Same
+    # gate as the finishing stack (lift_max_joints), independent of
+    # the polish gate, so polish=False still lifts.
     _lifted_nets: List[str] = []
     if (int(getattr(params, "lift_max_joints", 0) or 0) > 0
             and result is not None

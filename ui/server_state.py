@@ -311,7 +311,7 @@ class BoardState:
             self.selection_version += 1
             return self.selection_version
 
-    # ==================== Protected Nets & Routing State ====================
+    # Protected Nets & Routing State
 
     def get_protected_nets(self) -> set[str]:
         """Return copy of protected nets set."""
@@ -373,7 +373,7 @@ class BoardState:
             self.version += 1
             return self.version
 
-    # ==================== Board mode ====================
+    # Board mode
 
     def set_mode(self, mode: str) -> None:
         """Store a validated board mode (no version bump: derived UI state)."""

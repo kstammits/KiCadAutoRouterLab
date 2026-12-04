@@ -243,31 +243,13 @@ def fitted_pieces_violate(
         arc_pieces: per-branch fitted piece tuples (``seg``/``arc``/``via``).
         blocked_mask: ``(n_layers, H, W)`` bool hard-exclusion grid.
         grid: RoutingGrid (origin + resolution for board-mm reporting).
-        timings: optional dict accumulating ``smooth_verify_build_s``,
-            ``smooth_verify_segs`` and ``shared_fallbacks``.
-        share: None for the legacy per-mask index, else
-            ``(group_key, own_3d)``: ``group_key`` identifies one
-            (board, grid, halo-params, confinement) group whose un-carved
-            base mask is a superset of every net's mask, and ``own_3d``
-            is the calling net's own-cell ``(n_layers, H, W)`` bool
-            (``own_net_hard_cells``). The shared STRtree is built once
-            per group (from the first caller's ``mask | own``) and only
-            hits on cells the calling mask does not contain
-            (``own & ~mask``) are dropped — a cell holding both own and
-            foreign copper stays a violation. A per-call subset guard
-            falls back to the legacy index if the mask ever escapes
-            the shared base.
+        timings: optional dict accumulating build/segment counters.
+        share: None for a per-call index, else ``(group_key, own_3d)``
+            to reuse one shared STRtree per (board, grid, halo) group.
 
-    Empty list means clean.
-
-    When ``hit_cells`` is a list, every kept violating hit appends its
-    board-mm cell box ``(minx, miny, maxx, maxy, layer)`` — the tripped
-    cells' provenance for dust arbitration (endpoint-local vs
-    mid-route). Coordinates use the same (possibly windowed) origin as
-    the queries, so no window bookkeeping leaks to callers. With
-    ``full_scan`` set, arc tails keep verifying past the first trip
-    instead of breaking early: arbitration must see every tripped cell,
-    not just the first per arc.
+    Empty list means clean. When ``hit_cells`` is a list, every kept
+    violating hit appends its board-mm cell box for dust arbitration.
+    With ``full_scan`` set, arc tails keep verifying past the first trip.
     """
     ox, oy = grid.origin_mm
     res = grid.resolution_mm
@@ -362,7 +344,7 @@ def fitted_pieces_violate(
         return trees[layer]
 
     def shared_for(layer: int):
-        """Shared entry for one layer, or None to use the legacy index."""
+        """Shared entry for one layer, or None for the per-call index."""
         if layer in shared_entries:
             return shared_entries[layer]
         if share is None or not (0 <= layer < n_layers):

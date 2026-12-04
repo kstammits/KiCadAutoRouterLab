@@ -507,14 +507,14 @@ class SingleNetRouter:
                 cstats["subsequent_exp"] = result.expansions
                 return result.success
 
-            # Phase 1: terminal tree alone — neighbors join neighbors, so a
+            # First pass: terminal tree alone — neighbors join neighbors, so a
             # search cannot wander past an adjacent pin to distant copper.
             if not ladder(term_goal, "term", include_full=seed_goal is None):
                 if seed_goal is None:
                     pair_cstats.append(cstats)
                     return result.success, result.path, result.cost
-                # Phase 2: allow termination on kept copper (the old
-                # behavior) — for joins the new tree cannot make alone.
+                # Second pass: allow termination on kept copper — for joins
+                # the new tree cannot make alone.
                 combined = (seed_goal if term_goal is None
                             else (term_goal | seed_goal))
                 ladder(combined, "seed", include_full=True)
@@ -1066,8 +1066,7 @@ class SingleNetRouter:
         )
         # Goal-layer-first roots: exact ties break toward the layer the
         # search is trying to reach, so a twin THT start does not spend
-        # a 5mm via to win a tie its own layer could have walked for
-        # free (the old layer-0-first order handed every tie to red).
+        # a 5mm via to win a tie its own layer could have walked for free.
         # Order never overrides f: a genuinely cheaper off-layer route
         # still wins by arriving with the lower total.
         for _rc, _rr, _rl in sorted(_roots, key=lambda t: (t[2] != gl, t[2])):
@@ -1273,7 +1272,6 @@ class SingleNetRouter:
         return base
 
 
-# ---------------------------------------------------------------------------
 # Pair ordering for multi-terminal nets: Kruskal by Manhattan proximity.
 #
 # Eager MST ran A* on all ``n*(n-1)/2`` terminal pairs, then kept ``n-1``.
@@ -1283,12 +1281,6 @@ class SingleNetRouter:
 # pair is simply skipped; later pairs bridge the remaining components.
 
 
-
-
-
-
-
-# ---------------------------------------------------------------------------
 # Search windows: bound each A* run to a sub-rectangle of the board.
 #
 # A long 2-pad net (e.g. VIN across 20cm of DCCF) otherwise floods the full
@@ -1298,18 +1290,6 @@ class SingleNetRouter:
 # grown on failure with a full-board fallback so routability never regresses.
 
 
-
-
-
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
 # Precomputed via-landing mask: hoist the clearance scan out of A*.
 #
 # ``SingleNetRouter._via_landing_blocked`` scanned a ``radius``-disc on every
@@ -1321,15 +1301,3 @@ class SingleNetRouter:
 #
 # Returns ``(H, W)`` bool where True = via landing allowed (before the
 # THT-free / via-block checks the search still applies per cell).
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Net scheduling and rip-up management for multi-net routing.
-
-
-

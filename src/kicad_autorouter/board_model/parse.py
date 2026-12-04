@@ -494,9 +494,9 @@ def _zone_layers(zone_node: SExpr) -> Tuple[str, ...]:
     """Layer names of a zone: plural ``(layers …)`` or singular ``(layer …)``.
 
     KiCad writes single-layer zones (e.g. tube111's GND pours) with the
-    singular form; the old parser read only the plural and silently
-    dropped every such zone's layers (which in turn disabled ground
-    stitching's same-layer pairing downstream).
+    singular form; reading only the plural silently drops every such
+    zone's layers (which in turn disabled ground stitching's same-layer
+    pairing downstream).
     """
     layers_node = zone_node.find("layers")
     if layers_node is not None:

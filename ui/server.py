@@ -189,11 +189,9 @@ def save_routing_params(params: RoutingParams) -> None:
     _write_params_file(existing)
 
 
-# ---------------------------------------------------------------------------
 # Handler modules are imported *after* the shared helpers above so their
 # ``from ui.server import STATE, load_params, ...`` (etc.) resolve to this
 # single module instance without re-executing it.
-# ---------------------------------------------------------------------------
 from ui.handlers import board as _board  # noqa: E402
 from ui.handlers import nets as _nets  # noqa: E402
 from ui.handlers import placement as _placement  # noqa: E402

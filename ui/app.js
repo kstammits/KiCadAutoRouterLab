@@ -58,7 +58,7 @@ on("docs-tab-btn", "click", () => {
   loadDocsList();
 });
 
-// ---- Docs tab: curated markdown served by /api/docs/* (no new deps) ----
+// Docs tab: curated markdown served by /api/docs/* (no new deps)
 function escapeHtml(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }

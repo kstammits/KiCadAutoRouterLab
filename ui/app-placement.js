@@ -1064,7 +1064,7 @@ on("fp-select-all", "change", e => {
 
 on("refresh-forces-btn", "click", refreshForces);
 
-// ==================== Manual nudge (selected parts, 1mm) ====================
+// Manual nudge (selected parts, 1mm)
 // Shifts the placement selection via POST /api/placement/nudge (same
 // dual-write + rip-up + undo semantics as Accept). Ghosts are never in
 // selectedUuids (see selectGhost), so they can't be nudged from here.
@@ -1100,7 +1100,7 @@ for (const [id, da] of [["nudge-ccw", 15], ["nudge-cw", -15]]) {
   });
 }
 
-// ==================== Ghost management ====================
+// Ghost management
 // Ghost selection is client-side only (selectedGhostUuid): ghosts are fixed
 // anchors, never part of the placement selection that Step/Run/Accept use.
 
@@ -1309,8 +1309,8 @@ on("ghost-kind", "change", e => {
 //
 // UX STAGE 1 — estimate-first: the POST is synchronous, so we show a
 // pre-flight estimate + an elapsed ticker + a client-side timeout backstop.
-// Full-board ms/iter ≈ 6 + 0.2*N (N = movable non-ghost footprints, from
-// docs/benchmarks/placement_2026-11-18_r2.json at 1000 iters: tube111 N=69
+// Full-board ms/iter ≈ 6 + 0.2*N (N = movable non-ghost footprints,
+// calibrated Nov 2026, history in git log, at 1000 iters: tube111 N=69
 // ~16-20ms/iter, DCCF N=54 ~22ms, holes N=42 ~15ms; vec/kernel variants
 // spread ±20% with physics changes), scaled by the moved fraction.
 // Order-of-magnitude only — real boards deviate with courtyard
@@ -1335,7 +1335,7 @@ function fmtDuration(ms) {
   return `≈${Math.floor(s / 60)}min${s % 60 ? ` ${s % 60}s` : ""}`;
 }
 
-// ---- Motion player: scrub + slow playback of downsampled trajectory frames ----
+// Motion player: scrub + slow playback of downsampled trajectory frames
 // Frames are (dx, dy, da) deltas vs the committed board positions the SVG is
 // drawn at, so each part animates via an in-place group transform — no SVG
 // re-fetch per frame. Playback is deliberately slow (max 4 fps): frames are
@@ -1471,7 +1471,7 @@ function applyMotionFrame(i) {
     const base = motion.basePos[uuid];
     if (!base) continue;
     // 5-tuples (dx, dy, da, ldx, ldy) carry the label slide around its
-    // parent-carried home; tolerate 3-tuples from footprint-only history.
+    // parent-carried home; tolerate 3-tuples.
     const [dx, dy, da, ldx = 0, ldy = 0] = d;
     if (!dx && !dy && !da) { g.removeAttribute("transform"); }
     else {
@@ -1839,7 +1839,7 @@ undoBtn?.addEventListener("click", async () => {
   }
 });
 
-// ==================== Board Mode Switch ====================
+// Board Mode Switch
 
 let boardMode = null;  // "two-layer" | "four-layer", from /api/state
 

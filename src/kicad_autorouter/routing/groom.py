@@ -2,45 +2,16 @@
 
 Not a stage: never called directly — :func:`flow.apply_polished` runs
 :func:`groom_routes` over its winners and commits through the same
-final-copper audit. Three mechanisms:
+final-copper audit. Three mechanisms: chord shortcut (drop a middle
+vertex whose chord is shorter), segment deletion (drop emitted chords
+whose removal disconnects nothing), and tee spoke (the one additive
+repair: grow a spoke into a grazed own pad). Every trial is vetted
+(pad-contact preservation, connectivity, margin floor, emission-exact
+adoption); the final-copper audit (:func:`verify.commit_shaped_copper`)
+reverts any net that splits or shorts. See ADRs 0006/0013/0016.
 
-1. **chord shortcut** — a middle vertex whose chord is strictly
-   shorter can go when any trigger holds: sub-cell nub (collinear
-   dust), near-180-degree doubleback, pad-adjacent entry jog, or a
-   deflection over 90 degrees that saves real wire (gratuitous bows).
-   The strict ``> 90`` keeps intentional 45/90-degree routing alone;
-   the gate (:func:`verify._touch_margin` floor plus the pad-contact
-   keep-guard) arbitrates every chord.
-2. **segment deletion** — drop any emitted chord whose removal changes
-   nothing, vetted per trial by (a) pad-contact preservation, (b) a
-   union-find connectivity check per board region (no new splits),
-   (c) track-graph continuity independent of pad copper (a trunk cut
-   inside a pad still ships an air gap), and (d) emission-exact
-   adoption (fewer tracks, or less exposed wire with total wire never
-   up). This subsumes buried stubs, pad re-entries, dead ends, T-spurs
-   and loop arcs: they are all special cases of "copper whose removal
-   disconnects nothing". Self-crossings are split into explicit shared
-   joints first so loop arcs become droppable chords; margin needs no
-   check (deleting copper can only raise the minimum clearance, never
-   lower it).
-3. **tee spoke** — the one additive repair: an own pad the trunk only
-   grazes (overlap below two track widths — a corner clip that reads
-   as a near-miss) grows a short spoke from the nearest trunk vertex
-   into the pad interior, turning the graze into an unmistakable tee
-   joint. Vetted per spoke by interior endpoint, short reach, no
-   overlap with existing copper, margin floor, and strictly improved
-   engagement; adoption caps total added wire per net.
-
-Safety is layered: per-drop vetting, a net-level pad-contact invariant,
-emission-exact adoption, and the final-copper audit backstop
-(:func:`verify.commit_shaped_copper`), which reverts any net whose new
-copper splits or shorts. Worst case a net keeps its incoming copper.
-
-Scope guards: layer-transition vertices are never deleted (via/barrel
-logic in ``output`` needs them); branches with fitted arc pieces are
-never touched (chord surgery cannot move arc anchors); vertices at
-own-via barrels are locked; shared joints are never dropped (but may
-anchor a spoke — that is what they are for).
+Scope guards: layer-transition vertices, fitted-arc branches, own-via
+barrels, and shared joints are never deleted.
 """
 
 from __future__ import annotations

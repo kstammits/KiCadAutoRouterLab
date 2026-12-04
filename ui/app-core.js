@@ -215,7 +215,7 @@ async function setInlets(body) {
   return postJSON("/api/nets/inlets", body);
 }
 
-// ---- SVG overlay + diagnostics-toggle scaffolds ----
+// SVG overlay + diagnostics-toggle scaffolds
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const OVERLAY_COLORS = { pass: "#2ea87a", attention: "#d9a13b", fail: "#e06c75" };

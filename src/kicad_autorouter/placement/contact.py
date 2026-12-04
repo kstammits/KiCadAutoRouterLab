@@ -63,8 +63,8 @@ def label_contact_force(
     ``tie_key`` breaks exact concentric ties antisymmetrically: when two
     coincident rects meet, the query whose key sorts first pushes +x and
     the other pushes -x, so identical labels separate instead of marching
-    off together. Bodies (non-``lab:`` keys) always take +1, matching the
-    historical behavior. ``None`` (unit-test callers) keeps +1 for all.
+    off together. Bodies (non-``lab:`` keys) always take +1.
+    ``None`` (unit-test callers) keeps +1 for all.
     """
     if label_poly is None or label_poly.is_empty:
         return (0.0, 0.0)
@@ -147,9 +147,7 @@ class ShapeType:
     POLYGON = "polygon"
 
 
-# ---------------------------------------------------------------------------
 # Shape classification
-# ---------------------------------------------------------------------------
 
 def _classify_rectangle(verts: np.ndarray) -> Optional[dict]:
     """Classify vertices as rectangle, return params or None."""
@@ -349,9 +347,7 @@ def _classify_approx_rectangle(poly: Polygon) -> Optional[dict]:
         return None
 
 
-# ---------------------------------------------------------------------------
 # SAT collision
-# ---------------------------------------------------------------------------
 
 def _sat_rect_rect(rect1: dict, rect2: dict) -> Tuple[bool, Tuple[float, float], float]:
     """SAT collision for two rectangles (pure Python).
@@ -504,9 +500,7 @@ def _analytical_collision(
     return None
 
 
-# ---------------------------------------------------------------------------
 # Contact force helpers
-# ---------------------------------------------------------------------------
 
 def _contact_weights(proj: np.ndarray) -> np.ndarray:
     """Per-pad share of one pair-push, from projection onto push direction.
@@ -527,9 +521,7 @@ def _contact_weights(proj: np.ndarray) -> np.ndarray:
     return w
 
 
-# ---------------------------------------------------------------------------
 # Wall laws
-# ---------------------------------------------------------------------------
 
 def _wall_mag(
     k_wall_N: float, s_mm: float, halo_mm: float, exponent: float = 1.0,
@@ -661,12 +653,7 @@ def board_wall_force(
     return (force_mag * ux, force_mag * uy)
 
 
-
-
-
-# ---------------------------------------------------------------------------
 # Pad copper geometry (per-layer, true shape)
-# ---------------------------------------------------------------------------
 
 def pad_copper_polygon(pad) -> Polygon:
     """Copper polygon of one pad in board coordinates (true shape, not a disc).
@@ -725,9 +712,7 @@ def pad_present_on_layer(pad, fp_layer: str, layer: str, copper_layers) -> bool:
     return layer == fp_layer
 
 
-# ---------------------------------------------------------------------------
 # Courtyard geometry
-# ---------------------------------------------------------------------------
 
 # Courtyard edges in real footprints are occasionally a few microns short of
 # meeting (KiCad writes segment endpoints independently). Polygonize needs an
@@ -1093,9 +1078,7 @@ def courtyard_is_degenerate(fp: Footprint) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------------
 # Board bounding box
-# ---------------------------------------------------------------------------
 
 def _board_bbox(model) -> Tuple[float, float, float, float]:
     """Compute board bounding box from Edge.Cuts."""

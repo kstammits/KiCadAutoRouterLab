@@ -43,7 +43,7 @@ def rotate_offset(cx: float, cy: float, cos_a: float, sin_a: float,
     """Rotate local offset ``(sx, sy)`` by ``(cos_a, sin_a)`` about ``(cx, cy)``.
 
     Shared by courtyard-pad rect construction in placement and obstacle
-    stamping in routing (previously duplicated one-line closures).
+    stamping in routing.
     """
     return (cx + sx * cos_a - sy * sin_a, cy + sx * sin_a + sy * cos_a)
 

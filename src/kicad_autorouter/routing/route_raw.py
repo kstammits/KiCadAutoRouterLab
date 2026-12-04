@@ -204,8 +204,8 @@ def route_raw(
     # corridor (per-net widths). So one-net-at-a-time callers (the chunked
     # UI) let later nets run slightly tighter to earlier copper than a
     # single batched call would (measured ~5% fewer tracks on 3 DCCF nets;
-    # routed/failed sets identical). Making rebuilds width-aware belongs
-    # with the GND-continuity work (docs/roadmap.md).
+    # routed/failed sets identical). Making rebuilds width-aware is future
+    # GND-continuity work.
     if obstacle_cache is not None:
         # Incremental re-raster: sync the cached base grid (static obstacles
         # + current copper) instead of rebuilding the full occupancy from

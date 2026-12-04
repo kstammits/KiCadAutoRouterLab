@@ -180,9 +180,7 @@ def handle_post(path, qs, body, handler):
     return None
 
 
-# --------------------------------------------------------------------------- #
 # Placement run / refine / forces
-# --------------------------------------------------------------------------- #
 
 def _require_json(body, handler):
     try:
@@ -310,9 +308,7 @@ def _handle_forces(path, qs, body, handler):
     return 200, json.dumps(payload).encode(), "application/json"
 
 
-# --------------------------------------------------------------------------- #
 # Nudge / pin / select
-# --------------------------------------------------------------------------- #
 
 def _handle_nudge(path, qs, body, handler):
     model, _, _, _, _, _ = STATE.snapshot
@@ -424,9 +420,7 @@ def _handle_clear_selection(path, qs, body, handler):
     }).encode(), "application/json"
 
 
-# --------------------------------------------------------------------------- #
 # Ghosts
-# --------------------------------------------------------------------------- #
 
 def _handle_ghost_create(path, qs, body, handler):
     model, _, _, _, _, _ = STATE.snapshot

@@ -1,7 +1,7 @@
 // app-routing.js — routing params panel, route/rip jobs, status lines.
 // Needs core (el/api/toast) at load; reads nets + viewer at runtime.
 
-// ==================== Routing Panel Logic ====================
+// Routing Panel Logic
 
 // Load routing params from server
 async function loadRoutingParams() {
@@ -252,9 +252,9 @@ let routeCurrentJobId = null;
 // Steiner searches (chunking off = fail fast). Effective pairs per net =
 // nChunks * c(c-1)/2 with c capped at the chunk size (upper bound on
 // terminals per flight).
-// Time fit from docs/benchmarks/routing_2026-11-18_r2.json (stitch on):
+// Time fit calibrated Nov 2026, history in git log (stitch on):
 // tube111 9 nets ~15.7s / 50 nets ~44.6s, DCCF 10 nets ~12.9s / 50 nets
-// ~47.3s — fixed ~7s (occupancy+grids) then ~0.8s/net. The r1 run was
+// ~47.3s — fixed ~7s (occupancy+grids) then ~0.8s/net. The earlier run was
 // slower (75s/57s full-board), so this is the fast side of the range.
 function estimateRoutingWork(netNames, params = {}) {
   // 0 = disabled: no chunk cap / no terminal cap (over-cap nets fail fast).

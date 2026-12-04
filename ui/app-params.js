@@ -281,31 +281,13 @@ async function loadParams(defaultsOnly = false) {
 }
 
 // Regime presets from docs/si_force_laws.md §3: no single ratio clusters
-// AND legalizes, so offer the calibrated starting points. dt_s, vmax,
-// friction ride along via the merge-POST even though they have no main-panel sliders.
-// Calibrated values (halo/ka sweep rounds 2026-11-16; history in git
-// log): Cluster 1mm halo; Legalize 0.5mm halo with attraction 0.004
-// with attraction 0.004 (best cross-stage compromise); Tidy shares the
-// 0.5mm halo (no distinct tidy optimum measured). wall_exponent=2.0 and
-// convergence_eps_m=2e-5 ride along via merge-POST. All three pin
-// cross_layer_pin_halo_m=0.7mm so a stale saved value cannot silently
-// diverge from calibration (far-side solder clearance is regime-independent).
-// Cluster/Legalize pin both align stiffnesses at 0 (off); Tidy is a calm
-// short polish pass: low attraction (no restructuring), firm walls,
-// 100x base friction (1e-4: freeze bar 2 mN — micro-chatter and limit
-// cycles freeze out while the align couple's rim-equivalent ~6 mN still
-// clears it), tangential assist OFF (polish must not surf squeezed
-// parts across the board — unjamming is Legalize's job, which keeps the
-// 0.15 default), plus weak orientation snap with a weak hold. Angle k
-// sits just above the viscous stall floor (~2.4 mN at legalize damping);
-// the mode-agreement gate (half the neighbors must already sit near the
-// mode) keeps lone parts from straightening against their thread
-// mid-churn. Row hold reuses the leash spring with frozen baseline/pitch
-// anchors (median edge, median pitch, deadband-gated, released past the
-// radius). Short budget: angles converge in ~60-100 iterations; longer
-// runs just churn positions.
-// Halo/ka set by the 2026-11-16 sweep rounds; wall_k, exponent, dt,
-// damping, friction still at their starting points.
+// AND legalizes, so offer the calibrated starting points (Nov 2026,
+// history in git log). Cluster 1mm halo; Legalize 0.5mm halo at 0.004
+// attraction; Tidy shares the 0.5mm halo. wall_exponent=2.0,
+// convergence_eps_m=2e-5, cross_layer_pin_halo_m=0.7mm ride along.
+// Tidy: 100x base friction (1e-4: freeze bar 2 mN), tangential OFF,
+// weak angle snap (k just above the ~2.4 mN stall floor); angles converge
+// in ~60-100 iters. Full rationale: si_force_laws.md §3.
 const REGIME_PRESETS = {
   cluster: { attraction_k_N: 0.05, wall_k_N: 0.025, damping_Ns_m: 0.08, dt_s: 2e-3, vmax_m_s: 1.0, friction_N: 1e-6, wall_halo_m: 0.001, cross_layer_pin_halo_m: 0.0007, wall_exponent: 1.0, convergence_eps_m: 2e-5, align_angle_k_N: 0, align_pos_k_N_m: 0, align_deadband_deg: 10, align_radius_m: 0.020 },
   legalize: { attraction_k_N: 0.004, wall_k_N: 0.1, damping_Ns_m: 0.12, dt_s: 1e-3, vmax_m_s: 1.0, friction_N: 1e-6, wall_halo_m: 0.0005, cross_layer_pin_halo_m: 0.0007, wall_exponent: 2.0, convergence_eps_m: 2e-5, align_angle_k_N: 0, align_pos_k_N_m: 0, align_deadband_deg: 10, align_radius_m: 0.020 },

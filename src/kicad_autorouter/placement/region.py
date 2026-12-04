@@ -793,7 +793,7 @@ def _run_region_simulation(
         np.where(_pad_fp_idx == _li)[0] for _li in range(len(fp_uuids))
     ]
 
-    # ---- Per-run courtyard shape cache ----
+    # Per-run courtyard shape cache
     fp_by_uuid: Dict[str, Footprint] = {}
     for _fp in model.footprints:
         if _fp.uuid:
@@ -802,7 +802,7 @@ def _run_region_simulation(
         if _fp.uuid:
             fp_by_uuid[_fp.uuid] = _fp
 
-    # ---- Debug instrumentation (zero overhead when params.debug is False) ----
+    # Debug instrumentation (zero overhead when params.debug is False)
     _dbg_enabled = bool(params.debug)
     _dbg_iters: List[dict] = [] if _dbg_enabled else None
     _dbg_depen: Optional[List[dict]] = [] if _dbg_enabled else None
@@ -1088,7 +1088,7 @@ def _run_region_simulation(
     # decays ~1%/iter (~100-iter memory); regrow runs only while cool.
     _guard_heat = 0.0
 
-    # ---- Orbit-mode label nodes (always on): each label is one extra
+    # Orbit-mode label nodes (always on): each label is one extra
     # integrated node in the tail rows of positions/_vel (indices >= n_pads)
     # with its derived ink mass. The pad-indexed force kernel never sees
     # them (called on [:n_pads] slices); label spring + contact forces are
@@ -1241,7 +1241,7 @@ def _run_region_simulation(
         align_ref_axes=_align_ref_axes,
     )
 
-    # ---- Trajectory frames (opt-in motion viz) ----
+    # Trajectory frames (opt-in motion viz)
     _frame_stride = max(1, int(frame_stride or 1))
     _frame_fps: List[Tuple[Footprint, list]] = []
     if record_frames:
@@ -1532,7 +1532,7 @@ def _run_region_simulation(
         force[~pad_movable] = 0.0
         _frozen[~pad_movable] = True
 
-        # ---- Orbit-mode label state: exact carry + relative orbit velocity.
+        # Orbit-mode label state: exact carry + relative orbit velocity.
         # Labels ride their parent's anchor displacement exactly (zero
         # lag by construction); only the orbit OFFSET integrates forces.
         # _lab_vel is the offset velocity (labels never join the shared
@@ -1908,9 +1908,8 @@ def _run_region_simulation(
         # nearest clean in-ellipse spot up front and hands it to the
         # depenetrator as a starting candidate. The clamp/search frame
         # itself never moves — it stays on the parent centroid, so the
-        # ellipse cannot drift off the part when home is deeply buried
-        # (that used to strand straddlers in a shifted frame). Best
-        # effort: any failure leaves no seed and the spiral starts
+        # ellipse cannot drift off the part when home is deeply buried.
+        # Best effort: any failure leaves no seed and the spiral starts
         # from home.
         for _k, _uuid in enumerate(lab_uuid):
             try:

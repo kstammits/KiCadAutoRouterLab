@@ -46,7 +46,7 @@ from kicad_autorouter.sexpr import parse_file, to_sexpr  # noqa: E402
 from kicad_autorouter.svg_render import render_board_svg  # noqa: E402
 
 
-# --- gallery rendering (vendored from the old /tmp scratch pair) ---
+# Gallery rendering
 
 _FCU = "#ff8fa3"
 _BCU = "#4cc9f0"
@@ -227,7 +227,7 @@ def main() -> int:
     # Caller-side composition: power, then ground, then the rest in
     # file order. The default strategy (smallest_bbox) re-sorts by
     # bbox anyway, so this only takes effect under route_order=netlist —
-    # kept so a netlist run reproduces the historical power-first order.
+    # kept so a netlist run reproduces the power-first order.
     power, ground, _signal = identify_power_nets(model, extra)
     in_power = set(power)
     in_ground = set(ground)

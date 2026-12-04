@@ -28,7 +28,7 @@ function ctxBoardStem(name) {
   return base.replace(/\.kicad_pcb$/i, "").replace(/[^\w.-]+/g, "_") || "board";
 }
 
-// ---- Save ----
+// Save
 
 async function ctxCollectBundle() {
   if (!lastVersion) throw new Error("no board loaded");
@@ -120,7 +120,7 @@ async function ctxSaveContext() {
   }
 }
 
-// ---- Load ----
+// Load
 
 function ctxValidateBundle(bundle) {
   if (!bundle || typeof bundle !== "object") throw new Error("not a JSON object");

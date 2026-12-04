@@ -170,8 +170,8 @@ def _find_spot(rect_poly, obstacles, center_xy, radius_mm, cover_poly=None,
     Returns ``(first_clean, best, best_area, cur_area)`` where
     ``first_clean`` is the nearest fully-clean centroid (or None),
     ``best``/``best_area`` the least-dirty candidate, and ``cur_area``
-    the overlap at the current position (first candidate). One pass
-    replaces the old clean-then-best double traversal.
+    the overlap at the current position (first candidate). Single pass
+    over scored spots.
     """
     first_clean, best, best_area, cur_area = None, None, math.inf, None
     for spot, area in _score_spots(
@@ -484,35 +484,17 @@ def _depenetrate_labels(
 ) -> bool:
     """Eject settled labels out of true body/copper/edge penetration.
 
-    ``lab_specs`` parallels ``lab_rows`` as (uuid, text, size_mm,
-    board_angle_deg, anchor_xy_mm, parent_uuid[, parent_angle_deg[,
-    search_seed_xy]]). The anchor is always the parent centroid (the
-    clamp/search frame never moves); the seed is a starting candidate
-    only.
-    ``radius_mm`` is one disc radius for all labels or a per-label list
-    parallel to ``lab_rows`` — scalars mean discs, ``(ex, ey)`` tuples
-    mean parent-local clamp ellipses (body half-extents + text extent,
-    so sticks grow room only along their length). The finish scores bare
-    text rects — the font halo is the loop's soft settlement force, not
-    finish dirt — against the shared posed geometry (static bodies,
-    copper, and the region edge from one frozen-phase build);
-    the label always takes the full correction (one-way invariant);
-    label-vs-label splits evenly like movable parts.
-    A label's own parent body is excluded (sitting inside its own
-    courtyard is DRC-legal), but the parent's own silk strokes still eject
-    (ink touching the text trips silk clearance, so only the courtyard —
-    never the artwork — is sit-able ground). All copper repels,
-    including the parent's own: a label buried in its
-    own pads is not visible after assembly, so the eject pushes it out
-    and the search below relocates it to nearest-clean instead of
-    parking it. Every move is clipped to the per-label ellipse
-    around the parent centroid. Iterated Jacobi eject rounds first (single nodes cannot
-    spin, so the ping-pong that caps the parts pass at one round does not
-    apply); then a clean-spot search relocates whatever is still dirty —
-    spiral candidates from the anchor against the full obstacle set
-    (own + nearby-neighbor silk included), nearest-first, ellipse-bound.
-    Candidate testing cannot cancel the way opposing pushes can, so ring
-    traps and straddles resolve here. Returns True when any label moved.
+    ``lab_specs`` parallels ``lab_rows``; the anchor is always the parent
+    centroid (the clamp/search frame never moves) and the seed is a
+    starting candidate only. ``radius_mm`` is one disc radius for all
+    labels or a per-label list (scalars mean discs, ``(ex, ey)`` tuples
+    mean parent-local clamp ellipses). The finish scores bare text rects
+    against the shared posed geometry; the label always takes the full
+    correction (one-way invariant) while label-vs-label splits evenly. A
+    label's own parent courtyard is sit-able ground, but its silk strokes
+    still eject. Every move is clipped to the per-label ellipse; iterated
+    Jacobi eject rounds run first, then a clean-spot search relocates
+    whatever is still dirty. Returns True when any label moved.
     """
     from shapely.geometry import LineString as _LineString
     from shapely.ops import nearest_points as _nearest_points

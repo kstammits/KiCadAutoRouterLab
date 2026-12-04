@@ -6,34 +6,23 @@ vias) plus pour-island topology from :mod:`pour.labeled_copper`, then
 run Dijkstra from a user-picked inlet pad to every pad on the evaluated
 nets.
 
-Resistance model (screening estimates, documented here and in the
-report payload — not a field solver):
+Resistance model (screening estimates — not a field solver; the report
+payload carries the same numbers):
 
 - Track: ``R = rho_cu * L / (w * t_cu)`` with ``rho_cu = 1.68e-8 Ω·m``
   and ``t_cu = 35 µm`` (1 oz outer). ``R_sq ≈ 0.48 mΩ/□``.
 - Via / plated barrel: hollow-cylinder barrel
   ``R = rho * h / (pi * (r_o² - r_i²))`` with board thickness
-  ``h = 1.6 mm`` and plating ``25 µm``. A 0.4 mm drill works out to
-  ≈0.9 mΩ; same formula covers THT pad barrels by drill size.
-- Pour tap: a pad/track/via cell sitting on island copper joins that
-  island supernode through a small fixed tap (``POUR_TAP_MOHM``). Island
-  interiors are treated as equipotential — thermal spokes are modeled
-  as solid (as in ``pour.py``), which mildly *underestimates* R; the
-  report notes this. Narrow-neck underestimation is bounded by the
-  via-count proxy below rather than hidden.
-- Via-count proxy (the chokepoint signal): every inter-layer hop
-  increments ``vias_used``; a connected pad whose only inlet path uses
-  a single via/hop is flagged ``spof`` even when its resistance passes.
+  ``h = 1.6 mm`` and plating ``25 µm`` (≈0.9 mΩ for a 0.4 mm drill).
+- Pour tap: cells on island copper join that island supernode through a
+  small fixed tap (``POUR_TAP_MOHM``); island interiors are equipotential.
+- Via-count proxy: a connected pad whose only inlet path uses a single
+  via/hop is flagged ``spof`` even when its resistance passes.
 
 Redundancy: edge-disjoint second path (primary-path edges removed,
-Dijkstra re-run), capped at 2. ``disjoint: 0`` disconnected, ``1``
-single path (SPOF), ``2`` well-connected.
-
-Region-aware: pad nodes are keyed by footprint UUID (duplicate refs
-such as mounting-hole arrays stay distinct), and every board region is
-measured from an inlet in its own region — copper must never join
-across panel regions (same rule as the stitcher), so one global inlet
-cannot cover siblings. Regions without an inlet report ``no-inlet``.
+Dijkstra re-run), capped at 2. Region-aware: every board region is
+measured from an inlet in its own region; regions without an inlet
+report ``no-inlet``.
 """
 
 from __future__ import annotations
