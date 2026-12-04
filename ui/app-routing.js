@@ -289,12 +289,12 @@ const ROUTE_EXP_CAP_FALLBACK = 4_000_000;
 const ROUTE_JOB_CAP_S = 600;
 const ROUTE_JOB_POLL_MS = 1000;
 
-async function startRoutingJob(net, params) {
+async function postJobWith409Retry(body, url = "/api/routing/jobs") {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await fetch("/api/routing/jobs", {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ net_names: [net], params }),
+      body: JSON.stringify(body),
     });
     if (res.status === 409 && attempt === 0) {
       // Another job still finishing — wait, then retry once.
@@ -314,6 +314,61 @@ async function startRoutingJob(net, params) {
   throw new Error("another routing job is running");
 }
 
+async function startRoutingJob(net, params) {
+  return postJobWith409Retry({ net_names: [net], params });
+}
+
+// Generic job poll: cancel/deadline/done/failed handled once, per-job
+// UI rendering via onTick. Returns {result, userCancelled} or
+// {result, timedOut}. collectPartial mirrors the route path: after a
+// cap-cancel, poll a few times for the server's partial outcome.
+async function awaitJob(jobId, opts = {}) {
+  const {
+    onTick,
+    shouldCancel,
+    deadlineMs = 0,
+    pollMs = ROUTE_JOB_POLL_MS,
+    collectPartial = true,
+    failedMessage = "routing job failed",
+  } = opts;
+  for (;;) {
+    if (shouldCancel && shouldCancel()) {
+      await cancelRoutingJob(jobId);
+      try {
+        const res = await fetch(jobUrl(jobId));
+        if (res.ok) {
+          const job = await res.json();
+          if (job.state === "done" && job.result) return { result: job.result, userCancelled: true };
+        }
+      } catch { /* fall through to cancelled with no result */ }
+      return { result: null, userCancelled: true };
+    }
+    const job = await apiJson(jobUrl(jobId));
+    if (onTick) await onTick(job);
+    if (job.state === "done") return { result: job.result, userCancelled: false };
+    if (job.state === "failed") {
+      const err = new Error(job.error || failedMessage);
+      err.status = 500;
+      throw err;
+    }
+    if (deadlineMs && performance.now() > deadlineMs) {
+      await cancelRoutingJob(jobId);
+      if (collectPartial) {
+        for (let k = 0; k < 10; k++) {
+          await new Promise(r => setTimeout(r, pollMs));
+          const r2 = await fetch(jobUrl(jobId));
+          if (!r2.ok) break;
+          const j2 = await r2.json();
+          if (j2.state === "done") return { result: j2.result, timedOut: true };
+          if (j2.state === "failed") break;
+        }
+      }
+      return { result: null, timedOut: true };
+    }
+    await new Promise(r => setTimeout(r, pollMs));
+  }
+}
+
 async function cancelRoutingJob(jobId) {
   try {
     await apiFetch(jobUrl(jobId, "/cancel"), { method: "POST" });
@@ -325,53 +380,26 @@ async function cancelRoutingJob(jobId) {
 async function pollRoutingJob(jobId, net, idx, total, diag, progress, estNote, t0, expCap, estSec) {
   const elapsed = () => `${Math.round((performance.now() - t0) / 1000)}s`;
   const cap = Number(expCap) > 0 ? Number(expCap) : 0;
-  const deadline = performance.now() + ROUTE_JOB_CAP_S * 1000;
-  for (;;) {
-    if (routeCancelRequested) {
-      await cancelRoutingJob(jobId);
-      // Fall through to one final poll below to collect the outcome.
-      const res = await fetch(jobUrl(jobId));
-      if (res.ok) {
-        const job = await res.json();
-        if (job.state === "done" && job.result) return { result: job.result, userCancelled: true };
-      }
-      return { result: null, userCancelled: true };
-    }
-    const job = await apiJson(jobUrl(jobId));
-    const p = job.progress || {};
-    const frac = (p.pairs_total > 0) ? (p.pairs_done / p.pairs_total) : 0;
-    progress.value = (idx + Math.min(1, frac)) / total;
-    const pairTxt = p.pairs_total > 0 ? `pair ${Math.min(p.pairs_total, p.pairs_done + 1)}/${p.pairs_total}` : "starting";
-    const stageTxt = (p.stage && p.stage !== "astar") ? `${p.stage} ${pairTxt}` : pairTxt;
-    // Live line stays compact: the static estimate lives in #route-est;
-    // full detail is one hover away. Budget meter answers "not fail-fast?"
-    // at a glance (cap burn, not hang).
-    const overEst = Number(estSec) > 0 && (performance.now() - t0) / 1000 > Number(estSec) * 1.5;
-    const burning = cap > 0 && (p.expansions || 0) > 0.8 * cap;
-    const flags = (overEst ? " ⚠ over est" : "") + (burning ? " ⚠ budget" : "");
-    diag.textContent = `net ${idx + 1}/${total} (${net}) · ${stageTxt} · ${fmtExpShort(p.expansions)}/${fmtExpShort(cap)} · ${elapsed()}${flags}`;
-    diag.title = `${stageTxt} · ${fmtExpansions(p.expansions)} of ${fmtExpansions(cap)} budget · elapsed ${elapsed()} — ${estNote}`;
-    if (job.state === "done") return { result: job.result, userCancelled: false };
-    if (job.state === "failed") {
-      const err = new Error(job.error || "routing job failed");
-      err.status = 500;
-      throw err;
-    }
-    if (performance.now() > deadline) {
-      await cancelRoutingJob(jobId);
-      // Collect the (partial) outcome after the cancel lands.
-      for (let k = 0; k < 10; k++) {
-        await new Promise(r => setTimeout(r, ROUTE_JOB_POLL_MS));
-        const r2 = await fetch(jobUrl(jobId));
-        if (!r2.ok) break;
-        const j2 = await r2.json();
-        if (j2.state === "done") return { result: j2.result, timedOut: true };
-        if (j2.state === "failed") break;
-      }
-      return { result: null, timedOut: true };
-    }
-    await new Promise(r => setTimeout(r, ROUTE_JOB_POLL_MS));
-  }
+  const deadlineMs = performance.now() + ROUTE_JOB_CAP_S * 1000;
+  return awaitJob(jobId, {
+    shouldCancel: () => routeCancelRequested,
+    deadlineMs,
+    onTick: (job) => {
+      const p = job.progress || {};
+      const frac = (p.pairs_total > 0) ? (p.pairs_done / p.pairs_total) : 0;
+      progress.value = (idx + Math.min(1, frac)) / total;
+      const pairTxt = p.pairs_total > 0 ? `pair ${Math.min(p.pairs_total, p.pairs_done + 1)}/${p.pairs_total}` : "starting";
+      const stageTxt = (p.stage && p.stage !== "astar") ? `${p.stage} ${pairTxt}` : pairTxt;
+      // Live line stays compact: the static estimate lives in #route-est;
+      // full detail is one hover away. Budget meter answers "not fail-fast?"
+      // at a glance (cap burn, not hang).
+      const overEst = Number(estSec) > 0 && (performance.now() - t0) / 1000 > Number(estSec) * 1.5;
+      const burning = cap > 0 && (p.expansions || 0) > 0.8 * cap;
+      const flags = (overEst ? " ⚠ over est" : "") + (burning ? " ⚠ budget" : "");
+      diag.textContent = `net ${idx + 1}/${total} (${net}) · ${stageTxt} · ${fmtExpShort(p.expansions)}/${fmtExpShort(cap)} · ${elapsed()}${flags}`;
+      diag.title = `${stageTxt} · ${fmtExpansions(p.expansions)} of ${fmtExpansions(cap)} budget · elapsed ${elapsed()} — ${estNote}`;
+    },
+  });
 }
 
 // Pure string builder for the route-batch summary line.
@@ -786,37 +814,34 @@ async function polishScopedNets() {
     }
     if (!res.ok) throw new Error(await res.text());
     const { job_id } = await res.json();
-    for (;;) {
-      if (routeCancelRequested) {
-        await cancelRoutingJob(job_id);
-        break;
+    const { result: pr, userCancelled: pCancelled } = await awaitJob(job_id, {
+      shouldCancel: () => routeCancelRequested,
+      collectPartial: false,
+      failedMessage: "polish job failed",
+      onTick: (job) => {
+        const p = job.progress || {};
+        const pairTxt = p.pairs_total > 0 ? `net ${Math.min(p.pairs_total, p.pairs_done + 1)}/${p.pairs_total}${p.net ? ` (${p.net})` : ""}` : "starting";
+        diag.textContent = `polish ${pairTxt} · ${elapsed()}`;
+        if (p.pairs_total > 0) progress.value = Math.min(0.99, p.pairs_done / p.pairs_total);
+      },
+    });
+    routeCurrentJobId = null;
+    if (!pCancelled) {
+      const r = pr;
+      if (!r) throw new Error("empty polish result");
+      if (r.version) {
+        lastVersion = r.version;
+        await fetchAndInjectSVG(r.version);
       }
-      const job = await apiJson(jobUrl(job_id));
-      const p = job.progress || {};
-      const pairTxt = p.pairs_total > 0 ? `net ${Math.min(p.pairs_total, p.pairs_done + 1)}/${p.pairs_total}${p.net ? ` (${p.net})` : ""}` : "starting";
-      diag.textContent = `polish ${pairTxt} · ${elapsed()}`;
-      if (p.pairs_total > 0) progress.value = Math.min(0.99, p.pairs_done / p.pairs_total);
-      if (job.state === "done") {
-        routeCurrentJobId = null;
-        const r = job.result;
-        if (!r) throw new Error("empty polish result");
-        if (r.version) {
-          lastVersion = r.version;
-          await fetchAndInjectSVG(r.version);
-        }
-        await fetchNets();
-        renderPartialCopperOverlay();
-        try { await refreshRouteMetrics([]); } catch { /* metrics are best-effort */ }
-        const rep = r.report || {};
-        diag.textContent = `polished ${rep.polished || 0} kept ${rep.kept || 0} reverted ${rep.reverted || 0} skipped ${rep.skipped || 0}` +
-          (rep.wire_saved_mm ? `, saved ${Number(rep.wire_saved_mm).toFixed(1)}mm` : "") +
-          ` (${elapsed()})`;
-        diag.title = diag.textContent;
-        if (undoBtn && (r.changed || []).length) undoBtn.disabled = false;
-        break;
-      }
-      if (job.state === "failed") throw new Error(job.error || "polish job failed");
-      await new Promise(r => setTimeout(r, ROUTE_JOB_POLL_MS));
+      await fetchNets();
+      renderPartialCopperOverlay();
+      try { await refreshRouteMetrics([]); } catch { /* metrics are best-effort */ }
+      const rep = r.report || {};
+      diag.textContent = `polished ${rep.polished || 0} kept ${rep.kept || 0} reverted ${rep.reverted || 0} skipped ${rep.skipped || 0}` +
+        (rep.wire_saved_mm ? `, saved ${Number(rep.wire_saved_mm).toFixed(1)}mm` : "") +
+        ` (${elapsed()})`;
+      diag.title = diag.textContent;
+      if (undoBtn && (r.changed || []).length) undoBtn.disabled = false;
     }
   } catch (err) {
     routeCurrentJobId = null;
@@ -833,27 +858,7 @@ async function polishScopedNets() {
 // the best by (nets routed, then wire + via cost). One background job;
 // the server restores prior copper unless a candidate strictly wins.
 async function startRefineJob(nets, params) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await fetch("/api/routing/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ net_names: nets, params, refine: true }),
-    });
-    if (res.status === 409 && attempt === 0) {
-      await new Promise(r => setTimeout(r, 5000));
-      continue;
-    }
-    if (!res.ok) {
-      const msg = await res.text();
-      const err = new Error(msg);
-      err.status = res.status;
-      throw err;
-    }
-    const data = await res.json();
-    if (!data.job_id) throw new Error("server did not return a job id");
-    return data.job_id;
-  }
-  throw new Error("another routing job is running");
+  return postJobWith409Retry({ net_names: nets, params, refine: true });
 }
 
 function formatRefineSummary(r) {
@@ -898,58 +903,52 @@ async function refineSelectedNets() {
   try {
     jobId = await startRefineJob(nets, params);
     routeCurrentJobId = jobId;
-    for (;;) {
-      if (routeCancelRequested) {
-        await cancelRoutingJob(jobId);
-        break;
+    const { result: rr, userCancelled: rCancelled, timedOut: rTimedOut } = await awaitJob(jobId, {
+      shouldCancel: () => routeCancelRequested,
+      deadlineMs: deadline,
+      collectPartial: false,
+      failedMessage: "refine job failed",
+      onTick: (job) => {
+        const p = job.progress || {};
+        const candTxt = p.candidates > 0 ? `candidate ${p.candidate}/${p.candidates} · ` : "";
+        const pairTxt = p.pairs_total > 0 ? `pair ${Math.min(p.pairs_total, p.pairs_done + 1)}/${p.pairs_total}` : "starting";
+        diag.textContent = `refine ${candTxt}${pairTxt} · ${elapsed()}`;
+        if (p.candidates > 0) progress.value = Math.min(0.99, (p.candidate || 1) / p.candidates);
+      },
+    });
+    routeCurrentJobId = null;
+    if (rTimedOut) {
+      diag.textContent = `refine hit ${ROUTE_JOB_CAP_S / 60}min cap — kept current copper`;
+    } else if (!rCancelled) {
+      const r = rr;
+      if (!r) throw new Error("empty job result");
+      if (r.version) {
+        lastVersion = r.version;
+        await fetchAndInjectSVG(r.version);
       }
-      const job = await apiJson(jobUrl(jobId));
-      const p = job.progress || {};
-      const candTxt = p.candidates > 0 ? `candidate ${p.candidate}/${p.candidates} · ` : "";
-    const pairTxt = p.pairs_total > 0 ? `pair ${Math.min(p.pairs_total, p.pairs_done + 1)}/${p.pairs_total}` : "starting";
-    const stageTxt = p.stage === "polish" ? `polish ${pairTxt}` : pairTxt;
-      diag.textContent = `refine ${candTxt}${pairTxt} · ${elapsed()}`;
-      if (p.candidates > 0) progress.value = Math.min(0.99, (p.candidate || 1) / p.candidates);
-      if (job.state === "done") {
-        routeCurrentJobId = null;
-        const r = job.result;
-        if (!r) throw new Error("empty job result");
-        if (r.version) {
-          lastVersion = r.version;
-          await fetchAndInjectSVG(r.version);
+      await fetchNets();
+      renderPartialCopperOverlay();
+      try { await refreshRouteMetrics([]); } catch { /* metrics are best-effort */ }
+      diag.textContent = formatRefineSummary(r) + ` (${elapsed()})`;
+      diag.title = diag.textContent;
+      // Advance the base seed past the tried range so the next Refine
+      // explores fresh orders instead of replaying these. Uses the
+      // requested count (not candidates.length) since duplicate orders
+      // are skipped silently and return fewer candidates.
+      const tried = Number(params.refine_seeds || 0) ||
+        (r.candidates || []).filter(c => c.seed >= 0).length;
+      if (tried > 0) {
+        const nextSeed = Number(params.refine_seed || 0) + tried;
+        for (const id of ["routing-params-grid", "routing-advanced-params-grid"]) {
+          const g = el(id);
+          if (!g) continue;
+          const num = g.querySelector('input[type="number"][data-key="refine_seed"]');
+          const range = g.querySelector('input[type="range"][data-key="refine_seed"]');
+          if (num) num.value = nextSeed;
+          if (range) range.value = Math.min(Number(range.max), nextSeed);
         }
-        await fetchNets();
-        renderPartialCopperOverlay();
-        try { await refreshRouteMetrics([]); } catch { /* metrics are best-effort */ }
-        diag.textContent = formatRefineSummary(r) + ` (${elapsed()})`;
-        diag.title = diag.textContent;
-        // Advance the base seed past the tried range so the next Refine
-        // explores fresh orders instead of replaying these. Uses the
-        // requested count (not candidates.length) since duplicate orders
-        // are skipped silently and return fewer candidates.
-        const tried = Number(params.refine_seeds || 0) ||
-          (r.candidates || []).filter(c => c.seed >= 0).length;
-        if (tried > 0) {
-          const nextSeed = Number(params.refine_seed || 0) + tried;
-          for (const id of ["routing-params-grid", "routing-advanced-params-grid"]) {
-            const g = el(id);
-            if (!g) continue;
-            const num = g.querySelector('input[type="number"][data-key="refine_seed"]');
-            const range = g.querySelector('input[type="range"][data-key="refine_seed"]');
-            if (num) num.value = nextSeed;
-            if (range) range.value = Math.min(Number(range.max), nextSeed);
-          }
-        }
-        if (undoBtn) undoBtn.disabled = false;
-        break;
       }
-      if (job.state === "failed") throw new Error(job.error || "refine job failed");
-      if (performance.now() > deadline) {
-        await cancelRoutingJob(jobId);
-        diag.textContent = `refine hit ${ROUTE_JOB_CAP_S / 60}min cap — kept current copper`;
-        break;
-      }
-      await new Promise(r => setTimeout(r, ROUTE_JOB_POLL_MS));
+      if (undoBtn) undoBtn.disabled = false;
     }
   } catch (err) {
     routeCurrentJobId = null;
