@@ -6,6 +6,7 @@ Uses a local tmp/ directory for output files so they persist for inspection.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -82,6 +83,55 @@ class DRCResult:
 
     def filtered_total_issues(self, ignored_types: Optional[Set[str]] = None) -> int:
         return self.filtered_violation_count(ignored_types) + self.unconnected_count
+
+    def edge_clearance_violations(
+        self, ignored_types: Optional[Set[str]] = None
+    ) -> list[dict]:
+        """KiCad copper-to-edge hits, compacted for audit surfacing.
+
+        Filters ``copper_edge_clearance`` violations (board-edge
+        clearance rule) and compacts each to ``{description, net,
+        layer, pos}`` with the net/layer parsed from the item
+        descriptions (``"Track [-12V] on B.Cu"``). Returns [] when no
+        report was produced.
+        """
+        if ignored_types is None:
+            ignored_types = DEFAULT_IGNORED_TYPES
+        out = []
+        for v in self.violations or ():
+            try:
+                if not isinstance(v, dict):
+                    continue
+                if v.get("type") != "copper_edge_clearance":
+                    continue
+                if v.get("type") in (ignored_types or set()):
+                    continue
+                net = layer = None
+                pos = None
+                for item in v.get("items", None) or ():
+                    try:
+                        desc = str(item.get("description", ""))
+                    except (TypeError, ValueError, AttributeError):
+                        continue
+                    m = re.search(r"\[([^\]]+)\]\s+on\s+(\S+)", desc)
+                    if m and net is None:
+                        net, layer = m.group(1), m.group(2)
+                    try:
+                        p = item.get("pos", None) or {}
+                        if pos is None and "x" in p and "y" in p:
+                            pos = (float(p["x"]), float(p["y"]))
+                    except (TypeError, ValueError, AttributeError):
+                        continue
+                out.append({
+                    "description": str(v.get("description", ""))[:160],
+                    "net": net,
+                    "layer": layer,
+                    "pos": pos,
+                    "severity": v.get("severity", "unknown"),
+                })
+            except (TypeError, ValueError, AttributeError):
+                continue
+        return out
 
     def summary(self, ignored_types: Optional[Set[str]] = None) -> str:
         """Human-readable summary."""

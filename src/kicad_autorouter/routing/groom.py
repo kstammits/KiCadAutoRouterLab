@@ -462,15 +462,20 @@ def _merge_branch_joints(branches, fitted):
     return branches, fitted
 
 
-def _split_at_crossings(branches, fitted, grid):
+def _split_at_crossings(branches, fitted, grid, *, overlap_cells: float = 0.0):
     """Insert shared vertices where emitted copper self-crosses.
 
-    Finds interior-interior crossings and endpoint-interior touches via
-    :func:`verify.emitted_crossings` and splits the involved branches at
-    the quantized crossing cell, so the joint becomes an explicit
-    vertex both sides share. Branches with fitted pieces are never
-    touched (arc anchors cannot move); crossings involving them are
-    skipped. Returns ``(new_branches, inserted_cells)``.
+    Finds interior-interior crossings, endpoint-interior touches, and
+    collinear/near-parallel overlaps via
+    :func:`verify.emitted_crossings` and splits the involved branches
+    at the quantized crossing cell, so the joint becomes an explicit
+    vertex both sides share. ``overlap_cells`` (track width in grid
+    cells) also catches near-parallel copper whose centerlines never
+    meet; points off a segment are never inserted there, so those
+    pairs only gain joint visibility on the overlapping side.
+    Branches with fitted pieces are never touched (arc anchors cannot
+    move); crossings involving them are skipped. Returns
+    ``(new_branches, inserted_cells)``.
     """
     from .verify import emitted_crossings
 
@@ -480,7 +485,8 @@ def _split_at_crossings(branches, fitted, grid):
     else:
         fitted = None
     try:
-        found = emitted_crossings(branches, fitted, grid)
+        found = emitted_crossings(branches, fitted,
+                                  overlap_cells=overlap_cells)
     except Exception:
         return branches, set()
     # Skip anything touching fitted copper (arcs cannot be re-anchored).
@@ -506,9 +512,32 @@ def _split_at_crossings(branches, fitted, grid):
         return branches, set()
     inserted: set = set()
     # Group insertions per branch, highest segment index first so
-    # splicing one never shifts a pending index.
+    # splicing one never shifts a pending index. A reported point
+    # off its segment (near-parallel projection onto the other side)
+    # is never inserted there — splitting air would add a jog.
+    def _on_seg(bidx, sidx, px, py):
+        try:
+            br = branches[bidx]
+            a, c = br[sidx], br[sidx + 1]
+            ax, ay = float(a[0]), float(a[1])
+            cx_, cy_ = float(c[0]), float(c[1])
+        except (TypeError, ValueError, IndexError):
+            return False
+        try:
+            dx, dy = cx_ - ax, cy_ - ay
+            L2 = dx * dx + dy * dy
+            if L2 <= 0:
+                return False
+            t = ((float(px) - ax) * dx + (float(py) - ay) * dy) / L2
+            t = max(0.0, min(1.0, t))
+            dist = math.hypot(ax + t * dx - float(px),
+                              ay + t * dy - float(py))
+        except (TypeError, ValueError):
+            return False
+        return dist <= 0.51
+
     per_branch: Dict[int, list] = {}
-    for (px, py, lay, (bi, i), (bj, j), _kind) in alive:
+    for (px, py, lay, bi, i, bj, j) in alive:
         try:
             cx = int(math.floor(float(px) + 0.5))
             cy = int(math.floor(float(py) + 0.5))
@@ -516,6 +545,8 @@ def _split_at_crossings(branches, fitted, grid):
             continue
         cell = (cx, cy, lay)
         for bidx, sidx in ((bi, i), (bj, j)):
+            if not _on_seg(bidx, sidx, px, py):
+                continue
             try:
                 br = branches[bidx]
             except IndexError:
@@ -763,7 +794,8 @@ def _ns_wrap(branches, fitted):
 
 
 def _drop_redundant_segments(pairs, own_pads, pad_keys, grid, model,
-                             net_name, widths):
+                             net_name, widths, *,
+                             overlap_cells: float = 0.0):
     """Delete emitted segments whose removal changes nothing.
 
     Greedy fixpoint over chord-only branches: each trial drops one
@@ -811,17 +843,23 @@ def _drop_redundant_segments(pairs, own_pads, pad_keys, grid, model,
         return pairs, False, None
     changed_any = False
     veto_note = None
-    for _sweep in range(10):
-        brs = [b for b, _ in cur]
-        ftd = [p for _, p in cur]
+
+    def _involved_sets(brs, ftd):
+        # Crossing/overlap membership only prioritizes deletion trials
+        # (longest involved segment first); recomputed only when the
+        # branches change, not on every sweep.
         try:
-            xings = emitted_crossings(brs, ftd, grid)
-            involved = set()
+            xings = emitted_crossings(brs, ftd, overlap_cells=overlap_cells)
+            inv = set()
             for (_px, _py, _play, (qbi, qi), (qbj, qj), _k) in xings:
-                involved.add((qbi, qi))
-                involved.add((qbj, qj))
+                inv.add((qbi, qi))
+                inv.add((qbj, qj))
+            return inv
         except Exception:
-            involved = set()
+            return set()
+
+    involved = _involved_sets([b for b, _ in cur], [p for _, p in cur])
+    for _sweep in range(10):
         cands = []
         for bi, (br, piece) in enumerate(cur):
             if piece:
@@ -899,6 +937,8 @@ def _drop_redundant_segments(pairs, own_pads, pad_keys, grid, model,
             cur = trial
             changed_any = True
             accepted = True
+            involved = _involved_sets([b for b, _ in cur],
+                                      [p for _, p in cur])
             break
         if not accepted:
             break
@@ -1683,11 +1723,22 @@ def groom_routes(
         # The inserted vertex is shared by construction, so later
         # passes treat it as a joint, not trimmable dust. Splits that
         # regress the exact-geometry margin are declined outright.
+        # overlap_cells carries the track width so near-parallel
+        # copper sharing copper is split/prioritized too.
+        try:
+            try:
+                _res = float(getattr(routing_grid, "resolution_mm",
+                                     0.1) or 0.1)
+            except (TypeError, ValueError, AttributeError):
+                _res = 0.1
+            _ov_cells = (2.0 * float(half) / _res) if _res > 0 else 0.0
+        except (TypeError, ValueError):
+            _ov_cells = 0.0
         try:
             _sp_br = [list(b) for b, _ in pairs]
             _sp_ft = [p for _, p in pairs]
             _split, _inserted = _split_at_crossings(
-                _sp_br, _sp_ft, routing_grid)
+                _sp_br, _sp_ft, routing_grid, overlap_cells=_ov_cells)
             if _inserted:
                 _split_pairs = [
                     (list(b), _sp_ft[k] if k < len(_sp_ft) else ())
@@ -1717,7 +1768,7 @@ def groom_routes(
         try:
             _drop_out = _drop_redundant_segments(
                 pairs, pads, pad_keys, routing_grid, model,
-                name, width_map)
+                name, width_map, overlap_cells=_ov_cells)
             pairs = _drop_out[0]
             if _drop_out[1]:
                 changed = True

@@ -91,6 +91,63 @@ class TestFanoutCost:
         assert secondary[0].max() == THT_EXCLUSION
         assert FANOUT_HALO_OUTER in secondary[0]
 
+    def test_pour_joined_pad_gets_halved_halo(self, grid):
+        """A pad inside its own net's pour needs no breakout: steering
+        tolls halve (hard core untouched). Unpoured pads keep full halos.
+        """
+        from dataclasses import replace
+
+        from kicad_autorouter.board_model import (
+            BoardModel, FilledPolygon, Zone,
+        )
+        from kicad_autorouter.routing.obstacle_costs import FANOUT_HALO_STEEP
+        from .helpers import make_fp as make_test_fp
+
+        x0, y0 = grid.origin_mm[0] + 50, grid.origin_mm[1] + 50
+
+        def _pad_only_fp(ref, uuid, x, net):
+            fp = make_test_fp(ref, uuid, x, y0, (net,),
+                              footprint_id="",
+                              pad_shape="circle", pad_layers=("F.Cu",))
+            return replace(fp, courtyard=())
+
+        poured = _pad_only_fp("R1", "uuid-r1", x0, "PWR")
+        plain = _pad_only_fp("R2", "uuid-r2", x0 + 10, "SIG")
+        fill = FilledPolygon(
+            layer="F.Cu",
+            polygon=tuple(
+                Point(x0 - 2 + dx, y0 - 2 + dy)
+                for dx, dy in ((0, 0), (4, 0), (4, 4), (0, 4))),
+        )
+        zone = Zone(uuid="uuid-z", layers=("F.Cu",),
+                    polygon=((x0 - 2, y0 - 2), (x0 + 2, y0 - 2),
+                             (x0 + 2, y0 + 2), (x0 - 2, y0 + 2)),
+                    net_name="PWR", filled_polygons=(fill,))
+        model = BoardModel(
+            footprints=(poured, plain),
+            zones=(zone,),
+            keepout_zones=(),
+            nets={},
+            by_ref={},
+        )
+        secondary = build_fanout_cost(model, grid, "A",
+                                      clearance_mm=0.2, track_half_mm=0.125)
+        # Hard core (copper touch impossible) is identical for both.
+        cp, rp = board_to_grid(grid, x0, y0)
+        cs, rs = board_to_grid(grid, x0 + 10, y0)
+        assert secondary[0, rp, cp] == THT_EXCLUSION
+        assert secondary[0, rs, cs] == THT_EXCLUSION
+        # Steering tolls: poured pad halved, plain pad full.
+        assert secondary[0].max() == THT_EXCLUSION
+        ring_poured = {int(v) for v in np.unique(secondary[0])
+                       if 0 < v < THT_EXCLUSION}
+        assert FANOUT_HALO_STEEP // 2 in secondary[0]
+        assert FANOUT_HALO_STEEP in secondary[0]
+        assert FANOUT_HALO_OUTER // 2 in secondary[0]
+        assert FANOUT_HALO_OUTER in secondary[0]
+        assert ring_poured == {FANOUT_HALO_STEEP // 2, FANOUT_HALO_OUTER // 2,
+                               FANOUT_HALO_STEEP, FANOUT_HALO_OUTER}
+
 
 class TestNoNetPadHalos:
     """Tests for no-net pad handling in fanout cost."""
@@ -299,3 +356,65 @@ class TestPadInsideCourtyard:
                                  np.zeros((grid.height_cells, grid.width_cells), dtype=bool))
         result = router._a_star((sc, sr, 0), (gc, gr, 0))
         assert result.success
+
+
+@pytest.mark.structural
+@pytest.mark.unit
+class TestEdgeWall:
+    """Per-net board-edge wall: cells within half width + clearance of
+    the outline are unroutable, so emitted copper always stays inside.
+    Own terminal pads stay carved out and reachable."""
+
+    def test_edge_band_blocked_own_pad_carved(self, grid):
+        from kicad_autorouter.board_model import BoardModel, BoardRegion, Point
+        from kicad_autorouter.routing.grid import (
+            create_grid_from_model, board_to_grid,
+        )
+        from kicad_autorouter.routing.obstacles import build_occupancy_grid
+        from kicad_autorouter.routing.params import RoutingParams
+        from kicad_autorouter.routing.router import CostMap
+        from kicad_autorouter.routing.stage_flight import _setup_flight
+        from .helpers import make_fp as make_test_fp
+
+        reg = BoardRegion(
+            uuid="r", polygon=tuple(
+                Point(x, y) for x, y in
+                ((0, 0), (20, 0), (20, 20), (0, 20), (0, 0))),
+            bbox=(0, 20, 0, 20))
+        fp = make_test_fp("R1", "uuid-r1", 5, 10, ("X1",),
+                          footprint_id="", hw=0.5, hh=0.5,
+                          pad_shape="rect", pad_layers=("F.Cu",))
+        fps = (fp, make_test_fp("R2", "uuid-r2", 15, 10, ("X1",),
+                                footprint_id="", hw=0.5, hh=0.5,
+                                pad_shape="rect", pad_layers=("F.Cu",)))
+        model = BoardModel(
+            footprints=fps, zones=(), keepout_zones=(), nets={},
+            by_ref={f.ref: f for f in fps}, board_regions=(reg,),
+            edge_cuts=((Point(0, 0), Point(20, 0)),
+                       (Point(20, 0), Point(20, 20)),
+                       (Point(20, 20), Point(0, 20)),
+                       (Point(0, 20), Point(0, 0))),
+        )
+        rgrid = create_grid_from_model(model, resolution_mm=0.1,
+                                       margin_mm=2.0)
+        cost = build_occupancy_grid(model, rgrid)
+        params = RoutingParams()
+        setup = _setup_flight(
+            model, rgrid, cost, CostMap(),
+            np.zeros((rgrid.height_cells, rgrid.width_cells),
+                     dtype=bool),
+            np.zeros((rgrid.height_cells, rgrid.width_cells),
+                     dtype=bool),
+            None, params, "X1")
+        from kicad_autorouter.routing.router import SECONDARY_BLOCKED
+        sec = setup.secondary
+        # One cell inside the east edge: wall (half width + clearance).
+        c, r = board_to_grid(rgrid, 19.95, 10.0)
+        assert sec[0, r, c] >= SECONDARY_BLOCKED
+        assert sec[1, r, c] >= SECONDARY_BLOCKED
+        # Own pad cells carved out and reachable.
+        c0, r0 = board_to_grid(rgrid, 5.0, 10.0)
+        assert sec[0, r0, c0] == 0
+        # Mid-board stays free of the wall.
+        cm, rm = board_to_grid(rgrid, 10.0, 10.0)
+        assert sec[0, rm, cm] < SECONDARY_BLOCKED

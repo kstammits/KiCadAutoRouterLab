@@ -190,6 +190,52 @@ def _setup_flight(
             priced = (congestion.astype(np.int32)
                       * congestion_weight).astype(np.int16)
             secondary = np.maximum(secondary, priced)
+    # Board-edge wall (per-net, width-correct): cells whose center is
+    # within track_half + clearance of the outline are unroutable, so
+    # emitted copper (centerline + half width + clearance) always stays
+    # inside. The shared occupancy grid cannot do this (widths vary per
+    # net); the per-net secondary can, with the same max-combine idiom.
+    # Own terminal pads stay carved out so edge connectors remain
+    # reachable; region confinement restores chunk terminals on top.
+    try:
+        from .marking import inside_board_mask
+        from scipy import ndimage as _ndi
+        _inside = inside_board_mask(routing_grid, model)
+        _clr = resolve_clearance(model, params, net_name)
+        _band_r = max(1, int(math.ceil(
+            (width_mm / 2.0 + max(0.0, float(_clr))) /
+            routing_grid.resolution_mm)))
+        if _inside is not None and _band_r > 0:
+            _yy, _xx = np.ogrid[:_band_r * 2 + 1, :_band_r * 2 + 1]
+            _disc = ((_yy - _band_r) ** 2
+                     + (_xx - _band_r) ** 2 <= _band_r ** 2)
+            _band = _ndi.binary_dilation(~_inside, structure=_disc)
+            if _band.any():
+                secondary = np.maximum(
+                    secondary,
+                    np.where(_band, np.int16(SECONDARY_BLOCKED),
+                             np.int16(0)))
+                try:
+                    _conns = ((getattr(model, "nets", None) or {})
+                              .get(net_name, ()))
+                    _by_ref = getattr(model, "by_ref", {}) or {}
+                    for _cn in _conns:
+                        _fp = _by_ref.get(getattr(_cn, "ref", None))
+                        for _pd in (getattr(_fp, "pads", ()) or ()):
+                            if (getattr(_pd, "number", None)
+                                    != getattr(_cn, "pad_number", None)):
+                                continue
+                            _pos = getattr(_pd, "position", None)
+                            _cc, _rr = board_to_grid(
+                                routing_grid, float(_pos.x_mm),
+                                float(_pos.y_mm))
+                            secondary[:,
+                                      max(0, _rr - 1):_rr + 2,
+                                      max(0, _cc - 1):_cc + 2] = 0
+                except (TypeError, ValueError, AttributeError):
+                    pass
+    except Exception:
+        pass
     # Per-net router on the punched search grid: own THT drill
     # discs read FREE so free-hole hops beat adjacent vias. The
     # shared cost grid keeps every stamp for later nets.

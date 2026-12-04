@@ -107,6 +107,71 @@ def build_occupancy_grid(
     return cost_grid
 
 
+def _pour_covers(model):
+    """Same-net copper pours as ``(net_name, layer, bbox, points)`` covers.
+
+    A pad sitting inside its own net's pour (KiCad's own fill islands
+    when present, else the zone outline) needs no breakout room: its
+    net already reaches it, so no trace must escape from it. Returns
+   board-millimeter polygons with precomputed bounding boxes; empty
+    when the model carries no zones.
+    """
+    covers = []
+    for zone in getattr(model, "zones", None) or ():
+        net = getattr(zone, "net_name", None)
+        if not net:
+            continue
+        fills = list(getattr(zone, "filled_polygons", None) or ())
+        if fills:
+            sources = [(getattr(fill, "layer", None),
+                        [(p.x_mm, p.y_mm) for p in
+                         (getattr(fill, "polygon", None) or ())])
+                       for fill in fills]
+        else:
+            outline = [(p.x_mm, p.y_mm) for p in
+                       (getattr(zone, "polygon", None) or ())]
+            sources = [(lay, outline)
+                       for lay in (getattr(zone, "layers", None) or ())]
+        for layer, pts in sources:
+            try:
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+            except (TypeError, IndexError):
+                continue
+            if not layer or len(pts) < 3 or not xs:
+                continue
+            covers.append((net, layer,
+                           (min(xs), min(ys), max(xs), max(ys)), pts))
+    return covers
+
+
+def _inside_pour(covers, net_name, layer_name, x_mm, y_mm) -> bool:
+    """True when the point sits inside a same-net pour on the layer."""
+    for net, layer, bbox, pts in covers:
+        if net != net_name or layer != layer_name:
+            continue
+        x0, y0, x1, y1 = bbox
+        if not (x0 <= x_mm <= x1 and y0 <= y_mm <= y1):
+            continue
+        # Ray casting; boundary counts as inside (pad on fill edge is
+        # connected through spokes if not solid copper).
+        inside = False
+        n = len(pts)
+        for i in range(n):
+            ax, ay = pts[i]
+            bx, by = pts[(i + 1) % n]
+            try:
+                if ((ay > y_mm) != (by > y_mm)):
+                    xin = (bx - ax) * (y_mm - ay) / (by - ay) + ax
+                    if x_mm <= xin:
+                        inside = not inside
+            except (TypeError, ZeroDivisionError):
+                continue
+        if inside:
+            return True
+    return False
+
+
 def build_fanout_cost(
     model,
     grid,
@@ -143,6 +208,12 @@ def build_fanout_cost(
     Own-net exclusion still applies, so the owner connects and hops
     for free.
 
+    Pads already joined to their net's pour (same-net copper fill under
+    the pad, e.g. a ground pad sitting in its plane) need no breakout
+    room — no trace must ever escape from them — so their steering
+    tolls are halved (``FANOUT_HALO_STEEP``/``FANOUT_HALO_OUTER`` only;
+    the hard core is untouched). Unpoured pads keep full halos.
+
     Geometry follows the copper: ovals stamp oriented capsules (spine
     along the major axis per ``pad.angle_deg``), rect-family pads stamp
     the halo-inflated rect as a polygon (bounding-box exact), round pads
@@ -161,6 +232,7 @@ def build_fanout_cost(
     if extra_margin_mm > 0:
         outer_extra += mm_to_cells(extra_margin_mm, res_mm, 0)
     outer_extra_mm = outer_extra * res_mm
+    pour_covers = _pour_covers(model)
     for fp in model.footprints:
         for pad in fp.pads:
             if pad.net_name == current_net:
@@ -178,15 +250,35 @@ def build_fanout_cost(
             # margin, soft shoulder beyond that.
             margin_mm = clearance_mm + track_half_mm
             outer_mm = margin_mm + outer_extra_mm
+            try:
+                px = float(pad.position.x_mm)
+                py = float(pad.position.y_mm)
+            except (TypeError, ValueError, AttributeError):
+                px = py = None
             for layer_idx in layers:
                 if layer_idx >= n_layers:
                     continue
                 layer = secondary[layer_idx]
+                try:
+                    layer_name = grid.layers[layer_idx]
+                except (TypeError, IndexError):
+                    layer_name = None
+                # Pour-joined pads need no breakout: halve the steering
+                # tolls (hard core untouched — copper touch stays
+                # impossible at any width).
+                if (px is not None and layer_name is not None
+                        and _inside_pour(pour_covers, pad.net_name,
+                                         layer_name, px, py)):
+                    steep_value: int = FANOUT_HALO_STEEP // 2
+                    outer_value: int = FANOUT_HALO_OUTER // 2
+                else:
+                    steep_value = FANOUT_HALO_STEEP
+                    outer_value = FANOUT_HALO_OUTER
                 _stamp_pad_zone(
-                    layer, grid, pad, outer_mm, FANOUT_HALO_OUTER
+                    layer, grid, pad, outer_mm, outer_value
                 )
                 _stamp_pad_zone(
-                    layer, grid, pad, margin_mm, FANOUT_HALO_STEEP
+                    layer, grid, pad, margin_mm, steep_value
                 )
                 # Hard core: actual copper plus the routed track's half
                 # width plus a half-diagonal raster guard. Center sampling

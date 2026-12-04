@@ -459,6 +459,7 @@ def polish_board(
         info["connectivity_splits"] = dict(
             _audit.get("connectivity_splits", {}))
         info["copper_shorts"] = dict(_audit.get("copper_shorts", {}))
+        info["copper_edge"] = dict(_audit.get("copper_edge", {}))
         info["failed_reasons"] = dict(_audit.get("failed_reasons", {}))
     except Exception:
         pass
@@ -719,6 +720,7 @@ def run_product_flow(
     # Split/shorted nets fail loudly; copper stays in the tree for review.
     info["connectivity_splits"] = {}
     info["copper_shorts"] = {}
+    info["copper_edge"] = {}
     # Recorded stage snapshots (opt-in via record_stage_trees), plus the
     # final tree, for before/after review without re-running.
     if bool(getattr(params, "record_stage_trees", False)):
@@ -740,12 +742,26 @@ def run_product_flow(
             info["connectivity_splits"] = dict(
                 _audit.get("connectivity_splits", {}))
             info["copper_shorts"] = dict(_audit.get("copper_shorts", {}))
+            info["copper_edge"] = dict(_audit.get("copper_edge", {}))
+            # KiCad's own edge rule, surfaced next to the geometric
+            # audit (reported, not failed: the rule value lives in
+            # board setup, and pre-existing copper may trip it).
+            info["drc_edge_violations"] = []
+            try:
+                _drc = getattr(result, "drc_result", None)
+                _edge = (getattr(_drc, "edge_clearance_violations", None)
+                         if _drc is not None else None)
+                if callable(_edge):
+                    info["drc_edge_violations"] = list(_edge())
+            except Exception:
+                pass
             try:
                 reasons = dict(
                     getattr(result, "failed_reasons", None) or {})
                 reasons.update(_audit.get("failed_reasons", {}))
                 bad = set(_audit.get("connectivity_splits", {})) | set(
-                    _audit.get("copper_shorts", {}))
+                    _audit.get("copper_shorts", {})) | set(
+                    _audit.get("copper_edge", {}))
                 if bad:
                     result = replace(
                         result,

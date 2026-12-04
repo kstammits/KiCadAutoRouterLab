@@ -19,6 +19,7 @@ from kicad_autorouter.routing.groom import _own_pad_polys, _own_via_discs
 from kicad_autorouter.routing.groom import _copper_islands, _own_pad_keys
 from kicad_autorouter.routing.groom import _emitted_track_count
 from kicad_autorouter.routing.groom import _copper_islands, _own_pad_keys
+from kicad_autorouter.routing.groom import _branch_wire_mm, _cells_to_mm
 from kicad_autorouter.routing.params import RoutingParams
 from kicad_autorouter.routing.router import RouteResult
 
@@ -231,3 +232,95 @@ def test_tee_spoke_floor_vetoed():
            for b in new_results["X1"].branches]
     assert ((9, 5, 0), (12, 5, 0)) not in out
     assert report["nets"]["X1"].get("spokes", 0) == 0
+
+
+def _shipped_overlap_free(new_results, name, width_mm):
+    # Shipped-copper overlap probe: emit tracks exactly like the
+    # router and require no same-layer pair to share copper (exact
+    # centerline overlap or touching near-parallel runs).
+    from shapely.geometry import LineString
+    from kicad_autorouter.routing.output import routes_to_tracks_vias
+    res = new_results[name]
+    tracks, _vias, _arcs = routes_to_tracks_vias(
+        {name: res}, _BoardGrid(), net_class_widths={"X1": width_mm})
+    segs = []
+    for t in tracks:
+        try:
+            a = (float(t.start.x_mm), float(t.start.y_mm))
+            b = (float(t.end.x_mm), float(t.end.y_mm))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if a == b:
+            continue
+        segs.append((t.layer, LineString([a, b])))
+    for i in range(len(segs)):
+        for j in range(i + 1, len(segs)):
+            if segs[i][0] != segs[j][0]:
+                continue
+            ga, gb = segs[i][1], segs[j][1]
+            try:
+                inter = ga.intersection(gb)
+            except Exception:
+                continue
+            if inter.is_empty:
+                try:
+                    if ga.distance(gb) >= float(width_mm):
+                        continue
+                except Exception:
+                    continue
+                return False
+            try:
+                gtype = inter.geom_type
+            except Exception:
+                continue
+            if gtype == "Point":
+                continue
+            return False
+    return True
+
+
+def test_antiparallel_overlap_collapses():
+    # Braided-tangle shape (seed21 -12V 425 vs 436): two branches
+    # covering the same vertical run in opposite directions. One copy
+    # is electrically void: the overlap collapses, both pads stay
+    # touched, wire drops.
+    grid = _BoardGrid()
+    r1 = _pad("X1", 1.05, 5.05, size=(0.5, 0.5), ref="R1")
+    r2 = _pad("X1", 1.05, 5.55, size=(0.5, 0.5), ref="R2")
+    model = _model(net_pads=(r1, r2))
+    b0 = [(10, 50, 0), (10, 54, 0)]
+    b1 = [(10, 55, 0), (10, 51, 0)]
+    res = _route([b0, b1], net="X1")
+    params = RoutingParams()
+    new_results, report = groom_routes(
+        {"X1": res}, {"X1": 0.25}, model, grid, params, ["X1"])
+    assert report["nets"]["X1"]["status"] == "groomed"
+    assert _shipped_overlap_free(new_results, "X1", 0.25)
+    out = [tuple(tuple(v) for v in b)
+           for b in new_results["X1"].branches]
+    new_wire = sum(_branch_wire_mm(_cells_to_mm(list(b), grid)) for b in out)
+    old_wire = sum(_branch_wire_mm(_cells_to_mm(list(b), grid)) for b in (b0, b1))
+    assert new_wire < old_wire - 1e-9
+
+
+def test_offset_parallel_overlap_collapses():
+    # Braided-tangle shape (seed21 -12V 426 vs 435): two diagonals one
+    # cell apart — centerlines never meet, but 0.25mm copper touches
+    # along the run. The redundant copy collapses like an exact overlap.
+    grid = _BoardGrid()
+    r1 = _pad("X1", 1.65, 3.45, size=(0.5, 0.5), ref="R1")
+    r2 = _pad("X1", 2.15, 3.05, size=(0.5, 0.5), ref="R2")
+    model = _model(net_pads=(r1, r2))
+    b0 = [(16, 34, 0), (20, 30, 0)]
+    b1 = [(17, 34, 0), (21, 30, 0)]
+    res = _route([b0, b1], net="X1")
+    params = RoutingParams()
+    new_results, report = groom_routes(
+        {"X1": res}, {"X1": 0.25}, model, grid, params, ["X1"])
+    assert report["nets"]["X1"]["status"] == "groomed"
+    assert _shipped_overlap_free(new_results, "X1", 0.25)
+    out = [tuple(tuple(v) for v in b)
+           for b in new_results["X1"].branches]
+    new_wire = sum(_branch_wire_mm(_cells_to_mm(list(b), grid)) for b in out)
+    old_wire = sum(_branch_wire_mm(_cells_to_mm(list(b), grid)) for b in (b0, b1))
+    assert new_wire < old_wire - 1e-9

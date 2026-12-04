@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from shapely import box as _vbox
 from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
 # Touch epsilon shared by the tree audits: copper within this distance
@@ -724,16 +725,113 @@ def _emitted_segs(branches, arc_pieces):
                 yield (c1, r1, c2, r2, l1)
 
 
-def emitted_crossings(branches, arc_pieces):
+def _board_outline(model):
+    """Union of board-region polygons in board mm, or None.
+
+    One construction shared by the emit-time inside-board gate and
+    the shipped-copper audit: both test copper against the same
+    outline. None means no usable outline (callers treat that as
+    unconstrained, matching the cost grid's out-of-board blocks).
+    """
+    try:
+        polys = []
+        for rg in list(getattr(model, "board_regions", ()) or ()):
+            pts = [(float(p.x_mm), float(p.y_mm))
+                   for p in (getattr(rg, "polygon", ()) or ())]
+            if len(pts) >= 3:
+                polys.append(Polygon(pts))
+        if not polys:
+            return None
+        return unary_union(polys)
+    except Exception:
+        return None
+
+
+def _near_parallel_overlap(ga, gb, pa, pb, overlap_cells: float):
+    """Shared-copper probe for centerlines that never intersect.
+
+    Returns an ``(x, y)`` point on ``ga`` inside a near-parallel run
+    whose copper touches (buffer overlap with a linear part at least
+    one cell long), else None. Only near-parallel pairs qualify
+    (``|cos| >= cos30`` — legitimate octilinear crossings meet at 45+
+    degrees); consecutive same-branch segments are skipped (corner
+    buffers always touch at the joint).
+    """
+    try:
+        (abi, aii), (bbi, bii) = pa, pb
+    except (TypeError, ValueError):
+        abi, bbi = -1, -2
+        aii = bii = -1
+    if abi == bbi and abs(aii - bii) <= 1:
+        return None
+    try:
+        (ax0, ay0), (ax1, ay1) = ga.coords[0], ga.coords[-1]
+        (bx0, by0), (bx1, by1) = gb.coords[0], gb.coords[-1]
+    except (TypeError, ValueError, IndexError):
+        return None
+    dx1, dy1 = ax1 - ax0, ay1 - ay0
+    dx2, dy2 = bx1 - bx0, by1 - by0
+    len1 = math.hypot(dx1, dy1)
+    len2 = math.hypot(dx2, dy2)
+    if not (len1 > 0 and len2 > 0):
+        return None
+    try:
+        cos = abs(dx1 * dx2 + dy1 * dy2) / (len1 * len2)
+    except ZeroDivisionError:
+        return None
+    if cos < 0.8660254:  # cos30: crossings meet at 45+ degrees
+        return None
+    try:
+        h = float(overlap_cells) / 2.0
+        buf = ga.buffer(h, cap_style="flat").intersection(
+            gb.buffer(h, cap_style="flat"))
+    except Exception:
+        return None
+    try:
+        if buf.is_empty:
+            return None
+        linear_len = 0.0
+        geoms = getattr(buf, "geoms", None)
+        parts = list(geoms) if geoms else [buf]
+        for g in parts:
+            try:
+                if g.geom_type in ("LineString", "MultiLineString"):
+                    linear_len += float(g.length)
+                elif g.geom_type == "Polygon":
+                    linear_len += float(g.area) / max(h, 1e-9)
+            except Exception:
+                continue
+    except Exception:
+        return None
+    if linear_len < 1.0:  # need a real shared run, not a corner kiss
+        return None
+    try:
+        c = buf.centroid
+        proj = ga.project(Point(float(c.x), float(c.y)))
+        proj = max(0.0, min(float(ga.length), float(proj)))
+        pt = ga.interpolate(proj)
+        return (float(pt.x), float(pt.y))
+    except Exception:
+        return None
+
+
+def emitted_crossings(branches, arc_pieces, *, overlap_cells: float = 0.0):
     """Self-intersections of emitted copper, with provenance.
 
     Returns a list of ``(x, y, layer, (bi, i), (bj, j), kind)`` where
     ``(x, y)`` is the crossing in grid-float coordinates, ``(bi, i)``
     names branch ``bi`` segment ``i`` (``(x1, y1)->(x2, y2)``, same
-    units), and ``kind`` is ``"x"`` for an interior-interior crossing
-    or ``"t"`` for an endpoint landing strictly inside another
-    segment. Shared endpoints (joints, T-junction meetings, consecutive
-    segments) are not crossings. Fitted pieces participate exactly as
+    units), and ``kind`` is ``"x"`` for an interior-interior crossing,
+    ``"t"`` for an endpoint landing strictly inside another
+    segment, or ``"o"`` for a collinear/overlapping pair (shared
+    copper, not a point crossing). Shared endpoints (joints,
+    T-junction meetings, consecutive segments) are not crossings;
+    backtracks sharing an endpoint plus overlapping copper are
+    reported as ``"o"``. When ``overlap_cells`` is positive (track
+    width in grid cells), near-parallel pairs whose copper touches
+    (centerlines closer than the width along a run of at least one
+    cell) are also reported as ``"o"`` even when the centerlines
+    never intersect. Fitted pieces participate exactly as
     emitted (arcs flattened, like :func:`_emitted_segs`); callers that
     cannot move arc anchors skip pairs touching fitted branches
     (``bi``/``bj`` still reported so they can tell).
@@ -743,8 +841,6 @@ def emitted_crossings(branches, arc_pieces):
     groom splits and excises them. Detection only — legality stays
     with the gates and the final audit.
     """
-    from shapely.geometry import LineString
-
     def _is_end(line, px, py, eps=1e-9):
         try:
             c0, cn = line.coords[0], line.coords[-1]
@@ -774,7 +870,7 @@ def emitted_crossings(branches, arc_pieces):
                                            (float(c2), float(r2))])
                     except (TypeError, ValueError):
                         continue
-                    segs.append((layer, line, (bi, k), True))
+                    segs.append((layer, line, (bi, k), True, line.bounds))
                     k += 1
                 elif p[0] == "arc":
                     try:
@@ -786,9 +882,9 @@ def emitted_crossings(branches, arc_pieces):
                         (ax, ay), (bx, by) = pts[m], pts[m + 1]
                         if ax == bx and ay == by:
                             continue
-                        segs.append((layer,
-                                     LineString([(ax, ay), (bx, by)]),
-                                     (bi, k), True))
+                        _ln = LineString([(ax, ay), (bx, by)])
+                        segs.append((layer, _ln, (bi, k), True,
+                                     _ln.bounds))
                         k += 1
             continue
         pts = list(branch)
@@ -802,29 +898,117 @@ def emitted_crossings(branches, arc_pieces):
                 continue
             if l1 != l2 or (x1 == x2 and y1 == y2):
                 continue
-            segs.append((l1, LineString([(x1, y1), (x2, y2)]),
-                         (bi, i), False))
+            _ln = LineString([(x1, y1), (x2, y2)])
+            segs.append((l1, _ln, (bi, i), False, _ln.bounds))
     out = []
     for a in range(len(segs)):
-        la, ga, pa, _fa = segs[a]
+        la, ga, pa, _fa, ba = segs[a]
         for b in range(a + 1, len(segs)):
-            lb, gb, pb, _fb = segs[b]
+            lb, gb, pb, _fb, bb = segs[b]
             if la != lb:
+                continue
+            # Bounding-box precheck (cell units): disjoint boxes cannot
+            # intersect, and boxes further apart than the track width
+            # cannot share copper either. Shapely only runs on
+            # candidates — the O(pairs^2) loop stays cheap.
+            try:
+                (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = ba, bb
+                exact_touch = not (ax1 < bx0 or bx1 < ax0
+                                   or ay1 < by0 or by1 < ay0)
+            except (TypeError, ValueError):
+                exact_touch = True
+            if not exact_touch:
+                if overlap_cells and overlap_cells > 0:
+                    try:
+                        h = float(overlap_cells) / 2.0
+                        near_touch = not (
+                            ax1 + h < bx0 or bx1 + h < ax0
+                            or ay1 + h < by0 or by1 + h < ay0)
+                    except (TypeError, ValueError):
+                        near_touch = True
+                    if near_touch:
+                        _near = _near_parallel_overlap(
+                            ga, gb, pa, pb, float(overlap_cells))
+                        if _near is not None:
+                            out.append(_near + (la, pa, pb, "o"))
                 continue
             try:
                 inter = ga.intersection(gb)
             except Exception:
                 continue
-            if inter.is_empty or inter.geom_type != "Point":
+            if inter.is_empty:
+                if overlap_cells and overlap_cells > 0:
+                    _near = _near_parallel_overlap(
+                        ga, gb, pa, pb, float(overlap_cells))
+                    if _near is not None:
+                        out.append(_near + (la, pa, pb, "o"))
                 continue
-            px, py = float(inter.x), float(inter.y)
-            # Shared endpoints are joints, not crossings.
-            end_a, end_b = _is_end(ga, px, py), _is_end(gb, px, py)
-            if end_a and end_b:
+            if inter.geom_type == "Point":
+                px, py = float(inter.x), float(inter.y)
+                # Shared endpoints are joints, not crossings.
+                end_a, end_b = _is_end(ga, px, py), _is_end(gb, px, py)
+                if end_a and end_b:
+                    continue
+                # Endpoint-interior touch (T) vs interior-interior (X).
+                kind = "t" if (end_a != end_b) else "x"
+                out.append((px, py, la, pa, pb, kind))
                 continue
-            # Endpoint-interior touch (T) vs interior-interior (X).
-            kind = "t" if (end_a != end_b) else "x"
-            out.append((px, py, la, pa, pb, kind))
+            # Collinear/overlapping copper: a LineString (shared run),
+            # MultiPoint (touch at several points, e.g. backtrack joints)
+            # or a collection containing linear overlap. Report one
+            # "o" hit per pair at the overlap centroid so callers can
+            # split both ends and prioritize the segments for deletion.
+            # Pure shared-endpoint touches with no linear part stay
+            # joints, not crossings.
+            try:
+                gtype = inter.geom_type
+            except Exception:
+                continue
+            has_linear = gtype in ("LineString", "MultiLineString")
+            multi_touch = gtype == "MultiPoint" and len(
+                getattr(inter, "geoms", ())) > 1
+            contains_line = False
+            if gtype == "GeometryCollection":
+                try:
+                    contains_line = any(
+                        g.geom_type in ("LineString", "MultiLineString")
+                        for g in getattr(inter, "geoms", ()))
+                    multi_touch = multi_touch or sum(
+                        1 for g in getattr(inter, "geoms", ())
+                        if g.geom_type == "Point") > 1
+                except Exception:
+                    contains_line = False
+            if not (has_linear or contains_line or multi_touch):
+                continue
+            try:
+                cx, cy = float(inter.centroid.x), float(inter.centroid.y)
+            except Exception:
+                continue
+            # Consecutive segments of one branch share an endpoint by
+            # construction; a pure endpoint touch there is the joint
+            # itself. A linear overlap (or multi-touch) is a backtrack
+            # even there, so only skip when both pair ends coincide.
+            try:
+                (abi, aii), (bbi, bii) = pa, pb
+            except (TypeError, ValueError):
+                abi, bbi = -1, -2
+                aii = bii = -1
+            if abi == bbi and abs(aii - bii) <= 1:
+                try:
+                    la0 = ga.coords[0]
+                    la1 = ga.coords[-1]
+                    lb0 = gb.coords[0]
+                    lb1 = gb.coords[-1]
+                except (TypeError, ValueError, IndexError):
+                    continue
+                a_end = {(round(float(la0[0]), 9), round(float(la0[1]), 9)),
+                           (round(float(la1[0]), 9), round(float(la1[1]), 9))}
+                b_end = {(round(float(lb0[0]), 9), round(float(lb0[1]), 9)),
+                         (round(float(lb1[0]), 9), round(float(lb1[1]), 9))}
+                same = a_end == b_end
+                if not (has_linear or contains_line) and not same:
+                    continue
+            out.append((cx, cy, la, pa, pb, "o"))
     return out
 
 
@@ -1072,8 +1256,16 @@ def _touch_margin(branches, arc_pieces, grid, model, net_name,
     return min_margin
 
 
-def _emit_inside_board(branches, arc_pieces, grid, model) -> bool:
+def _emit_inside_board(branches, arc_pieces, grid, model,
+                       track_half_mm: float = 0.0,
+                       clearance_mm: float = 0.0) -> bool:
     """True when all emitted copper stays inside the board outline.
+
+    The check is on copper edges, not centerlines: each segment is
+    buffered by ``track_half_mm + clearance_mm`` before the cover
+    test, so a centerline hugging the outline with copper hanging
+    over the edge (or inside the clearance band) fails. Defaults
+    preserve the legacy centerline test.
 
     Unknown outline (no board regions on the model) counts as inside:
     the cost grid derives its out-of-board blocks from the same
@@ -1087,20 +1279,18 @@ def _emit_inside_board(branches, arc_pieces, grid, model) -> bool:
     if not regions:
         return True
     try:
-        polys = []
-        for rg in regions:
-            pts = [(float(p.x_mm), float(p.y_mm))
-                   for p in (getattr(rg, "polygon", ()) or ())]
-            if len(pts) >= 3:
-                polys.append(Polygon(pts))
-        if not polys:
+        board = _board_outline(model)
+        if board is None:
             return False
-        from shapely.ops import unary_union
-        board = unary_union(polys)
         ox, oy = grid.origin_mm
         res = grid.resolution_mm
         if not (res and res > 0):
             return False
+        try:
+            halo = max(0.0, float(track_half_mm or 0.0)
+                       + float(clearance_mm or 0.0))
+        except (TypeError, ValueError):
+            halo = 0.0
     except Exception:
         return False
     try:
@@ -1111,6 +1301,13 @@ def _emit_inside_board(branches, arc_pieces, grid, model) -> bool:
                                oy + (r2 + 0.5) * res)])
             if seg.is_empty:
                 continue
+            if halo > 0:
+                try:
+                    seg = seg.buffer(halo)
+                except Exception:
+                    return False
+                if seg.is_empty:
+                    continue
             if not board.covers(seg):
                 return False
     except Exception:
@@ -1125,10 +1322,12 @@ def copper_clears(branches, arc_pieces, grid, model, net_name,
 
     Returns ``(True, margin_mm)`` when every emitted edge clears
     ``clearance_mm`` against foreign copper and stays inside the board
-    outline; otherwise ``(False, margin)`` and the veto stands.
+    outline (copper edges, buffered by half width plus clearance);
+    otherwise ``(False, margin)`` and the veto stands.
     """
     try:
-        if not _emit_inside_board(branches, arc_pieces, grid, model):
+        if not _emit_inside_board(branches, arc_pieces, grid, model,
+                                  track_half_mm, clearance_mm):
             _tally("copper_clears.outside_board")
             return False, 0.0
         margin = _touch_margin(branches, arc_pieces, grid, model,
@@ -1381,15 +1580,16 @@ def audit_routed_tree(pcb_tree, net_routes) -> dict:
     (:func:`net_copper_islands` + :func:`pad_region_groups`) and
     copper shorts (:func:`net_shorts`) — over ``net_routes`` and returns
     ``{"connectivity_splits": {net: {...}}, "copper_shorts": {net:
-    {...}}, "failed_reasons": {net: reason}}``. Empty splits/shorts
-    means the copper ships. Call after any stage that rewrites copper
-    (route, reflow, lift, polish): gates prevent dirty copper at route
-    time, this verifies what actually ships.
+    {...}}, "copper_edge": {net: {...}}, "failed_reasons": {net:
+    reason}}``. Empty splits/shorts/edge means the copper ships. Call
+    after any stage that rewrites copper (route, reflow, lift, polish):
+    gates prevent dirty copper at route time, this verifies what
+    actually ships.
     """
     from ..board_model import board_model as _board_model
 
     out = {"connectivity_splits": {}, "copper_shorts": {},
-           "failed_reasons": {}}
+           "copper_edge": {}, "failed_reasons": {}}
     try:
         # Accepts an SExpr tree or an already-built model (harnesses
         # often hold the latter).
@@ -1456,7 +1656,165 @@ def audit_routed_tree(pcb_tree, net_routes) -> dict:
             out["failed_reasons"][net] = (
                 f"{net} copper touches {', '.join(touched)} "
                 f"on the final board — routed net must not short")
+    try:
+        out["copper_edge"].update(
+            _audit_board_edge_overhang(model, set(routes)))
+    except Exception:
+        pass
+    for _net, _hit in out["copper_edge"].items():
+        if _net not in out["failed_reasons"]:
+            out["failed_reasons"][_net] = (
+                f"{_net} copper {_hit.get('worst_mm', 0.0):.3f}mm past "
+                f"the board edge on the final board — routed copper "
+                f"must stay inside the outline")
     return out
+
+
+def _audit_board_edge_overhang(model, nets) -> dict:
+    """Nets whose shipped copper edges cross the board outline.
+
+    Centerline-inside is not enough: each track/arc is buffered by
+    its own half width (vias by half the annulus size) before the
+    cover test, so copper hanging over the edge fails even when every
+    centerline is inside. Returns
+    ``{net: {"worst_mm": <deepest overhang>, "at": (x, y)}}`` for
+    offenders only; empty when all copper is inside.
+    """
+    try:
+        board = _board_outline(model)
+        if board is None:
+            return {}
+    except Exception:
+        return {}
+    try:
+        by_net: dict = {}
+        for t in list(getattr(model, "tracks", None) or ()):
+            if getattr(t, "net_name", None) not in nets:
+                continue
+            try:
+                w = float(getattr(t, "width_mm", 0.0) or 0.0) / 2.0
+                g = LineString([(float(t.start.x_mm),
+                                 float(t.start.y_mm)),
+                                (float(t.end.x_mm),
+                                 float(t.end.y_mm))])
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if g.is_empty:
+                continue
+            by_net.setdefault(t.net_name, []).append(
+                (g if w <= 0 else g.buffer(w), g.centroid))
+        for a in list(getattr(model, "arcs", None) or ()):
+            if getattr(a, "net_name", None) not in nets:
+                continue
+            try:
+                from .biarc import sample_circular_arc
+                pts = sample_circular_arc(
+                    (float(a.start.x_mm), float(a.start.y_mm)),
+                    (float(a.mid.x_mm), float(a.mid.y_mm)),
+                    (float(a.end.x_mm), float(a.end.y_mm)), 16)
+                w = float(getattr(a, "width_mm", 0.0) or 0.0) / 2.0
+                g = LineString([(float(x), float(y)) for x, y in pts])
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if g.is_empty:
+                continue
+            by_net.setdefault(a.net_name, []).append(
+                (g if w <= 0 else g.buffer(w), g.centroid))
+        for v in list(getattr(model, "vias", None) or ()):
+            if getattr(v, "net_name", None) not in nets:
+                continue
+            try:
+                r = float(getattr(v, "size_mm", 0.0) or 0.0) / 2.0
+                c = Point(float(v.position.x_mm),
+                          float(v.position.y_mm))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if c.is_empty:
+                continue
+            by_net.setdefault(v.net_name, []).append(
+                (c if r <= 0 else c.buffer(r), c))
+    except Exception:
+        return {}
+    hits: dict = {}
+    for net, geoms in by_net.items():
+        worst = 0.0
+        at = None
+        for g, fallback in geoms:
+            try:
+                if board.covers(g):
+                    continue
+                # Overhang depth: farthest outside vertex from the
+                # board boundary (representative_point can land
+                # mid-sliver and understate it).
+                outside = g.difference(board)
+                if outside.is_empty:
+                    continue
+                try:
+                    ring_pts = []
+                    _gs = (list(getattr(outside, "geoms", None) or [])
+                           if outside.geom_type.startswith("Multi")
+                           else [outside])
+
+                    def _coords(geom):
+                        try:
+                            if geom.geom_type == "Polygon":
+                                return list(geom.exterior.coords)
+                            if geom.geom_type == "LineString":
+                                return list(geom.coords)
+                            if geom.geom_type == "Point":
+                                return [(geom.x, geom.y)]
+                        except (TypeError, ValueError, AttributeError):
+                            pass
+                        return []
+
+                    for _part in _gs:
+                        if _part.geom_type == "Polygon":
+                            ring_pts.extend(_coords(_part))
+                            try:
+                                _holes = list(_part.interiors or ())
+                            except (TypeError, ValueError, AttributeError):
+                                _holes = []
+                            for _hole in _holes:
+                                try:
+                                    ring_pts.extend(list(_hole.coords))
+                                except (TypeError, ValueError,
+                                        AttributeError):
+                                    continue
+                        else:
+                            ring_pts.extend(_coords(_part))
+                    bnd = board.boundary
+                    scored = []
+                    for _qx, _qy in ring_pts:
+                        try:
+                            scored.append((bnd.distance(
+                                Point(float(_qx), float(_qy))),
+                                float(_qx), float(_qy)))
+                        except (TypeError, ValueError):
+                            continue
+                    if scored:
+                        depth, fx, fy = max(scored)
+                    else:
+                        far = outside.representative_point()
+                        depth = float(bnd.distance(far))
+                        fx, fy = float(far.x), float(far.y)
+                except Exception:
+                    depth = 0.0
+                    try:
+                        fx, fy = float(fallback.x), float(fallback.y)
+                    except (TypeError, ValueError):
+                        fx, fy = 0.0, 0.0
+                        depth = max(depth, 0.001)
+                if depth >= worst:
+                    worst, at = depth, (round(fx, 3), round(fy, 3))
+            except Exception:
+                continue
+        if at is not None and worst > 1e-9:
+            hits[net] = {"worst_mm": round(worst, 3), "at": at}
+        elif at is not None:
+            # Covers failed but no measurable outside part (pure
+            # boundary touch): still an overhang witness.
+            hits[net] = {"worst_mm": 0.0, "at": at}
+    return hits
 
 
 def commit_shaped_copper(incoming_tree, stored, new_results, changed,
@@ -1498,7 +1856,8 @@ def commit_shaped_copper(incoming_tree, stored, new_results, changed,
         except Exception:
             break
         dirty = sorted(set(audit.get("connectivity_splits", {}))
-                       | set(audit.get("copper_shorts", {})))
+                       | set(audit.get("copper_shorts", {}))
+                       | set(audit.get("copper_edge", {})))
         dirty = [n for n in dirty if n in active]
         if not dirty:
             break
