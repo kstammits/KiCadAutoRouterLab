@@ -73,10 +73,12 @@ def _body_poly_map(
 def _pose_parent_silk(fp, positions, rows):
     """Posed silk strokes + centroid for one footprint.
 
-    Returns ``([(x1, y1, x2, y2, width_mm), ...], (hx, hy))`` in board
-    frame. Ghosts (and pad-less footprints) use filed geometry; the rest
-    rigid-fit from the pad cloud exactly like courtyard posing. Never
-    raises: malformed input yields empty strokes and the filed centroid.
+    Returns ``([(x1, y1, x2, y2, width_mm, layer), ...], (hx, hy))`` in
+    board frame (``layer`` is the source ``*.SilkS`` side, ``""`` when the
+    filed segment predates side tagging). Ghosts (and pad-less
+    footprints) use filed geometry; the rest rigid-fit from the pad
+    cloud exactly like courtyard posing. Never raises: malformed input
+    yields empty strokes and the filed centroid.
     """
     try:
         home = (float(fp.x_mm), float(fp.y_mm))
@@ -89,7 +91,7 @@ def _pose_parent_silk(fp, positions, rows):
         if getattr(fp, "ghost", False) or rows is None or len(rows) == 0:
             return [
                 (s.start.x_mm, s.start.y_mm, s.end.x_mm, s.end.y_mm,
-                 float(s.width_mm))
+                 float(s.width_mm), getattr(s, "layer", "") or "")
                 for s in segs
             ], home
         pad_rows = [int(r) for r in rows]
@@ -103,11 +105,12 @@ def _pose_parent_silk(fp, positions, rows):
             for i in range(0, len(fitted) - 1, 2)
         ]
         widths = [float(s.width_mm) for s in segs]
+        layers = [getattr(s, "layer", "") or "" for s in segs]
         home = _pose_ring([(home[0], home[1])], fp, positions, pad_rows)[0]
         out = []
         for i, (x1, y1, x2, y2) in enumerate(posed):
             try:
-                out.append((x1, y1, x2, y2, widths[i]))
+                out.append((x1, y1, x2, y2, widths[i], layers[i]))
             except (IndexError, TypeError, ValueError):
                 continue
         return out, (float(home[0]), float(home[1]))
@@ -127,6 +130,10 @@ class PosedGeometry:
         self.bodies: Dict[str, object] = {}
         self.layers: Dict[str, str] = {}
         self.copper: List[object] = []
+        # Parallel to ``copper``: ``F``/``B`` for SMD-side copper, ``T``
+        # for through-hole copper (spans sides, blocks labels on both
+        # faces), ``""`` when the side is unknown (fail closed — blocks).
+        self.copper_sides: List[str] = []
         self.silk: Dict[str, list] = {}
         self.silk_memo: Dict[tuple, object] = {}
 
@@ -143,10 +150,13 @@ def build_finish_geometry(
 ) -> PosedGeometry:
     """Pose every body, copper shape, and silk stroke once for the finish.
 
-    Same visibility the orbit walls feel: any pad with copper on either
-    side (THT spans sides, so it is covered once), all bodies regardless
-    of layer. ``new_poses`` supplies the final rigid deltas; ``positions``
-    the frozen pad coordinates.
+    Bodies keep their footprint layer in ``geo.layers`` so labels can
+    ignore opposite-side SMD bodies (physical stack-through: an ``F``
+    label over a ``B`` body is behind the board, never ink-on-part).
+    Copper is tagged per poly in ``geo.copper_sides`` (``F``/``B`` SMD,
+    ``T`` through-hole spanning both faces); silk strokes carry their
+    own ``*.SilkS`` side. ``new_poses`` supplies the final rigid deltas;
+    ``positions`` the frozen pad coordinates.
     """
     geo = PosedGeometry()
     geo.bodies = _body_poly_map(positions, fp_uuids, fp_local_to_rows, fp_by_uuid)
@@ -155,6 +165,7 @@ def build_finish_geometry(
         if fp is None:
             continue
         geo.layers[uuid] = fp.layer
+    from ..board_model.labels import fp_side as _fp_side
     cu_layers = tuple(getattr(model, "copper_layers", ()) or ())
     n_pads = len(region_pads)
     for _i in range(n_pads):
@@ -173,11 +184,25 @@ def build_finish_geometry(
                 position=Point(float(positions[_i, 0]), float(positions[_i, 1])),
                 angle_deg=_pad.angle_deg + _da,
             )
-            if (pad_present_on_layer(_posed, _fp.layer, "F.Cu", cu_layers)
-                    or pad_present_on_layer(_posed, _fp.layer, "B.Cu", cu_layers)):
-                _poly = pad_copper_polygon(_posed)
-                if _poly is not None and not _poly.is_empty:
-                    geo.copper.append(_poly)
+            _on_f = pad_present_on_layer(_posed, _fp.layer, "F.Cu", cu_layers)
+            _on_b = pad_present_on_layer(_posed, _fp.layer, "B.Cu", cu_layers)
+            if not (_on_f or _on_b):
+                continue
+            _poly = pad_copper_polygon(_posed)
+            if _poly is not None and not _poly.is_empty:
+                geo.copper.append(_poly)
+                try:
+                    _tht = bool(_pad.is_through_hole)
+                except Exception:
+                    _tht = False
+                if _tht:
+                    geo.copper_sides.append("T")
+                elif _on_f and not _on_b:
+                    geo.copper_sides.append("F")
+                elif _on_b and not _on_f:
+                    geo.copper_sides.append("B")
+                else:
+                    geo.copper_sides.append(_fp_side(_fp.layer))
         except Exception:
             continue
     _uuid_to_li = {uuid: li for li, uuid in enumerate(fp_uuids)}

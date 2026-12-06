@@ -892,6 +892,7 @@ async function polishScopedNets() {
       diag.textContent = `stash stale (${msg}) — re-routing ${nets.length} net${nets.length > 1 ? "s" : ""} at effort 3 instead`;
       selectedNets = new Set(nets);
       syncNetRowSelection();
+      if (typeof refreshNetDots === "function") await refreshNetDots();
       await routeSelectedNets({ smooth_effort: 3 });
       return;
     }

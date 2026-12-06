@@ -120,6 +120,52 @@ def _net_items(model, net):
     return items
 
 
+def _namespace_ids(svg_inner, prefix):
+    """Prefix every id="..." and url(#...) so two masters coexist.
+
+    render_board_svg emits layer groups, the vias group, DRC markers and
+    marker defs with bare ids; two masters on one page would duplicate
+    them (invalid, and url(#...) refs could resolve to the wrong master).
+    One regex over id=" (never data-* attributes) plus one over
+    url(#...) keeps every reference pointing at its own master.
+    """
+    svg_inner = re.sub(r'\bid="([^"]+)"',
+                       lambda m: 'id="%s%s"' % (prefix, m.group(1)),
+                       svg_inner)
+    svg_inner = re.sub(r'url\(#([^)]+)\)',
+                       lambda m: 'url(#%s%s)' % (prefix, m.group(1)),
+                       svg_inner)
+    return svg_inner
+
+
+def _master_svg(full_svg, gid):
+    """One shared master: full-board content wrapped in <g id=gid>.
+
+    Panels reference it via <use href="#gid"> instead of each embedding
+    a ~400KB copy (124 copies = ~49MB per gallery). The holder lives in
+    <defs> so it never paints directly; <use> shadow clones still paint
+    in each panel's own viewBox. Zero-size + overflow hidden (never
+    display:none, which would suppress <use> rendering).
+    """
+    m = re.search(r'<svg[^>]*>', full_svg)
+    inner = full_svg[m.end():]
+    assert inner.rstrip().endswith("</svg>")
+    inner = inner[:inner.rfind("</svg>")]
+    inner = _namespace_ids(inner, gid + "-")
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" '
+            'style="position:absolute;overflow:hidden" aria-hidden="true">'
+            '<defs><g id="%s">%s</g></defs></svg>' % (gid, inner))
+
+
+def _panel_svg(gid, items, vb, disp_w, disp_h):
+    """One before/after panel: dimmed master clone + bright net copper."""
+    bright = "".join(el for _, el, _ in items)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="%s" '
+            'width="%d" height="%d">'
+            '<use href="#%s" opacity="0.18"/>%s</svg>'
+            % (vb, disp_w, disp_h, gid, bright))
+
+
 def net_pair_html(pre_pcb, post_pcb, picks, title, subtitle):
     """Before/after of one net's copper only, cropped to changed copper."""
     pre = board_model(parse_file(pre_pcb))
@@ -128,6 +174,8 @@ def net_pair_html(pre_pcb, post_pcb, picks, title, subtitle):
     parts = ['<html><head><meta charset="utf-8"><title>%s</title></head>'
              '<body style="background:#0d1118;color:#ddd;font-family:sans-serif;max-width:1040px">'
              '<h1>%s</h1><p>%s</p>' % (html.escape(title), html.escape(title), subtitle)]
+    parts.append(_master_svg(bg_b, "gal-before"))
+    parts.append(_master_svg(bg_a, "gal-after"))
     for pick in picks:
         net, cap = pick[0], pick[1]
         box = pick[2] if len(pick) > 2 else None
@@ -152,24 +200,15 @@ def net_pair_html(pre_pcb, post_pcb, picks, title, subtitle):
         disp_w = 490
         disp_h = int(min(640, max(140, disp_w * hgt / max(wdt, 1e-6))))
 
-        def _svg(full_svg, items):
-            m = re.search(r'viewBox="[^"]+"', full_svg)
-            svg = full_svg[:m.start()] + 'viewBox="%s"' % vb + full_svg[m.end():]
-            svg = svg.replace('width="100%" height="100%"',
-                              'width="%d" height="%d"' % (disp_w, disp_h), 1)
-            gt = svg.find(">")
-            svg = svg[:gt + 1] + '<g opacity="0.18">' + svg[gt + 1:]
-            close = svg.rfind("</svg>")
-            bright = "".join(el for _, el, _ in items)
-            return svg[:close] + "</g>" + bright + svg[close:]
-
         n_arc_after = sum(1 for k, _, _ in post_items if k[0] == "a")
         print("  %s: box %.1f x %.1f mm, arcs after %d" %
               (net, wdt, hgt, n_arc_after), flush=True)
         parts.append("<h2>%s — %s</h2>" % (html.escape(net), html.escape(cap)))
         parts.append('<div style="display:flex;gap:8px">')
-        parts.append("<div>before<br>%s</div>" % _svg(bg_b, pre_items))
-        parts.append("<div>after<br>%s</div>" % _svg(bg_a, post_items))
+        parts.append("<div>before<br>%s</div>"
+                     % _panel_svg("gal-before", pre_items, vb, disp_w, disp_h))
+        parts.append("<div>after<br>%s</div>"
+                     % _panel_svg("gal-after", post_items, vb, disp_w, disp_h))
         parts.append("</div>")
     parts.append("</body></html>")
     return "\n".join(parts)

@@ -558,9 +558,14 @@ def _footprint_ref_svg(fp) -> str:
     if not label_text:
         return ""
     cx, cy = _courtyard_centroid(fp)
+    # Same fill+stroke pair as the labeled path (default 0.15 mm filed
+    # thickness): a fill-only fallback renders visibly thinner than real
+    # refs and breaks the state-CSS invariant that stroke matches fill.
     return (
         f'<text x="{_fmt(cx)}" y="{_fmt(cy - 0.5)}" '
-        f'fill="{REF_TEXT}" font-family="monospace" font-size="1">'
+        f'fill="{REF_TEXT}" stroke="{REF_TEXT}" stroke-width="0.150" '
+        f'paint-order="stroke" font-family="monospace" font-size="1" '
+        f'text-anchor="middle">'
         f"{html.escape(label_text)}</text>"
     )
 
@@ -797,6 +802,15 @@ def _vias_svg(model: BoardModel, colors: Dict[str, str],
             out.append(
                 f'<circle cx="{x}" cy="{y}" r="{_fmt(hr)}" fill="{HOLE_BG}" pointer-events="none"/>'
             )
+        # Transparent hit disk (appended last so the :first-of-type highlight
+        # selector still lands on the visual annulus): the visual circles are
+        # pointer-events:none, so without this the via is unclickable and
+        # hole clicks fall through to whatever is underneath. Radius covers
+        # the annulus outer edge (r + half the 0.2 stroke).
+        out.append(
+            f'<circle cx="{x}" cy="{y}" r="{_fmt(r + 0.1)}" fill="#fff" '
+            f'fill-opacity="0" stroke="none" pointer-events="all"/>'
+        )
         out.append("</g>")
     out.append("</g>")
     return out

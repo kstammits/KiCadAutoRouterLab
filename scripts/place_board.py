@@ -53,6 +53,8 @@ LEGALIZE = {
     "wall_exponent": 2.0, "convergence_eps_m": 2e-5,
     "align_angle_k_N": 0, "align_pos_k_N_m": 0,
     "align_deadband_deg": 10, "align_radius_m": 0.020,
+    "unjam_enabled": True,
+    "unjam_hop_mm": 1.0, "unjam_max_trips": 3,
 }
 TIDY = {
     "attraction_k_N": 0.002, "wall_k_N": 0.1, "damping_Ns_m": 0.12,
@@ -62,6 +64,7 @@ TIDY = {
     "align_angle_k_N": 3e-3, "align_pos_k_N_m": 0.5,
     "align_deadband_deg": 10, "align_radius_m": 0.020,
     "contact_tangent_gamma": 0, "max_iterations": 150,
+    "unjam_enabled": False,
 }
 
 
@@ -139,8 +142,8 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
                    "walls": len(proposal.wall_violations or ())})
     print(f"  place: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
           f"nudged={applied} skipped={skipped}", flush=True)
-    # Stage 2: legalize.
-    params = PlacementParams.from_dict(LEGALIZE)
+    # Stage 2: legalize (deterministic unjam: same board = identical hops).
+    params = PlacementParams.from_dict(dict(LEGALIZE))
     proposal = run_placement(model, params)
     tree, applied, skipped = _apply_stage(tree, model, proposal)
     model = apply_deltas(model, proposal.deltas or {},
@@ -149,9 +152,11 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
                    "stop": proposal.stop_reason,
                    "legal": bool(proposal.legality_is_legal),
                    "overlaps": len(proposal.overlapping_pairs or ()),
-                   "walls": len(proposal.wall_violations or ())})
+                   "walls": len(proposal.wall_violations or ()),
+                   "unjam_trips": len(getattr(proposal, "unjam_trips", ()) or ())})
     print(f"  legalize: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
-          f"nudged={applied} skipped={skipped}", flush=True)
+          f"nudged={applied} skipped={skipped} "
+          f"unjam={len(getattr(proposal, 'unjam_trips', ()) or ())}", flush=True)
     # Stage 3: tidy (skipped with skip_tidy — legalize pose ships as-is).
     if skip_tidy:
         print("  tidy: skipped", flush=True)
@@ -178,7 +183,8 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
         if audit.is_legal:
             stages.append({"stage": f"audit{p}", "overlaps": 0, "walls": 0})
             break
-        params = PlacementParams.from_dict(dict(LEGALIZE, max_iterations=2000))
+        params = PlacementParams.from_dict(
+            dict(LEGALIZE, max_iterations=2000))
         proposal = run_placement(model, params)
         tree, applied, skipped = _apply_stage(tree, model, proposal)
         model = apply_deltas(model, proposal.deltas or {},

@@ -57,6 +57,26 @@ def _norm360(angle_deg: float) -> float:
     return a
 
 
+def fp_side(layer: str) -> str:
+    """Board side of a footprint/layer name: ``F``, ``B``, or ``""``.
+
+    Labels live on their parent's side (``F.SilkS``/``F.Fab`` for
+    ``F.Cu`` parts, ``B.*`` for ``B.Cu``); a label only collides with
+    same-side bodies/copper/silk, so opposite-side SMD parts never
+    block it while THT copper still does (handled at the call sites).
+    Unknown layers read as ``""`` (block everything — fail closed).
+    """
+    try:
+        s = str(layer or "")
+    except Exception:
+        return ""
+    if s.startswith("F"):
+        return "F"
+    if s.startswith("B"):
+        return "B"
+    return ""
+
+
 def label_board_angle(local_angle_deg: float, fp_angle_deg: float) -> float:
     """Board-frame orientation of a label riding on a footprint.
 

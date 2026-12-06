@@ -695,6 +695,13 @@ viewport?.addEventListener("click", e => {
   const copperEl = e.target.closest(".track, .via");
   if (copperEl) {
     selectNetFromCopper(copperEl.dataset.net, e.shiftKey || e.ctrlKey || e.metaKey);
+    return;
+  }
+  // Empty-board click clears the net selection (plain click only, so
+  // Shift-clicks never wipe a multi-net selection by accident). Never
+  // touches footprint selection.
+  if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    clearNetSelection();
   }
 });
 
@@ -706,6 +713,19 @@ function highlightSelectedNets() {
   });
 }
 
+// Clear the net selection from any entry point (board re-click,
+// empty-board click, Esc). Single place that mirrors the empty set into
+// copper highlights, the nets table, the route diag, and the terminal dots.
+function clearNetSelection() {
+  if (selectedNets.size === 0) return;
+  selectedNets.clear();
+  highlightSelectedNets();
+  if (typeof syncNetRowSelection === "function") syncNetRowSelection();
+  if (typeof terminalsOverlayData !== "undefined") terminalsOverlayData = [];
+  if (typeof renderTerminalsOverlay === "function") renderTerminalsOverlay();
+  if (routeDiag) routeDiag.textContent = "";
+}
+
 function selectNetFromCopper(net, additive) {
   if (!net) {
     const diag = routeDiag;
@@ -715,6 +735,11 @@ function selectNetFromCopper(net, additive) {
   if (additive) {
     if (selectedNets.has(net)) selectedNets.delete(net);
     else selectedNets.add(net);
+  } else if (selectedNets.size === 1 && selectedNets.has(net)) {
+    // Plain re-click on the sole selected net clears it, so a board-only
+    // selection can return to empty ("Route All Unprotected").
+    clearNetSelection();
+    return;
   } else {
     selectedNets.clear();
     selectedNets.add(net);
@@ -723,6 +748,8 @@ function selectNetFromCopper(net, additive) {
   highlightSelectedNets();
   // Sync nets table rows if rendered (single helper: rows + header + counts)
   syncNetRowSelection();
+  // Dots follow the board selection too (no camera move from copper).
+  if (typeof refreshNetDots === "function") refreshNetDots();
   const diag = routeDiag;
   if (diag) {
     diag.textContent = selectedNets.size

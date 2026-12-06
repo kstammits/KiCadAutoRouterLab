@@ -233,7 +233,8 @@ def _silk_segments(
             width = _stroke_width_mm(node)
             for seg in _graphic_segments(node, to_board):
                 try:
-                    out.append(SilkSegment(start=seg[0], end=seg[1], width_mm=width))
+                    out.append(SilkSegment(start=seg[0], end=seg[1], width_mm=width,
+                                           layer=layer_name))
                 except (TypeError, IndexError, AttributeError):
                     continue
     return tuple(out)

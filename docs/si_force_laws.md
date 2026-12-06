@@ -176,6 +176,38 @@ x_i ← x_i + 0.5 · depth_i · û_near     per overlapping pair
 - Velocities are zeroed after the pass; residual force is re-read at the
   ejected pose so the stop reason stays honest.
 
+### In-loop unjam hop (locked-trap escape, legalize only)
+
+Two hooks share one per-part test, both on the full stall-window
+cadence (short windows are blind to limit-cycle chatter, whose
+short-window mean never goes quiet while the full window averages the
+cycle out): (1) at each window boundary, every movable whose own
+window-mean went quiet is offered a hop mid-run, so a lone trapped
+part is rescued while the rest of the board is still settling; (2) at
+a loaded global stall verdict, a last-chance pass before declaring
+stalled. A part qualifies only when loaded (contact + pull above 5x/1x
+the settle scale) AND geometrically overlapping a locked same-layer
+body (penetration area, never halo proximity):
+
+```
+trapped  = loaded contact + pull AND true locked overlap
+hop      = best of {perp(blocker) toward pull, perp flipped} + 0.5·blocker,
+           1mm (2mm ≥ trip 3), vetoed unless overlap shrinks-or-holds
+           and the landing stays wall-legal-or-no-worse
+```
+
+Halo standoffs and the board wall never justify a hop, and every
+candidate landing is scored (locked overlap + wall depth, same audit
+math): a hop that would trade the overlap for a wall protrusion is
+vetoed and consumes no trip (sweeps: D5 hopped out of a jack overlap
+and landed 0.7 mm past the wall before the veto existed). Determinism
+is structural — fixed candidate order over deterministic geometry, no
+RNG. Per-part trips are capped (`unjam_max_trips`, 3) and the run total
+is capped (3x that), so a pathological board burns budget instead of
+hopping forever.
+`unjam_enabled` off by default (legalize preset turns it on);
+`stall_window=0` disables the verdict and the hops with it.
+
 ### Viscous damping (the physics damper)
 ```
 F_damp = −c · v                                   c in N·s/m
@@ -286,6 +318,9 @@ mean. `stall_window=0` disables.
 | `align_deadband_deg` | deg | 10.0 | consensus error ignored by the snap |
 | `align_radius_m` | m | 0.020 | neighbor-search radius (k-nearest 6) |
 | `include_power_nets` | — | true | kill-switch for power-rail participation |
+| `unjam_enabled` | — | false | in-loop locked-trap hops (Legalize: true) |
+| `unjam_hop_mm` | mm | 1.0 | hop length per trip (2x from trip 3) |
+| `unjam_max_trips` | — | 3 | max hops per part per run (run total 3x) |
 
 Regime map (no single ratio both clusters scattered starts and legalizes
 placed boards — use two stages):
@@ -294,8 +329,10 @@ placed boards — use two stages):
   Tightens groups to ~0.3–0.6 of start spread, zero overlap.
 - Legalize (placed boards: tube111, DCCF): `attraction_k_N` ≈ 0.004
   with `wall_k_N` ≈ 0.08–0.1, `damping` 0.12–0.15, `wall_halo_m` 0.5 mm,
-  `dt` 1 ms. The shorter halo (engine default 6 mm) keeps dense neighbor
-  fields from overriding a part's own wall; Cluster uses a 1 mm halo.
+  `dt` 1 ms, `unjam_enabled` true (deterministic hops escape locked traps;
+  trips logged in `unjam_trips`). The shorter halo (engine default 6 mm)
+  keeps dense neighbor fields from overriding a part's own wall; Cluster
+  uses a 1 mm halo.
 - Tidy (placed boards + Manhattan snap): Legalize values plus
   `align_angle_k_N` 3e-3, `align_pos_k_N_m` 0.5, `friction_N` 1e-4 (freeze
   bar 2 mN: above chatter, below the ~6 mN align couple),

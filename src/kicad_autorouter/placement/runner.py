@@ -193,6 +193,7 @@ def run_placement(
         all_dbg = {"per_iteration": [], "depen": [], "label_samples": []}
         any_region = False
         any_depen = False
+        all_unjam: List[Tuple[str, float, float, int]] = []
 
         for region_idx, region in enumerate(model.board_regions):
             region_pad_indices = []
@@ -226,7 +227,7 @@ def run_placement(
                 (region_deltas, region_forces, region_iters, region_comps,
                  region_frames, region_force_frames, region_stop,
                  region_residual, region_dbg, region_depen,
-                 region_label_deltas) = _run_region_simulation(
+                 region_label_deltas, region_unjam) = _run_region_simulation(
                     region_idx, model.board_regions[region_idx],
                     region_pad_indices, region_pads, region_pad_to_fp_idx,
                     region_fp_uuid_to_pad_indices, region_global_pad_idx_to_local,
@@ -243,6 +244,7 @@ def run_placement(
                 all_label_deltas.update(region_label_deltas)
                 all_forces.update(region_forces)
                 all_components.update(region_comps)
+                all_unjam.extend(region_unjam or [])
                 total_iterations = max(total_iterations, region_iters)
                 max_final_disp = max(max_final_disp, max(
                     (math.hypot(dx, dy) for dx, dy, _ in region_deltas.values()),
@@ -300,6 +302,7 @@ def run_placement(
                 if fp.ref and courtyard_is_degenerate(fp)
             )),
             debug_trace=all_dbg,
+            unjam_trips=tuple(all_unjam),
         )
 
     # Single region mode: create a virtual region covering the whole board
@@ -320,7 +323,7 @@ def run_placement(
     (region_deltas, region_forces, region_iters, region_comps,
      region_frames, region_force_frames, region_stop,
      region_residual, region_dbg, region_depen,
-     region_label_deltas) = _run_region_simulation(
+     region_label_deltas, region_unjam) = _run_region_simulation(
         0, virtual_region,
         region_pad_indices, region_pads, region_pad_to_fp_idx,
         region_fp_uuid_to_pad_indices, region_global_pad_idx_to_local,
@@ -371,6 +374,7 @@ def run_placement(
             if fp.ref and courtyard_is_degenerate(fp)
         )),
         debug_trace=region_dbg,
+        unjam_trips=tuple(region_unjam or ()),
     )
 
 

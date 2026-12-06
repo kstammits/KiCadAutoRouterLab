@@ -59,6 +59,11 @@ class PlacementProposal:
     # all fall back to the pad bounding box for these parts. Surfaced so a
     # bad library footprint is visible instead of silently body-less.
     degenerate_bodies: Tuple[str, ...] = ()
+    # In-loop unjam hops: one entry per trapped-part trip
+    # (uuid, dx_mm, dy_mm, trip_index). Empty when unjam is off or no trap
+    # fired. Headless callers use it to tell a hop-assisted settle from a
+    # clean one.
+    unjam_trips: Tuple[Tuple[str, float, float, int], ...] = ()
     # Debug instrumentation (only populated when params.debug is True).
     # Keys: "per_iteration" (list of per-iteration snapshots), "depen"
     # (before/after overlap + steps applied for the depenetration pass),

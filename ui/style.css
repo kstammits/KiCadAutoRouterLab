@@ -316,10 +316,14 @@
      fp-movable / inline paint via updateFootprintVisuals. */
   .footprint:not(.fp-selected) line.sel-halo { display: none; }
   .footprint.fp-movable line { stroke: #5b6b7a; stroke-width: 0.1; opacity: 0.45; }
-  .footprint.fp-locked text { fill: #e06c75; }
-  .footprint.fp-pinned text { fill: #e0a458; }
-  .footprint.fp-selected text { fill: #7ee0a0; }
-  .footprint.fp-movable text { fill: #8a93a0; }
+  /* Ref text carries a same-color fill+stroke pair from the server (filed
+     thickness recovers KiCad ink weight). Each state rule must set both:
+     fill-only overrides leave the gray inline stroke behind as a
+     contrasting halo that reads as a doubled outline. */
+  .footprint.fp-locked text { fill: #e06c75; stroke: #e06c75; }
+  .footprint.fp-pinned text { fill: #e0a458; stroke: #e0a458; }
+  .footprint.fp-selected text { fill: #7ee0a0; stroke: #7ee0a0; }
+  .footprint.fp-movable text { fill: #8a93a0; stroke: #8a93a0; }
 
   /* Motion force vectors — single source of truth for per-cause paint.
      Specificity (0,3,2) beats .footprint.fp-* line (0,2,1) above, so vectors

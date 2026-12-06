@@ -164,9 +164,9 @@ def median_runs(model, net_names, params, repeat: int,
     for summary, _ in runs:
         keys.update(summary["timings"])
     med_timings = {
-        k: round(median([runs[k][0]["timings"].get(k, 0.0)
-                         for k in range(len(runs))]), 4)
-        for k in sorted(keys)
+        key: round(median([runs[i][0]["timings"].get(key, 0.0)
+                           for i in range(len(runs))]), 4)
+        for key in sorted(keys)
     }
     record = {
         "repeat": repeat,

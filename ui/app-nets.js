@@ -336,6 +336,8 @@ on("nets-select-all", "change", e => {
     });
   }
   syncNetRowSelection();
+  // Dots follow without yanking the camera (zoomToNets is the row-click path).
+  if (typeof refreshNetDots === "function") refreshNetDots();
 });
 
 // Select nets that are not yet done: 2+ pads, no tracks/vias committed,
@@ -359,6 +361,7 @@ function selectUnroutedNets() {
       && n.protected).length;
   selectedNets = new Set(unrouted);
   syncNetRowSelection();
+  if (typeof refreshNetDots === "function") refreshNetDots();
   toast(unrouted.length
     ? `selected ${unrouted.length} unrouted net${unrouted.length > 1 ? "s" : ""}` +
       (skippedProtected ? ` (skipped ${skippedProtected} protected)` : "")

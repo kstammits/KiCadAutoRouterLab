@@ -170,6 +170,18 @@ class PlacementParams:
     # in empty space still feel the pull home; the spring fetches, contact
     # decides the rest spot. 0.0 disables: full spring to the centroid.
     label_slack_m: float = 0.0005
+    # In-loop unjam for locked-trapped parts (legalize regime): when a
+    # movable part shows no window-mean progress while contact + attraction
+    # stay loaded against an immovable blocker (locked body or board wall),
+    # it takes one bounded rigid hop per window around the corner instead
+    # of sitting in force equilibrium. Off by default; legalize enables it.
+    unjam_enabled: bool = False
+    # Hop length per trip (mm): clears the 0.5 mm legalize halo with margin
+    # while staying a local slide (wall law vets the landing next step).
+    unjam_hop_mm: float = 1.0
+    # Max hops per part per run: escalates once (1x then 2x length), then
+    # reports honestly via legality instead of kicking forever.
+    unjam_max_trips: int = 3
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -233,6 +245,7 @@ def _validate(params: PlacementParams) -> None:
         "label_clearance_m",
         "label_orbit_m",
         "label_slack_m",
+        "unjam_hop_mm",
     )
     for name in numeric:
         value = getattr(params, name)
@@ -286,3 +299,11 @@ def _validate(params: PlacementParams) -> None:
         raise ValueError("stall_window must be an integer")
     if params.stall_window < 0:
         raise ValueError("stall_window must be >= 0 (0 = disabled)")
+    if not isinstance(params.unjam_enabled, bool):
+        raise ValueError("unjam_enabled must be a boolean")
+    if isinstance(params.unjam_max_trips, bool) or not isinstance(
+        params.unjam_max_trips, int
+    ):
+        raise ValueError("unjam_max_trips must be an integer")
+    if params.unjam_max_trips < 0:
+        raise ValueError("unjam_max_trips must be >= 0 (0 = disabled)")

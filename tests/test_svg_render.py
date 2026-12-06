@@ -329,6 +329,88 @@ def test_forces_overlay_falls_back_to_total():
 
 
 @pytest.mark.unit
+def test_ref_text_stroke_matches_fill():
+    """Ref text must not show a contrasting halo (doubled outline).
+
+    Labeled refs render fill+stroke at the filed thickness for KiCad ink
+    weight; the centroid fallback (no SilkLabel) uses the same pair.
+    Either path emitting fill without a matching stroke reads as a
+    doubled outline at zoom.
+    """
+    fp = make_fp("U1", "uuid-u1", 0.0, 0.0, ("N1", "N2"))
+    model = _synthetic_model(fp)
+    svg = render_board_svg(model)
+    fallback = re.search(r'<text[^>]*>U1</text>', svg)
+    assert fallback, "no fallback ref text rendered"
+    tag = fallback.group(0)
+    assert 'paint-order="stroke"' in tag
+    fill = re.search(r'fill="([^"]+)"', tag)
+    stroke = re.search(r'stroke="([^"]+)"', tag)
+    assert fill and stroke, f"ref text needs fill+stroke pair: {tag}"
+    assert stroke.group(1) == fill.group(1)
+
+    labeled = render_board_svg(_tube111_model())
+    r2 = re.search(r'<text[^>]*>R2</text>', labeled)
+    assert r2, "no labeled ref text rendered"
+    fill = re.search(r'fill="([^"]+)"', r2.group(0))
+    stroke = re.search(r'stroke="([^"]+)"', r2.group(0))
+    assert fill and stroke, f"labeled ref needs fill+stroke pair: {r2.group(0)}"
+    assert stroke.group(1) == fill.group(1)
+    assert 'paint-order="stroke"' in r2.group(0)
+
+
+@pytest.mark.unit
+def test_ref_state_css_keeps_stroke_with_fill():
+    """State tinting must move stroke with fill.
+
+    Server refs are fill+stroke pairs; CSS rules that override only fill
+    leave the gray inline stroke behind as a two-tone halo (green fill +
+    gray outline on select, etc.). Each footprint text state rule must
+    set stroke to the same value as fill.
+    """
+    css = (Path(__file__).parent.parent / "ui" / "style.css").read_text()
+    rules = re.findall(
+        r"\.footprint\.([\w-]+)\s+text\s*\{([^}]*)\}", css)
+    assert rules, "no footprint text state rules found"
+    for state, body in rules:
+        fill = re.search(r"fill:\s*(#[0-9a-fA-F]{6})", body)
+        stroke = re.search(r"stroke:\s*(#[0-9a-fA-F]{6})", body)
+        assert fill, f".footprint.{state} text needs a fill color"
+        assert stroke, (
+            f".footprint.{state} text overrides fill without stroke: "
+            "stroke must match fill or refs show a doubled outline"
+        )
+        assert stroke.group(1).lower() == fill.group(1).lower(), (
+            f".footprint.{state} text stroke {stroke.group(1)} != "
+            f"fill {fill.group(1)}"
+        )
+
+
+@pytest.mark.unit
+def test_via_has_transparent_hit_disk():
+    """Vias stay clickable: the visual annulus/hole are pointer-events:none,
+    so each via group carries a transparent hit disk on top. Without it hole
+    clicks fall through to whatever is underneath (wrong net or deselect)."""
+    via = Via(
+        position=Point(5.0, 5.0), size_mm=0.8, drill_mm=0.4,
+        layers=("F.Cu", "B.Cu"), net_name="GND",
+    )
+    model = BoardModel(
+        footprints=(), keepout_zones=(), nets={}, by_ref={}, vias=(via,),
+    )
+    s = render_board_svg(model)
+    grp = re.search(r'<g class="via" data-net="GND".*?</g>', s, re.DOTALL)
+    assert grp, "no via group rendered"
+    circles = re.findall(r"<circle [^>]*>", grp.group(0))
+    assert circles, "via group has no circles"
+    # Visual annulus stays first so .via.net-selected recolors it.
+    assert 'pointer-events="none"' in circles[0]
+    hit = [c for c in circles if 'pointer-events="all"' in c]
+    assert len(hit) == 1, f"expected one hit disk, got {len(circles)} circles"
+    assert 'fill-opacity="0"' in hit[0]
+
+
+@pytest.mark.unit
 def test_zone_fills_render_without_stroke():
     """Cached fills draw fill-only: KiCad's single-ring islands join
     clearance cutouts with zero-width out-and-back slits, which a stroke

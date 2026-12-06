@@ -70,6 +70,7 @@ document.addEventListener("keydown", e => {
   
   if (e.key === "Escape") {
     clearSelection();
+    if (typeof clearNetSelection === "function") clearNetSelection();
   } else if (e.key === "a" || e.key === "A") {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();

@@ -507,25 +507,13 @@ def _egress_attempt(exit_cand: dict, current: NetRouteResult,
     ):
         _gate_tally("egress_gate.overlap_trip")
         return "gate", None, math.inf
-    if fitted_copper_violate(
-        _branch_paths(cand),
-        tuple(getattr(cand, "arc_pieces", ()) or ()),
-        cost, soft_mask,
-    ):
-        _gate_tally("egress_gate.overlap_trip")
-        try:
-            graze_ok, _ = copper_clears(
-                _branch_paths(cand),
-                tuple(getattr(cand, "arc_pieces", None) or ()),
-                routing_grid, model, exit_cand["net"],
-                gate["track_half_mm"], gate["clearance_mm"])
-        except Exception:
-            graze_ok = False
-        if graze_ok:
-            _gate_tally("egress_gate.overlap_graze_adopted")
-        if not graze_ok:
-            _gate_tally("egress_gate.overlap_vetoed")
-            return "gate", None, math.inf
+    # Cheap vetoes first: wire, angle, and sharps/trap/kink checks run
+    # before the copper-vs-copper graze second opinion below, which
+    # rebuilds foreign geometry and costs seconds per call
+    # (tube111 move-reroute paid ~4s per vetoed exit). All checks are
+    # independent vetoes on the same candidate, so reordering changes
+    # only the reported veto label on multi-fail candidates, never the
+    # adopt/veto outcome.
     wire = _cand_wire_mm(cand, res_mm)
     if not math.isfinite(wire):
         return "wire", None, math.inf
@@ -550,6 +538,25 @@ def _egress_attempt(exit_cand: dict, current: NetRouteResult,
     if _branch_kink_max(old_pieces[bi]) > max(kink_before,
                                               _TRAP_JOINT_DEG):
         return "trap", None, math.inf
+    if fitted_copper_violate(
+        _branch_paths(cand),
+        tuple(getattr(cand, "arc_pieces", ()) or ()),
+        cost, soft_mask,
+    ):
+        _gate_tally("egress_gate.overlap_trip")
+        try:
+            graze_ok, _ = copper_clears(
+                _branch_paths(cand),
+                tuple(getattr(cand, "arc_pieces", None) or ()),
+                routing_grid, model, exit_cand["net"],
+                gate["track_half_mm"], gate["clearance_mm"])
+        except Exception:
+            graze_ok = False
+        if graze_ok:
+            _gate_tally("egress_gate.overlap_graze_adopted")
+        if not graze_ok:
+            _gate_tally("egress_gate.overlap_vetoed")
+            return "gate", None, math.inf
     if abs(wire - wire_before) > 1e-9:
         cand = replace(cand, wire_mm=wire)
     return "ok", cand, dev_after

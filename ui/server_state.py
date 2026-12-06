@@ -535,18 +535,28 @@ class BoardState:
                 raise ValueError("no proposal to accept")
             # Identify moved footprints first: empty proposals (e.g. boards
             # with no nets, or an already-converged step) are a no-op and
-            # must not pollute the undo stack.
+            # must not pollute the undo stack. Label-only settles count:
+            # orbit deltas move copper-legal ink with no pad motion.
             moved_uuids = {
                 u for u, d in self.proposal.deltas.items()
                 if d != (0.0, 0.0, 0.0) and d != (0.0, 0.0)
             }
+            try:
+                _plab_gate = dict(getattr(self.proposal, "label_deltas", None) or {})
+            except Exception:
+                _plab_gate = {}
+            _label_only = {u for u, ld in _plab_gate.items()
+                           if tuple(ld) != (0.0, 0.0)} - moved_uuids
+            moved_uuids |= _label_only
             if not moved_uuids:
                 raise ValueError("proposal has no movement to accept")
             # Push current state to undo before applying
             self.push_undo()
             # Use protected nets from BoardState (includes auto-detected + user-added)
             protected_nets = self.get_protected_nets()
-            affected_nets = self._get_affected_nets(moved_uuids)
+            # Copper rips on pad motion only: label-only orbits move ink,
+            # never copper, so their nets stay out of the rip set.
+            affected_nets = self._get_affected_nets(moved_uuids - _label_only)
             # Snapshot proposal diagnostics before clearing
             proposal_iterations = getattr(self.proposal, "iterations", 0)
             proposal_disp = getattr(self.proposal, "final_max_disp_mm", 0.0)
@@ -574,6 +584,15 @@ class BoardState:
                         self.pcb_tree, uuid, dx, dy, da,
                         label_dx_mm=ldx, label_dy_mm=ldy,
                     )
+            for uuid in sorted(_label_only):
+                try:
+                    ldx, ldy = _plab.get(uuid, (0.0, 0.0))
+                except Exception:
+                    continue
+                self.pcb_tree = nudge_footprint_by_uuid(
+                    self.pcb_tree, uuid, 0.0, 0.0, 0.0,
+                    label_dx_mm=ldx, label_dy_mm=ldy,
+                )
             # Copper counts after -> per-net ripped report
             tracks_after = _Counter(t.net_name for t in self.model.tracks if t.net_name)
             arcs_after = _Counter(a.net_name for a in self.model.arcs if a.net_name)

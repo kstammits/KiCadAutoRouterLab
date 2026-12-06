@@ -205,6 +205,7 @@ def _orbit_label_forces(
     point), only the bounce disappears.
     """
     from ..board_model.labels import (
+        fp_side,
         label_board_angle,
         label_halo_mm,
         label_slack_tether_force_N,
@@ -271,11 +272,34 @@ def _orbit_label_forces(
         except Exception:
             lab_cents[i] = (float(node[0]), float(node[1]))
             lab_radii[i] = 1.0
+    # Side per orbiting label (parent face): F/B/"" (unknown fails closed).
+    _lab_sides: List[str] = []
+    _fp_side_cache: Dict[str, str] = {}
+    for _k in range(n_lab):
+        try:
+            _li0 = lab_parent_li[_k]
+            _u0 = fp_uuids[_li0] if _li0 < len(fp_uuids) else ""
+            if _u0 not in _fp_side_cache:
+                _fp0 = fp_by_uuid.get(_u0)
+                _fp_side_cache[_u0] = fp_side(_fp0.layer) if _fp0 is not None else ""
+            _lab_sides.append(_fp_side_cache[_u0])
+        except Exception:
+            _lab_sides.append("")
+    # Side per body uuid (same cache serves the contact filter below).
+    for _u in fp_uuids:
+        if _u not in _fp_side_cache:
+            try:
+                _fpb = fp_by_uuid.get(_u)
+                _fp_side_cache[_u] = fp_side(_fpb.layer) if _fpb is not None else ""
+            except Exception:
+                _fp_side_cache[_u] = ""
     # Pad-center Coulomb for labels (parts parity, one-way): the same k/d^2
     # law as the pad kernel, with the same charge mask and the same
     # own-footprint exemption — labels feel pads, pads never feel labels,
-    # so the accumulation below only touches ``out``. This is the only SMD
-    # pad protection parts have, and labels get exactly that.
+    # so the accumulation below only touches ``out``. Side-aware: SMD pads
+    # repel same-side labels only (opposite-face copper sits behind the
+    # board); THT pads span both faces and repel every label. This is the
+    # only SMD pad protection parts have, and labels get exactly that.
     try:
         _pos = np.asarray(positions, dtype=np.float64)
         _ppos = _pos[:n_pads]
@@ -300,6 +324,27 @@ def _orbit_label_forces(
                     _keep[_p2f_arr[None, :] == np.asarray(lab_parent_li)[:, None]] = False
             except (ValueError, TypeError, AttributeError, IndexError):
                 pass
+            try:
+                _pside = list(getattr(fctx, "pad_side", None) or [])
+                _ptht = list(getattr(fctx, "pad_is_tht", None) or [])
+            except Exception:
+                _pside, _ptht = [], []
+            if len(_pside) == _ppos.shape[0] and len(_ptht) == _ppos.shape[0]:
+                for _li2 in range(n_lab):
+                    _ls = _lab_sides[_li2] if _li2 < len(_lab_sides) else ""
+                    if _ls not in ("F", "B"):
+                        continue
+                    for _pi in range(_ppos.shape[0]):
+                        if not _keep[_li2, _pi]:
+                            continue
+                        try:
+                            if _ptht[_pi]:
+                                continue
+                            _pss = str(_pside[_pi] or "")
+                        except Exception:
+                            continue
+                        if _pss in ("F", "B") and _pss != _ls:
+                            _keep[_li2, _pi] = False
             _mag[~_keep] = 0.0
             with np.errstate(divide="ignore", invalid="ignore"):
                 _d = np.maximum(np.sqrt(_d2)[:, :, None], 1e-9)
@@ -325,15 +370,18 @@ def _orbit_label_forces(
         # Slack-leash tether target: the live filed-spot home (anchor).
         target = anchor
         # Contact through the parts wall law: the pre-pass rect is the
-        # label's tiny courtyard. Other labels join the body set so labels
-        # deconflict each other, not just parts; the shared THT pin discs
-        # and the board outline (inverted courtyard) join below. The
-        # label's own parent body is skipped (silk over its own courtyard
-        # is DRC-legal, so a label may sit on its own part); its THT pin
-        # copper still repels via the pin discs, like all pads.
+        # label's tiny courtyard. Same-side bodies only (opposite-face
+        # SMD bodies sit behind the board); other same-side labels join
+        # the body set so labels deconflict each other, not just parts;
+        # the shared THT pin discs (span both faces) and the board
+        # outline (inverted courtyard) join below. The label's own parent
+        # body is skipped (silk over its own courtyard is DRC-legal, so
+        # a label may sit on its own part); its THT pin copper still
+        # repels via the pin discs, like all pads.
         label_poly = lab_polys[i]
         halo_i = lab_halos[i]
         parent_uuid = fp_uuids[li] if li < len(fp_uuids) else ""
+        _lside = _lab_sides[i] if i < len(_lab_sides) else ""
         if label_poly is not None and params.label_clearance_m > 0.0:
             try:
                 lx, ly = lab_cents[i]
@@ -343,6 +391,10 @@ def _orbit_label_forces(
                 lr = 1.0
             nearby = {}
             for buid, bpoly in polys.items():
+                if _lside in ("F", "B"):
+                    _bs = _fp_side_cache.get(buid, "")
+                    if _bs in ("F", "B") and _bs != _lside:
+                        continue
                 st = stats.get(buid)
                 if st is None:
                     nearby[buid] = bpoly
@@ -351,6 +403,10 @@ def _orbit_label_forces(
                     nearby[buid] = bpoly
             for j in range(n_lab):
                 if j == i or lab_polys[j] is None:
+                    continue
+                _js = _lab_sides[j] if j < len(_lab_sides) else ""
+                if (_lside in ("F", "B") and _js in ("F", "B")
+                        and _js != _lside):
                     continue
                 jx, jy = lab_cents[j]
                 if math.hypot(lx - jx, ly - jy) <= lab_radii[j] + lr + halo_i:
@@ -571,6 +627,7 @@ def _run_region_simulation(
     dict,
     bool,
     Dict[str, Tuple[float, float]],
+    List[Tuple[str, float, float, int]],
 ]:
     """Run force-spring simulation for a single board region.
 
@@ -586,7 +643,7 @@ def _run_region_simulation(
     # Filter pads for this region
     n_pads = len(region_pads)
     if n_pads == 0:
-        return {}, {}, 0, {}, [], [], "empty", 0.0, {}, False, {}
+        return {}, {}, 0, {}, [], [], "empty", 0.0, {}, False, {}, []
 
     # Build pad positions array
     pad_positions = np.zeros((n_pads, 2), dtype=np.float64)
@@ -658,7 +715,7 @@ def _run_region_simulation(
     pad_mass_kg = np.maximum(pad_mass_kg, _fallback_mass_kg)
 
     if not pad_movable.any() and not freeze_bodies:
-        return {}, {}, 0, {}, [], [], "empty", 0.0, {}, False, {}
+        return {}, {}, 0, {}, [], [], "empty", 0.0, {}, False, {}, []
 
     # Net attraction edges for this region.
     _ref_by_idx: Dict[int, str] = {}
@@ -1059,6 +1116,8 @@ def _run_region_simulation(
         if ridx == region_idx:
             fp_uuid_to_region[fp_uuid] = ridx
 
+    from ..board_model.labels import fp_side as _fp_side
+
     fctx = ForceContext(
         fp_uuids=fp_uuids,
         fp_local_to_rows=fp_local_to_rows,
@@ -1075,6 +1134,29 @@ def _run_region_simulation(
             [p.net_name is not None and not p.net_name.startswith(DUMMY_NET_PREFIX) for p in region_pads], dtype=bool
         ),
     )
+    # Per-pad side info for the label orbit (same-side Coulomb only):
+    # SMD pads repel same-side labels; THT pads span the board and repel
+    # both faces. Stored on the context (not the kernel signature) so the
+    # pad kernel stays untouched. Unknown sides fail closed (repel).
+    try:
+        _pad_side = []
+        _pad_tht = []
+        for _i, _pad in enumerate(region_pads):
+            try:
+                _tht = bool(_pad.is_through_hole)
+            except Exception:
+                _tht = False
+            _pad_tht.append(_tht)
+            try:
+                _li2 = region_pad_to_fp_idx[_i]
+                _fp2 = model.footprints[_li2] if _li2 >= 0 else None
+                _pad_side.append(_fp_side(_fp2.layer) if _fp2 is not None else "")
+            except Exception:
+                _pad_side.append("")
+        fctx.pad_side = _pad_side
+        fctx.pad_is_tht = _pad_tht
+    except Exception:
+        pass
 
     # SI integrator state: per-pad velocities (m/s) and adaptive timestep (s).
     _vel = np.zeros((len(region_pads), 2), dtype=np.float64)
@@ -1446,6 +1528,316 @@ def _run_region_simulation(
     stall_acc = np.zeros_like(stall_mean_ref)
     stall_n = 0
 
+    # In-loop unjam: bounded deterministic hops for parts truly trapped on
+    # locked bodies. Two hooks share one per-part helper: (1) at each
+    # full stall-window boundary, every movable whose own window-mean
+    # centroid went quiet is offered a hop mid-run, so a lone trapped
+    # part is rescued while the rest of the board is still settling
+    # (the run would otherwise report budget and the trap would
+    # persist); (2) at a loaded global stall verdict, a last-chance
+    # pass before declaring stalled. Full-window cadence averages
+    # limit-cycle chatter out (short windows are blind to it). A part
+    # qualifies only when loaded (contact + pull above the settle bars)
+    # AND geometrically overlapping a locked same-layer body (penetration
+    # area, never halo proximity): halo standoffs and the board wall
+    # never justify a hop. Per-part trips are capped (unjam_max_trips)
+    # and the run total is capped (3x that), so a pathological board
+    # burns budget instead of hopping forever. stall_window=0 disables
+    # the verdict, the boundaries, and the hops with it.
+    _unjam_on = bool(
+        params.unjam_enabled
+        and not freeze_bodies
+        and params.stall_window > 0
+        and params.unjam_max_trips > 0
+        and params.unjam_hop_mm > 0.0
+    )
+    _unjam_contact_bar = 5.0 * force_settle_N
+    _unjam_attr_bar = 1.0 * force_settle_N
+    _unjam_trips_left: Dict[int, int] = {}
+    _unjam_log: List[Tuple[str, float, float, int]] = []
+    _unjam_total_left = 3 * int(params.unjam_max_trips)
+    # Per-part stall trackers: window-mean centroid and its accumulator,
+    # re-anchored at every window boundary exactly like the global
+    # stall_mean_ref/stall_acc pair above.
+    _unjam_pacc: Dict[int, np.ndarray] = {}
+    _unjam_pref: Dict[int, np.ndarray] = {}
+    if _unjam_on:
+        for _li, _rows in enumerate(fp_local_to_rows):
+            if len(_rows) == 0 or not fp_movable_list[_li]:
+                continue
+            _unjam_trips_left[_li] = int(params.unjam_max_trips)
+            try:
+                _c0 = np.asarray(positions[np.asarray(_rows)]).mean(axis=0)
+            except (ValueError, TypeError, IndexError):
+                continue
+            if _c0.shape == (2,) and np.all(np.isfinite(_c0)):
+                _unjam_pacc[_li] = np.zeros(2, dtype=np.float64)
+                _unjam_pref[_li] = np.array(_c0, dtype=np.float64)
+
+    def _unjam_site_score(_poly, _dx, _dy, _layer, _self_uuid) -> Tuple[float, float]:
+        """Locked overlap area + wall depth at a candidate landing.
+
+        Returns (overlap_mm2, wall_mm); (inf, inf) when the landing
+        cannot be judged — a hop must never fly blind, so judge
+        failures veto. Wall mirrors the legality audit (covers = clean,
+        disjoint = gap distance, straddling = worst outside-vertex depth
+        to the region ring); with no region concept (virtual mode) the
+        wall leg is 0, matching the force kernel and the audit.
+        """
+        from shapely.affinity import translate as _translate
+        try:
+            _moved = _translate(_poly, xoff=float(_dx), yoff=float(_dy))
+        except Exception:
+            return (math.inf, math.inf)
+        _ov = 0.0
+        try:
+            for _oi, _ouuid in enumerate(fp_uuids):
+                if _ouuid == _self_uuid:
+                    continue
+                if _oi >= len(fp_movable_list) or fp_movable_list[_oi]:
+                    continue
+                _ofp = fp_by_uuid.get(_ouuid)
+                if _ofp is None or not getattr(_ofp, "locked", False):
+                    continue
+                if (getattr(_ofp, "layer", "") or "") != _layer:
+                    continue
+                _opoly = (fctx.poly_cache.get(_ouuid, {}) or {}).get("body_poly")
+                if _opoly is None or getattr(_opoly, "is_empty", True):
+                    continue
+                if _moved.disjoint(_opoly):
+                    continue
+                _inter = _moved.intersection(_opoly)
+                if not _inter.is_empty:
+                    _ov += float(_inter.area)
+        except Exception:
+            return (math.inf, math.inf)
+        _wall = 0.0
+        try:
+            _ridx = (fctx.fp_uuid_to_region or {}).get(_self_uuid)
+            _rpolys = getattr(fctx, "region_polygons", []) or []
+            if (_ridx is not None and 0 <= _ridx < len(_rpolys)
+                    and not _moved.is_empty):
+                _rpoly = _rpolys[_ridx]
+                if not _rpoly.is_empty and not _rpoly.covers(_moved):
+                    _rb = getattr(fctx, "region_boundaries", []) or []
+                    _ring = _rb[_ridx] if _ridx < len(_rb) else None
+                    if _ring is None or getattr(_ring, "is_empty", True):
+                        return (_ov, math.inf)
+                    if _moved.disjoint(_rpoly):
+                        _wall = float(_moved.distance(_rpoly))
+                    else:
+                        from shapely import contains as _shp_contains
+                        from shapely import distance as _shp_dist
+                        from shapely import points as _shp_pts
+                        _coords = np.asarray(_moved.exterior.coords, dtype=np.float64)
+                        _pts = _shp_pts(_coords)
+                        _outside = ~np.asarray(
+                            _shp_contains(_rpoly, _pts), dtype=bool)
+                        if _outside.any():
+                            _d = np.asarray(
+                                _shp_dist(_pts[_outside], _ring), dtype=np.float64)
+                            _finite = _d[np.isfinite(_d)]
+                            if _finite.size:
+                                _wall = float(_finite.max())
+        except Exception:
+            return (math.inf, math.inf)
+        return (_ov, _wall)
+
+    def _unjam_try_hops(_comps, only=None) -> int:
+        """Hop every locked-trapped movable once; return the hop count.
+
+        Evaluated with the current-step forces: a part qualifies when its
+        contact + pull loads clear the settle bars and its body truly
+        overlaps a locked same-layer body. Both escape sides
+        (blocker-perp, pull-biased first, plus half a blocker step out)
+        are candidate landings scored by locked overlap + wall depth; the
+        first landing that grows neither wins, otherwise the part stays
+        put (vetoed hops consume no trips). The wall law still vets the
+        landing next step. Hops translate pads rigidly and zero velocity.
+        ``only`` optionally restricts the pass to a set of local part
+        indices (the boundary hook passes the parts whose own window
+        mean went quiet; the stall-verdict hook passes None for all).
+        Returns 0 when nothing qualifies or caps are spent.
+        """
+        nonlocal _unjam_total_left
+        if not _unjam_on or _comps is None or _unjam_total_left <= 0:
+            return 0
+        try:
+            _cy = _comps.get("courtyard")
+            _tg = _comps.get("tangential")
+            _at = _comps.get("attraction")
+            _gh = _comps.get("ghost")
+        except AttributeError:
+            return 0
+        _contacts = getattr(fctx, "last_contact", {}) or {}
+        _hopped = 0
+        for _li, _rows in enumerate(fp_local_to_rows):
+            if _unjam_total_left <= 0:
+                break
+            if only is not None and _li not in only:
+                continue
+            if len(_rows) == 0 or not fp_movable_list[_li]:
+                continue
+            if _unjam_trips_left.get(_li, 0) <= 0:
+                continue
+            try:
+                _cvec = (
+                    np.asarray(_cy[np.asarray(_rows)]).sum(axis=0)
+                    if _cy is not None else np.zeros(2)
+                )
+                _tvec = (
+                    np.asarray(_tg[np.asarray(_rows)]).sum(axis=0)
+                    if _tg is not None else np.zeros(2)
+                )
+                _avec = (
+                    np.asarray(_at[np.asarray(_rows)]).sum(axis=0)
+                    if _at is not None else np.zeros(2)
+                )
+                _gvec = (
+                    np.asarray(_gh[np.asarray(_rows)]).sum(axis=0)
+                    if _gh is not None else np.zeros(2)
+                )
+            except (ValueError, TypeError, IndexError):
+                continue
+            _contact_mag = float(np.linalg.norm(_cvec + _tvec))
+            _pull_mag = float(np.linalg.norm(_avec + _gvec))
+            if not (
+                math.isfinite(_contact_mag)
+                and math.isfinite(_pull_mag)
+                and _contact_mag > _unjam_contact_bar
+                and _pull_mag > _unjam_attr_bar
+            ):
+                continue
+            # Immovable-blocker proof: true geometric overlap (area,
+            # not halo proximity) with a locked same-layer body.
+            # Opposing blockers (a vise) cancel in a sum, so the escape
+            # reads the single normal most opposing the pull instead.
+            _uuid = fp_uuids[_li] if _li < len(fp_uuids) else ""
+            _my_layer = getattr(fp_by_uuid.get(_uuid), "layer", "") or ""
+            _mine = None
+            try:
+                _mine = (fctx.poly_cache.get(_uuid, {}) or {}).get("body_poly")
+            except (AttributeError, TypeError):
+                _mine = None
+            _normals: List[Tuple[float, float]] = []
+            if _mine is not None and not getattr(_mine, "is_empty", True):
+                for (_a, _b), (_nx, _ny) in list(_contacts.items()):
+                    try:
+                        _nn = math.hypot(float(_nx), float(_ny))
+                    except (ValueError, TypeError):
+                        continue
+                    if not math.isfinite(_nn) or _nn <= 1e-12:
+                        continue
+                    _ux, _uy = float(_nx) / _nn, float(_ny) / _nn
+                    if _a == _li:
+                        _other = _b
+                        _vec = (_ux, _uy)
+                    elif _b == _li:
+                        _other = _a
+                        _vec = (-_ux, -_uy)
+                    else:
+                        continue
+                    if _other < 0 or _other >= len(fp_movable_list):
+                        continue
+                    if fp_movable_list[_other]:
+                        continue
+                    if _other >= len(fp_uuids):
+                        continue
+                    _ouuid = fp_uuids[_other]
+                    _ofp = fp_by_uuid.get(_ouuid)
+                    if _ofp is None or not getattr(_ofp, "locked", False):
+                        continue
+                    if (getattr(_ofp, "layer", "") or "") != _my_layer:
+                        continue
+                    try:
+                        _opoly = (fctx.poly_cache.get(_ouuid, {}) or {}).get("body_poly")
+                        if _opoly is None or getattr(_opoly, "is_empty", True):
+                            continue
+                        if not _mine.intersects(_opoly):
+                            continue
+                        _inter = _mine.intersection(_opoly)
+                        if _inter.is_empty or float(_inter.area) <= 1e-6:
+                            continue
+                    except Exception:
+                        continue
+                    _normals.append(_vec)
+            if not _normals:
+                # Loaded but no locked overlap: movable-movable wedge,
+                # halo graze, or wall lean — leave for honest stalled.
+                continue
+            _ax, _ay = float(_avec[0] + _gvec[0]), float(_avec[1] + _gvec[1])
+            _anorm = math.hypot(_ax, _ay)
+            if _anorm > 1e-12:
+                _ax, _ay = _ax / _anorm, _ay / _anorm
+            else:
+                _ax, _ay = 0.0, 0.0
+            # Most-opposing normal owns the escape: a vise reads
+            # either jaw, a single blocker reads itself.
+            _bux, _buy = _normals[0]
+            if _anorm > 1e-12 and len(_normals) > 1:
+                _best = None
+                for (_cx, _cy) in _normals:
+                    _d = _cx * _ax + _cy * _ay
+                    if _best is None or _d < _best:
+                        _best = _d
+                        _bux, _buy = _cx, _cy
+            if _anorm <= 1e-12:
+                _ax, _ay = -_bux, -_buy
+            # Escape candidates: blocker-perp to either side (pull-biased
+            # first), each plus half a blocker step out. Every landing is
+            # scored (locked overlap + wall depth) and the hop is vetoed
+            # unless the best landing grows neither: a hop must never
+            # trade a locked overlap for a wall violation (sweeps: D5
+            # hopped out of a jack overlap and landed past the wall).
+            _trip_idx = int(params.unjam_max_trips) - int(_unjam_trips_left.get(_li, 1))
+            _scale = 2.0 if _trip_idx >= 2 else 1.0
+            _hop = float(params.unjam_hop_mm) * _scale
+            _px, _py = -_buy, _bux
+            _dot = _px * _ax + _py * _ay
+            _sides = (1.0, -1.0) if _dot >= 0.0 else (-1.0, 1.0)
+            try:
+                _cur_ov, _cur_wall = _unjam_site_score(
+                    _mine, 0.0, 0.0, _my_layer, _uuid)
+            except Exception:
+                continue
+            if not (math.isfinite(_cur_ov) and math.isfinite(_cur_wall)):
+                continue
+            _best = None
+            for _sgn in _sides:
+                _hx, _hy = _px * _sgn + 0.5 * _bux, _py * _sgn + 0.5 * _buy
+                _hn = math.hypot(_hx, _hy)
+                if not math.isfinite(_hn) or _hn <= 1e-9:
+                    continue
+                _cdx, _cdy = _hx / _hn * _hop, _hy / _hn * _hop
+                try:
+                    _new_ov, _new_wall = _unjam_site_score(
+                        _mine, _cdx, _cdy, _my_layer, _uuid)
+                except Exception:
+                    continue
+                if not (math.isfinite(_new_ov) and math.isfinite(_new_wall)):
+                    continue
+                if (_new_ov <= _cur_ov + 1e-9
+                        and _new_wall <= max(params.wall_tolerance_mm, _cur_wall) + 1e-9):
+                    _best = (_cdx, _cdy)
+                    break
+            if _best is None:
+                # No landing improves on the current pose: stay put.
+                # Vetoed hops consume no trips; the next window retries
+                # from wherever the dynamics carried the part.
+                continue
+            _dx, _dy = _best
+            try:
+                positions[np.asarray(_rows), 0] += _dx
+                positions[np.asarray(_rows), 1] += _dy
+                _vel[np.asarray(_rows), :] = 0.0
+            except (ValueError, TypeError, IndexError):
+                continue
+            _unjam_log.append((_uuid, round(float(_dx), 6), round(float(_dy), 6), int(_trip_idx)))
+            _unjam_trips_left[_li] = int(_unjam_trips_left.get(_li, 1)) - 1
+            _unjam_total_left -= 1
+            _hopped += 1
+        return _hopped
+
     for iteration in range(params.max_iterations):
         # Consensus refresh: quasi-static targets that track drift.
         if align_active and iteration > 0 and iteration % ALIGN_RECOMPUTE_ITERS == 0:
@@ -1454,11 +1846,12 @@ def _run_region_simulation(
         # Update context with current velocities for tangential assist
         # (pad-indexed kernel: tail label rows stay invisible).
         fctx.pad_velocities = _vel[:n_pads]
-        force, _ = _compute_total_force(
+        force, _comps = _compute_total_force(
             positions[:n_pads], len(region_pads), pad_movable,
             params, has_net_edges, src_idx, dst_idx, edge_weights,
             ghost_attractions,
             edge_sides=edge_sides,
+            return_components=bool(_unjam_on and not freeze_bodies),
             ctx=fctx,
             pad_velocities=_vel[:n_pads],
             align_targets=_align_targets,
@@ -1513,6 +1906,15 @@ def _run_region_simulation(
             else:
                 _fp_rim.append(0.0)
 
+        # Dry friction: freeze a whole footprint whose net force AND
+        # rim-equivalent torque sit below the freeze bar — a body
+        # pressed into a wall (big canceling per-pad loads, ~zero net)
+        # rests instead of chattering. The bar is 20*friction_N: the
+        # ghost/wall legs of force_settle_N stay out, so a part still
+        # under real load (wall shove, ghost tension) never freezes.
+        # friction_N=0 disables (bar 0, net is never below it).
+        # Re-evaluated from live forces every step, so a shoved part
+        # unfreezes on its own. Frozen bodies also lose velocity.
         # Dry friction: freeze a whole footprint whose net force AND
         # rim-equivalent torque sit below the freeze bar — a body
         # pressed into a wall (big canceling per-pad loads, ~zero net)
@@ -1753,7 +2155,70 @@ def _run_region_simulation(
         if params.stall_window > 0:
             stall_acc += positions[all_movable]
             stall_n += 1
+            if _unjam_on and _comps is not None:
+                for _li in list(_unjam_pacc.keys()):
+                    _rows = fp_local_to_rows[_li]
+                    try:
+                        _c = np.asarray(positions[np.asarray(_rows)]).mean(axis=0)
+                    except (ValueError, TypeError, IndexError):
+                        continue
+                    if _c.shape == (2,) and np.all(np.isfinite(_c)):
+                        _unjam_pacc[_li] = _unjam_pacc[_li] + _c
             if stall_n >= params.stall_window:
+                # Per-part boundary eval (unjam): parts whose own
+                # window-mean went quiet are offered a hop mid-run, so a
+                # lone trap is rescued while the rest of the board is
+                # still settling. Parts still in transit re-anchor below
+                # and are left alone.
+                if (_unjam_on and _comps is not None
+                        and _unjam_total_left > 0):
+                    _quiet: set = set()
+                    for _qi in list(_unjam_pacc.keys()):
+                        if _unjam_trips_left.get(_qi, 0) <= 0:
+                            continue
+                        try:
+                            _qmean = _unjam_pacc[_qi] / stall_n
+                        except (ValueError, TypeError, ZeroDivisionError):
+                            continue
+                        _qref = _unjam_pref.get(_qi)
+                        _qshift_m = (
+                            float(np.linalg.norm(_qmean - _qref)) * 1e-3
+                            if _qref is not None and _qref.shape == (2,)
+                            else float("inf")
+                        )
+                        if (math.isfinite(_qshift_m)
+                                and _qshift_m < STALL_MEAN_EPS_MULT * params.convergence_eps_m):
+                            _quiet.add(_qi)
+                    if _quiet and _unjam_try_hops(_comps, only=_quiet) > 0:
+                        # Hops fired: re-anchor every tracked part to its
+                        # post-hop pose and open a fresh global verdict
+                        # instead of stopping.
+                        for _qi in list(_unjam_pacc.keys()):
+                            _qrows = fp_local_to_rows[_qi]
+                            try:
+                                _qc = np.asarray(
+                                    positions[np.asarray(_qrows)]
+                                ).mean(axis=0)
+                            except (ValueError, TypeError, IndexError):
+                                continue
+                            if _qc.shape == (2,) and np.all(np.isfinite(_qc)):
+                                _unjam_pref[_qi] = np.array(_qc, dtype=np.float64)
+                            _unjam_pacc[_qi] = np.zeros(2, dtype=np.float64)
+                        stall_mean_ref = positions[all_movable].copy()
+                        stall_acc[:] = 0.0
+                        stall_n = 0
+                        continue
+                    # No hop: re-anchor tracked parts to their window
+                    # means for the next window, mirroring the global
+                    # ref update below.
+                    for _qi in list(_unjam_pacc.keys()):
+                        try:
+                            _qmean = _unjam_pacc[_qi] / stall_n
+                        except (ValueError, TypeError, ZeroDivisionError):
+                            continue
+                        if _qmean.shape == (2,) and np.all(np.isfinite(_qmean)):
+                            _unjam_pref[_qi] = np.array(_qmean, dtype=np.float64)
+                        _unjam_pacc[_qi] = np.zeros(2, dtype=np.float64)
                 stall_mean = stall_acc / stall_n
                 if stall_mean.shape[0]:
                     stall_shift_m = float(np.max(np.linalg.norm(
@@ -1769,8 +2234,18 @@ def _run_region_simulation(
                     if (stall_shift_m < params.convergence_eps_m
                             and residual_max_force_N < force_settle_N):
                         stop_reason = "converged"
-                    else:
-                        stop_reason = "stalled"
+                        break
+                    # Loaded stall: before giving up, offer each
+                    # locked-trapped part one hop (bounded, deterministic, logged
+                    # in _unjam_log) and continue on a fresh verdict
+                    # instead of stopping. Hops land under wall vetting
+                    # next step; caps spent means honest stalled.
+                    if _unjam_try_hops(_comps) > 0:
+                        stall_mean_ref = positions[all_movable].copy()
+                        stall_acc[:] = 0.0
+                        stall_n = 0
+                        continue
+                    stop_reason = "stalled"
                     break
                 stall_mean_ref = stall_mean
                 stall_acc[:] = 0.0
@@ -1939,22 +2414,43 @@ def _run_region_simulation(
                     try:
                         # Bare text: hygiene seeds the finish, and the
                         # finish scores true ink overlap (halo is loop-only).
+                        # Side-aware like the finish: opposite-face bodies,
+                        # copper, and silk sit behind the board.
                         _rect0 = label_rect_poly(
                             lab_text[_k], float(_anchor[0]),
                             float(_anchor[1]), _ang, lab_size[_k],
                             0.0)
-                        _obs: List = [
-                            _o for _bu, _o in _posed.bodies.items()
-                            if _bu != _uuid
-                        ]
-                        _obs.extend(_posed.copper)
+                        _lside0 = _fp_side(_lfp.layer)
+                        if _lside0 in ("F", "B"):
+                            _obs: List = [
+                                _o for _bu, _o in _posed.bodies.items()
+                                if _bu != _uuid and (
+                                    _fp_side((_posed.layers or {}).get(_bu, ""))
+                                    not in ("F", "B")
+                                    or _fp_side((_posed.layers or {}).get(_bu, ""))
+                                    == _lside0)
+                            ]
+                            _cside = list(getattr(
+                                _posed, "copper_sides", []) or [])
+                            for _ci, _co in enumerate(_posed.copper):
+                                _cs0 = _cside[_ci] if _ci < len(_cside) else ""
+                                if _cs0 in ("F", "B", "T", "") and (
+                                        _cs0 in ("", "T") or _cs0 == _lside0):
+                                    _obs.append(_co)
+                        else:
+                            _obs: List = [
+                                _o for _bu, _o in _posed.bodies.items()
+                                if _bu != _uuid
+                            ]
+                            _obs.extend(_posed.copper)
                         try:
                             _minx, _miny, _maxx, _maxy = _rect0.bounds
                             _hd = 0.5 * math.hypot(_maxx - _minx, _maxy - _miny)
                         except Exception:
                             _hd = 2.0
                         _obs.extend(_nearby_silk_obstacles(
-                            _anchor, _hy_win + _hd + 0.5, _posed.silk))
+                            _anchor, _hy_win + _hd + 0.5, _posed.silk,
+                            side=_lside0 if _lside0 in ("F", "B") else None))
                         _first, _best, _best_area, _cur = _find_spot(
                             _rect0, _obs, _anchor, _hy_win,
                             cover_poly=_edge_poly,
@@ -2044,5 +2540,5 @@ def _run_region_simulation(
         _region_frames, _region_force_frames, stop_reason, residual_max_force_N,
         {"per_iteration": _dbg_iters or [], "depen": _dbg_depen or [],
          "label_samples": _lab_samples or []},
-        _depen_moved, label_deltas,
+        _depen_moved, label_deltas, _unjam_log,
     )

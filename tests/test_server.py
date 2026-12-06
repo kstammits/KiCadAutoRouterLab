@@ -392,6 +392,39 @@ def test_ghost_create_rejects_nonfinite_geometry():
         httpd.shutdown()
 
 
+@pytest.mark.server
+def test_terminals_all_matches_per_net():
+    """Bulk terminal dump equals the union of per-net dumps (one scan).
+
+    Client caches this per board version so selection changes filter
+    locally: pad-level dots with no round-trip per click.
+    """
+    httpd, base = _client()
+    try:
+        assert post_fixture(base, "DCCF.sved.kicad_pcb", "dccf")["ok"] is True
+        with urllib.request.urlopen(f"{base}/api/nets/terminals/all") as r:
+            bulk = json.load(r)
+        assert bulk["ok"] is True
+        assert bulk["count"] == len(bulk["terminals"]) > 0
+        for t in bulk["terminals"]:
+            for key in ("net", "x_mm", "y_mm", "ref", "pad", "region"):
+                assert key in t, key
+        with urllib.request.urlopen(f"{base}/api/nets") as r:
+            nets = json.load(r)["nets"]
+        assert len(nets) > 1
+        probe = next(n["name"] for n in nets if (n.get("pad_count") or 0) >= 2)
+        with urllib.request.urlopen(
+                f"{base}/api/nets/terminals?net={probe}") as r:
+            single = json.load(r)
+        bulk_pts = sorted((t["x_mm"], t["y_mm"], t["ref"], t["pad"])
+                          for t in bulk["terminals"] if t["net"] == probe)
+        single_pts = sorted((t["x_mm"], t["y_mm"], t["ref"], t["pad"])
+                            for t in single["terminals"])
+        assert bulk_pts == single_pts
+    finally:
+        httpd.shutdown()
+
+
 # ---------------------------------------------------------------------------
 # Frames JSON: proposal_to_json serves frames as [dx, dy, da] per uuid,
 # which is what the motion player consumes.

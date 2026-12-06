@@ -261,21 +261,21 @@ function frameBox(x0, y0, x1, y1) {
   applyViewBox();
 }
 
-// Zoom the viewer to the selected nets' terminals (union over selection).
-// Terminals are model pad positions: known before routing and after.
-// On multi-region (panel) boards each pad also carries its region, painted
-// as a color-coded dot overlay so a net spanning boards (e.g. tube111
-// +12V) reads as two groups needing an assembly bridge — never one track.
-// Best-effort and silent — zoom must never nag on a fetch hiccup.
-const REGION_COLORS = ["#4fc3f7", "#ffd54f", "#ba68c8", "#81c784", "#ff8a65", "#9ccc65"];
+// Selected-net terminal dots: pad-level markers so an unrouted net still
+// reads on the board. One bulk fetch per board version, cached client-side;
+// selection changes filter locally with no round-trip. Best-effort and
+// silent — zoom must never nag on a fetch hiccup.
+const TERMINAL_DOT_COLOR = "#ff8a65"; // orange, every net (region in tooltip)
+const MAX_TERMINAL_DOTS = 2000;
 let terminalsOverlayData = [];
+// version-stamped bulk cache: { version, byNet: Map<net, pts[]> }
+let padTermsCache = { version: -1, byNet: new Map() };
 function renderTerminalsOverlay() {
   makeSvgOverlay("terminals-overlay", terminalsOverlayData.length > 0, terminalsOverlayData, g => {
     for (const t of terminalsOverlayData) {
-      const color = REGION_COLORS[(t.region ?? 0) % REGION_COLORS.length];
       const dot = svgEl("circle", {
         cx: t.x_mm, cy: t.y_mm, r: 0.6,
-        fill: color, "fill-opacity": "0.85", stroke: "#111",
+        fill: TERMINAL_DOT_COLOR, "fill-opacity": "0.85", stroke: "#111",
         "stroke-width": "0.15",
       });
       dot.appendChild(svgTitle(`${t.net} ${t.ref}.${t.pad} — region ${t.region}`));
@@ -283,28 +283,66 @@ function renderTerminalsOverlay() {
     }
   });
 }
-async function zoomToNets() {
-  if (!viewport?.querySelector("svg") || selectedNets.size === 0) return;
+// Fetch the bulk terminal dump once per board version (single scan,
+// single round-trip). Callers filter the cache locally per selection.
+async function ensurePadTerms(version) {
+  if (padTermsCache.version === version && padTermsCache.byNet.size) return true;
   try {
-    const all = await Promise.all([...selectedNets].map(n =>
-      apiJson(`/api/nets/terminals?net=${encodeURIComponent(n)}`).catch(() => null)));
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    let n = 0;
-    const dots = [];
-    for (const r of all) {
-      for (const t of (r?.terminals || [])) {
-        if (t.x_mm == null || t.y_mm == null) continue;
-        x0 = Math.min(x0, t.x_mm); y0 = Math.min(y0, t.y_mm);
-        x1 = Math.max(x1, t.x_mm); y1 = Math.max(y1, t.y_mm);
-        n++;
-        if (r?.multi_region) dots.push({ ...t, net: r.net });
-      }
+    const r = await apiJson("/api/nets/terminals/all");
+    const byNet = new Map();
+    for (const t of (r?.terminals || [])) {
+      if (!t.net || t.x_mm == null || t.y_mm == null) continue;
+      if (!byNet.has(t.net)) byNet.set(t.net, []);
+      byNet.get(t.net).push(t);
     }
-    terminalsOverlayData = dots;
-    renderTerminalsOverlay();
-    if (!n) return;
-    frameBox(x0, y0, x1, y1);
+    padTermsCache = { version, byNet };
+    return true;
   } catch (e) { /* silent */ }
+  return false;
+}
+// Rebuild dots from the cache for the current selection (no fetch when
+// cached, no camera move). Single place all selection paths call.
+async function refreshNetDots() {
+  if (typeof selectedNets === "undefined") return;
+  if (selectedNets.size === 0 || !viewport?.querySelector("svg")) {
+    terminalsOverlayData = [];
+    renderTerminalsOverlay();
+    return;
+  }
+  if (typeof lastVersion === "undefined" || !lastVersion) return;
+  if (!(await ensurePadTerms(lastVersion))) return;
+  // Selection may have changed while fetching: rebuild from the live set.
+  const dots = [];
+  for (const net of selectedNets) {
+    const pts = padTermsCache.byNet.get(net);
+    if (!pts) continue;
+    for (const t of pts) {
+      dots.push(t);
+      if (dots.length >= MAX_TERMINAL_DOTS) break;
+    }
+    if (dots.length >= MAX_TERMINAL_DOTS) break;
+  }
+  terminalsOverlayData = dots;
+  renderTerminalsOverlay();
+}
+async function zoomToNets() {
+  if (!viewport?.querySelector("svg") || selectedNets.size === 0) {
+    terminalsOverlayData = [];
+    renderTerminalsOverlay();
+    return;
+  }
+  await refreshNetDots();
+  // Frame the union bbox of the cached selection terminals.
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  let n = 0;
+  for (const t of terminalsOverlayData) {
+    if (t.x_mm == null || t.y_mm == null) continue;
+    x0 = Math.min(x0, t.x_mm); y0 = Math.min(y0, t.y_mm);
+    x1 = Math.max(x1, t.x_mm); y1 = Math.max(y1, t.y_mm);
+    n++;
+  }
+  if (!n) return;
+  frameBox(x0, y0, x1, y1);
 }
 
 let costGridDebug = null;
@@ -644,7 +682,14 @@ async function fetchAndInjectSVG(version) {
   applyLayerVisibility();
   highlightSelectedNets();
   renderGndIslandsOverlay();
-  renderTerminalsOverlay();
+  // Re-resolve dots against the bulk cache when the version moved (pad
+  // positions changed); otherwise re-render the live selection as-is.
+  if (typeof selectedNets !== "undefined" && selectedNets.size > 0
+      && padTermsCache.version !== version) {
+    await refreshNetDots();
+  } else {
+    renderTerminalsOverlay();
+  }
   // Re-apply footprint selection classes on the fresh nodes: every inject
   // path gets highlights by construction instead of relying on callers.
   if (typeof updateFootprintVisuals === "function") {

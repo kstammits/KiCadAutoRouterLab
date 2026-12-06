@@ -43,6 +43,9 @@ def handle_get(path, qs, handler):
     if path == "/api/nets/terminals":
         return _handle_terminals(qs)
 
+    if path == "/api/nets/terminals/all":
+        return _handle_terminals_all()
+
     if path == "/api/nets/inlets":
         return 200, json.dumps({"ok": True, **STATE.get_inlets()}).encode(), "application/json"
 
@@ -294,6 +297,33 @@ def _handle_terminals(qs):
                               "ref": fp.ref, "pad": pad.number,
                               "region": region})
     body = json.dumps({"ok": True, "net": net_name,
+                       "count": len(terms),
+                       "multi_region": multi,
+                       "terminals": terms}).encode()
+    return 200, body, "application/json"
+
+
+def _handle_terminals_all():
+    # Bulk pad-terminal dump: one scan, one round-trip, cached client-side
+    # per board version so selection changes filter locally with no fetch.
+    model, _, _, version, _, _ = STATE.snapshot
+    if model is None:
+        return 404, b"no board loaded", "text/plain"
+    multi = len(model.board_regions) > 1
+    terms = []
+    for fp in model.footprints:
+        region = model.footprint_region.get(fp.uuid, -1) if multi else 0
+        for pad in fp.pads:
+            if not pad.net_name:
+                continue
+            p = pad.position
+            if p is None or p.x_mm is None or p.y_mm is None:
+                continue
+            terms.append({"net": pad.net_name,
+                          "x_mm": p.x_mm, "y_mm": p.y_mm,
+                          "ref": fp.ref, "pad": pad.number,
+                          "region": region})
+    body = json.dumps({"ok": True, "version": version,
                        "count": len(terms),
                        "multi_region": multi,
                        "terminals": terms}).encode()

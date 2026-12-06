@@ -265,12 +265,16 @@ class SilkSegment:
     segments); ``width_mm`` is the ``(stroke (width …))`` value, defaulting
     to KiCad's 0.12 mm when the node carries none. Placement re-poses
     these rigidly from the pad cloud (same fit as courtyard), so a moved
-    part drags its silk along instead of going stale.
+    part drags its silk along instead of going stale. ``layer`` is the
+    source ``*.SilkS`` layer (``F.SilkS``/``B.SilkS``) so the label finish
+    can keep same-side ink only — opposite-side silk sits behind the
+    board and never blocks a label.
     """
 
     start: Point
     end: Point
     width_mm: float = 0.12
+    layer: str = ""
 
 @dataclass(frozen=True)
 class Footprint:

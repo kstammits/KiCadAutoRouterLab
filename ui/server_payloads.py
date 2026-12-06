@@ -65,6 +65,10 @@ def proposal_to_json(proposal, include_frames=True) -> dict:
         "max_wall_penetration_mm": r5(getattr(proposal, "max_wall_penetration_mm", 0.0)),
         "exempt_pairs": getattr(proposal, "exempt_pairs", []),
         "degenerate_bodies": list(getattr(proposal, "degenerate_bodies", ())),
+        "unjam_trips": [
+            [u, r5(dx), r5(dy), int(t)]
+            for u, dx, dy, t in (getattr(proposal, "unjam_trips", ()) or ())
+        ],
     }
     frames = getattr(proposal, "frames", None) or []
     if include_frames and frames:

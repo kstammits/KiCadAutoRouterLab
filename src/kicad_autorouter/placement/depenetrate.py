@@ -25,6 +25,7 @@ import numpy as np
 from ..board_model import Footprint
 from ..board_model.labels import (
     clamp_orbit_radius,
+    fp_side,
     label_rect_poly,
 )
 from .contact import (
@@ -282,9 +283,43 @@ def _descend_to_clean(rect_poly, start_xy, obstacles, bboxes, anchor_xy,
     return cur, cur_area
 
 
+def _stroke_side(stroke) -> str:
+    """Side of a posed silk stroke tuple (5- or 6-tuple).
+
+    6-tuples carry the source ``*.SilkS`` layer; 5-tuples predate side
+    tagging and read as ``""`` (fail closed — block every label).
+    """
+    try:
+        if len(stroke) >= 6:
+            return fp_side(stroke[5])
+    except Exception:
+        pass
+    return ""
+
+
+def _side_blocks(label_side: str, obs_side: str) -> bool:
+    """True when an obstacle on ``obs_side`` blocks a label on ``label_side``.
+
+    ``"T"`` is through-hole copper spanning both faces (blocks both).
+    Unknown sides (``""``) fail closed and block. Otherwise only the
+    same side blocks — an ``F`` label freely overlaps a ``B`` body, pad,
+    or silk stroke behind the board.
+    """
+    try:
+        ls = str(label_side or "")
+        os = str(obs_side or "")
+    except Exception:
+        return True
+    if not ls or not os:
+        return True
+    if os == "T":
+        return True
+    return ls == os
+
+
 def _nearby_silk_obstacles(center_xy, reach_mm, all_posed_silk,
                            clearance_mm=_DEPEN_SILK_CLEARANCE_MM,
-                           cache=None):
+                           cache=None, side=None):
     """Buffered silk polys of any parent near ``center_xy``.
 
     ``all_posed_silk`` maps parent uuid to posed stroke tuples from the
@@ -293,7 +328,9 @@ def _nearby_silk_obstacles(center_xy, reach_mm, all_posed_silk,
     buffered, so a giant decorative outline costs one bbox reject per
     far stroke instead of a polygon buffer. When ``cache`` (a dict) is
     given, buffered polys are memoized by stroke key and reused across
-    queries; without it each query buffers directly. Never raises.
+    queries; without it each query buffers directly. ``side`` (``F``/``B``)
+    keeps same-side ink only — opposite-face silk sits behind the board
+    and never blocks a label. Never raises.
     """
     from shapely.geometry import LineString as _LineString
 
@@ -302,9 +339,19 @@ def _nearby_silk_obstacles(center_xy, reach_mm, all_posed_silk,
         reach = max(float(reach_mm), 0.0)
     except (TypeError, ValueError, IndexError):
         return []
+    try:
+        _ls = str(side or "")
+    except Exception:
+        _ls = ""
     obs = []
     for strokes in all_posed_silk.values():
-        for x1, y1, x2, y2, width in strokes:
+        for _st in strokes:
+            try:
+                x1, y1, x2, y2, width = _st[0], _st[1], _st[2], _st[3], _st[4]
+            except (TypeError, ValueError, IndexError):
+                continue
+            if _ls in ("F", "B") and not _side_blocks(_ls, _stroke_side(_st)):
+                continue
             try:
                 ink = float(width) / 2.0 + float(clearance_mm)
             except (TypeError, ValueError):
@@ -549,6 +596,32 @@ def _depenetrate_labels(
             pass
         return radius
     body_items = list(posed.bodies.items())
+    _layer_of = getattr(posed, "layers", {}) or {}
+    _copper = list(getattr(posed, "copper", ()) or ())
+    try:
+        _copper_sides = list(getattr(posed, "copper_sides", None) or [])
+    except Exception:
+        _copper_sides = []
+    if len(_copper_sides) != len(_copper):
+        _copper_sides = [""] * len(_copper)
+    _lab_side: Dict[str, str] = {}
+    for k in order:
+        try:
+            _pu = lab_specs[k][5]
+            if _pu not in _lab_side:
+                _lab_side[_pu] = fp_side(_layer_of.get(_pu, ""))
+        except Exception:
+            continue
+    # Same-side body centroids for the association check: a clean spot
+    # nearer another part's body than its own anchor reads as the wrong
+    # part's label, so the search prefers associated spots (below).
+    _body_cents: Dict[str, Tuple[float, float]] = {}
+    for _bu, _obs in body_items:
+        try:
+            if _obs is not None and not _obs.is_empty:
+                _body_cents[_bu] = (float(_obs.centroid.x), float(_obs.centroid.y))
+        except Exception:
+            continue
     silk_items: Dict[str, list] = {}
     for k in order:
         parent = lab_specs[k][5]
@@ -556,7 +629,11 @@ def _depenetrate_labels(
             continue
         silk_items[parent] = []
         try:
-            for x1, y1, x2, y2, width in posed.silk.get(parent, ()):
+            for _st in posed.silk.get(parent, ()):
+                try:
+                    x1, y1, x2, y2, width = _st[0], _st[1], _st[2], _st[3], _st[4]
+                except (TypeError, ValueError, IndexError):
+                    continue
                 dx, dy = x2 - x1, y2 - y1
                 seg_len = math.hypot(dx, dy)
                 if seg_len <= 1e-12:
@@ -573,7 +650,8 @@ def _depenetrate_labels(
                 if obs is None or obs.is_empty:
                     continue
                 silk_items[parent].append(
-                    (obs, nx, ny, (x1 + x2) / 2.0, (y1 + y2) / 2.0)
+                    (obs, nx, ny, (x1 + x2) / 2.0, (y1 + y2) / 2.0,
+                     _stroke_side(_st))
                 )
         except Exception:
             silk_items[parent] = []
@@ -600,7 +678,8 @@ def _depenetrate_labels(
     # label per sweep. Silk strokes buffer on first touch into the shared
     # memo and reuse the cached poly for every later label/sweep in this call.
     _body_bboxes = [(bu, obs, _bounds_of(obs)) for bu, obs in body_items]
-    _copper_bboxes = [(_bounds_of(obs), obs) for obs in posed.copper]
+    _copper_bboxes = [(_bounds_of(obs), obs, _cs)
+                      for obs, _cs in zip(_copper, _copper_sides)]
 
     def _eject_from(poly, obs, share=1.0, ux=None, uy=None):
         """Relaxed eject of poly from blocker obs (or None).
@@ -673,6 +752,49 @@ def _depenetrate_labels(
         except Exception:
             return None
 
+    def _associated(spot, anchor_xy, parent_uuid, label_side) -> bool:
+        """True when a candidate spot reads as this parent's label.
+
+        A clean spot halfway toward a neighbour still looks like the
+        wrong part's refdes. Associated means the own anchor is the
+        nearest same-side body centroid to the spot (within a 0.5 mm
+        margin so boundary ties keep the nearer-to-home spot). Unknown
+        sides fail closed (associated). Never raises.
+        """
+        try:
+            sx, sy = float(spot[0]), float(spot[1])
+            ax, ay = float(anchor_xy[0]), float(anchor_xy[1])
+            own_d = math.hypot(sx - ax, sy - ay)
+        except (TypeError, ValueError, IndexError):
+            return True
+        try:
+            ls = str(label_side or "")
+        except Exception:
+            return True
+        if ls not in ("F", "B"):
+            return True
+        try:
+            best = math.inf
+            for _bu, _c in _body_cents.items():
+                if _bu == parent_uuid:
+                    continue
+                try:
+                    if not _side_blocks(ls, fp_side(_layer_of.get(_bu, ""))):
+                        continue
+                except Exception:
+                    continue
+                try:
+                    _d = math.hypot(sx - float(_c[0]), sy - float(_c[1]))
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if _d < best:
+                    best = _d
+            if not math.isfinite(best):
+                return True
+            return own_d <= best + 0.5
+        except Exception:
+            return True
+
     moved_any = False
     try:
         _eject_start = {
@@ -693,21 +815,31 @@ def _depenetrate_labels(
             if poly is None or poly.is_empty:
                 continue
             mx, my = 0.0, 0.0
+            _lside = _lab_side.get(parent, "")
             for bu, obs in body_items:
                 if bu == parent:
+                    continue
+                if _lside in ("F", "B") and not _side_blocks(
+                        _lside, fp_side(_layer_of.get(bu, ""))):
                     continue
                 push = _eject_from(poly, obs, 1.0)
                 if push is not None:
                     mx, my = mx + push[0], my + push[1]
-            for obs in posed.copper:
-                push = _eject_from(poly, obs, 1.0)
+            for _obs, _cs in zip(_copper, _copper_sides):
+                if _lside in ("F", "B") and not _side_blocks(_lside, _cs):
+                    continue
+                push = _eject_from(poly, _obs, 1.0)
                 if push is not None:
                     mx, my = mx + push[0], my + push[1]
             # Own-silk eject: side-tested stroke normals. Opposing sides of
             # an enclosing outline can still cancel here — that trap is
             # the search phase's job below (candidate testing cannot
-            # cancel), so the eject stays dumb and cheap.
-            for obs, nx, ny, sx, sy in silk_items.get(parent, ()):
+            # cancel), so the eject stays dumb and cheap. Opposite-face
+            # silk never ejects (behind the board).
+            for obs, nx, ny, sx, sy, *rest in silk_items.get(parent, ()):
+                _ss = rest[0] if rest else ""
+                if _lside in ("F", "B") and not _side_blocks(_lside, _ss):
+                    continue
                 if nx is None or ny is None:
                     push = _eject_from(poly, obs, 1.0)
                 else:
@@ -724,9 +856,18 @@ def _depenetrate_labels(
                 mx, my = mx + push[0], my + push[1]
             moves[uuid] = (mx, my)
         # Label-vs-label, split evenly, from the same frozen geometry.
+        # Opposite-face labels sit on different faces — they never eject.
         for ia in range(len(order)):
             for ib in range(ia + 1, len(order)):
-                ua, ub = lab_specs[order[ia]][0], lab_specs[order[ib]][0]
+                _ka, _kb = order[ia], order[ib]
+                ua, ub = lab_specs[_ka][0], lab_specs[_kb][0]
+                try:
+                    _sa = _lab_side.get(lab_specs[_ka][5], "")
+                    _sb = _lab_side.get(lab_specs[_kb][5], "")
+                except Exception:
+                    _sa = _sb = ""
+                if _sa in ("F", "B") and _sb in ("F", "B") and _sa != _sb:
+                    continue
                 pa, pb = rects.get(ua), rects.get(ub)
                 if pa is None or pb is None or pa.is_empty or pb.is_empty:
                     continue
@@ -770,24 +911,35 @@ def _depenetrate_labels(
     # Space search: eject rounds only resolve overlap they already touch,
     # so opposing pushes (ring traps, straddles, neighbor ink) can stall
     # dirty. Candidate testing cannot cancel: for each still-dirty label,
-    # spiral outward from the anchor and take the first fully-clean spot
-    # (nearest-first, so labels settle instead of wandering).
+    # spiral outward from the anchor and take the nearest associated
+    # fully-clean spot (nearest-first, so labels settle instead of
+    # wandering; associated = own anchor is the nearest same-side body,
+    # so a clean spot nearer the wrong part loses to a nearby own spot).
     # The obstacle set here matches the eject above — own body excluded,
-    # all copper (including the parent's own) and nearby-neighbor silk
-    # included — so the two phases cannot disagree about what counts as
-    # dirt. Both score bare text (halo is loop-only); the spiral evaluates
-    # the label's own rect at each candidate; the silk loop must not rebind
-    # that rect variable. Two sweeps max: the second
+    # same-side copper (including the parent's own THT) and same-side
+    # neighbor silk included — so the two phases cannot disagree about
+    # what counts as dirt. Both score bare text (halo is loop-only); the
+    # spiral evaluates the label's own rect at each candidate; the silk
+    # loop must not rebind that rect variable. Two sweeps max: the second
     # catches touches the first sweep's moves introduced. Labels with no
     # clean spot in-ellipse stay put and are logged (bound-limited, not an
     # ejector stall).
     for _ in range(2):
         rects = _rects()
+        try:
+            _rect_sides = {
+                _u: _lab_side.get(_p, "")
+                for _k2, _u in enumerate(rects.keys())
+                for _p in [lab_specs[order[_k2]][5]]
+            }
+        except Exception:
+            _rect_sides = {}
         swept = False
         for k in order:
             uuid = lab_specs[k][0]
             parent = lab_specs[k][5]
             anchor = lab_specs[k][4]
+            _lside = _lab_side.get(parent, "")
             poly = rects.get(uuid)
             if poly is None or poly.is_empty:
                 continue
@@ -796,21 +948,39 @@ def _depenetrate_labels(
                 half_diag = 0.5 * math.hypot(maxx - minx, _maxy - _miny)
             except Exception:
                 continue
-            obstacles = [obs for bu, obs, _bb in _body_bboxes if bu != parent]
-            oboxes = [bb for bu, obs, bb in _body_bboxes if bu != parent]
-            for _bb, _obs in _copper_bboxes:
+            if _lside in ("F", "B"):
+                obstacles = [obs for bu, obs, _bb in _body_bboxes
+                             if bu != parent and _side_blocks(
+                                 _lside, fp_side(_layer_of.get(bu, "")))]
+                oboxes = [bb for bu, obs, bb in _body_bboxes
+                          if bu != parent and _side_blocks(
+                              _lside, fp_side(_layer_of.get(bu, "")))]
+            else:
+                obstacles = [obs for bu, obs, _bb in _body_bboxes if bu != parent]
+                oboxes = [bb for bu, obs, bb in _body_bboxes if bu != parent]
+            for (_bb, _obs, _cs) in _copper_bboxes:
+                if _lside in ("F", "B") and not _side_blocks(_lside, _cs):
+                    continue
                 obstacles.append(_obs)
                 oboxes.append(_bb)
             try:
                 reach = _rk(k) + half_diag + 0.5
                 for _silk_poly in _nearby_silk_obstacles(
-                        anchor, reach, posed.silk, cache=posed.silk_memo):
+                        anchor, reach, posed.silk, cache=posed.silk_memo,
+                        side=_lside if _lside in ("F", "B") else None):
                     obstacles.append(_silk_poly)
                     oboxes.append(_bounds_of(_silk_poly))
             except (ValueError, TypeError, AttributeError, IndexError):
                 pass
             for ou, op in rects.items():
                 if ou != uuid and op is not None and not op.is_empty:
+                    try:
+                        _os = _rect_sides.get(ou, "")
+                    except Exception:
+                        _os = ""
+                    if (_lside in ("F", "B") and _os in ("F", "B")
+                            and _lside != _os):
+                        continue
                     obstacles.append(op)
                     oboxes.append(_bounds_of(op))
             try:
@@ -823,16 +993,36 @@ def _depenetrate_labels(
                 ]
                 first_clean, best, best_area, cur_area = (
                     None, None, math.inf, None)
+                _clean_cands = []
                 for _s, _a in _cands:
                     if cur_area is None:
                         cur_area = _a
                     if _a < best_area - 1e-12:
                         best, best_area = _s, _a
-                    if first_clean is None and _a <= _DEPEN_CLEAN_AREA_MM2:
-                        first_clean = _s
+                    if _a <= _DEPEN_CLEAN_AREA_MM2:
+                        if first_clean is None:
+                            first_clean = _s
+                        _clean_cands.append(_s)
                 if cur_area is None:
                     cur_area = math.inf
-                spot = first_clean
+                spot = None
+                if _clean_cands:
+                    # Associated clean wins: among fully-clean spiral spots,
+                    # prefer the nearest one that still reads as this
+                    # parent's label (own anchor nearest). A clean spot
+                    # nearer the wrong part loses even when it is nearer
+                    # home in spiral order.
+                    _assoc = [_s for _s in _clean_cands
+                              if _associated(_s, anchor, parent, _lside)]
+                    _pool = _assoc if _assoc else _clean_cands
+                    spot = min(
+                        _pool,
+                        key=lambda _s: math.hypot(
+                            _s[0] - anchor[0], _s[1] - anchor[1]))
+                    if not _assoc:
+                        logger.debug(
+                            "label %s clean but misassociated (%.4f mm2)",
+                            uuid, cur_area)
                 if spot is None:
                     # Multi-start descent: the single best can sit in a
                     # strict local minimum (home straddling its own
@@ -869,8 +1059,11 @@ def _depenetrate_labels(
                         if _da <= _DEPEN_CLEAN_AREA_MM2:
                             _clean_spots.append(_ds)
                     if _clean_spots:
+                        _assoc_ds = [_s for _s in _clean_spots
+                                     if _associated(_s, anchor, parent, _lside)]
+                        _pool_ds = _assoc_ds if _assoc_ds else _clean_spots
                         spot = min(
-                            _clean_spots,
+                            _pool_ds,
                             key=lambda _s: math.hypot(
                                 _s[0] - anchor[0], _s[1] - anchor[1]))
                 if spot is None:

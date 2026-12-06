@@ -2,7 +2,7 @@
 # Clean local scratch + regenerable outputs (all gitignored, server recreates).
 # Usage: scripts/clean.sh [--all]
 #   default : dated test/plan boards, DRC reports + hashed drc_<hash> probe
-#             boards, demo outputs, python/pytest
+#             boards, demo outputs, benchmark render SVGs, python/pytest
 #             caches, and Quarto's docs/_output + docs/.quarto caches.
 #   --all   : additionally wipes tmp/drc_current.* (server rewrites on next DRC
 #             run) and .mypy_cache (already covered by default drc_* glob,
@@ -26,6 +26,7 @@ rm -f tmp/test_*.kicad_pcb tmp/test_*.kicad_prl \
 find src tests ui scripts -type d -name __pycache__ -prune -exec rm -rf {} +
 find . -name .DS_Store -not -path './.git/*' -not -path './.venv/*' -delete
 rm -rf .pytest_cache docs/_output docs/_freeze docs/.quarto
+rm -f docs/benchmarks/*.svg
 
 if [ "${1:-}" = "--all" ]; then
     rm -f tmp/drc_current.kicad_pcb tmp/drc_current.kicad_prl \

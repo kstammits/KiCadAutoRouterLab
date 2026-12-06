@@ -528,39 +528,12 @@ def _lift_attempt(
                 deepest = ("gate", None, math.inf,
                            order.index("gate"))
             continue
-        if fitted_copper_violate(
-            _branch_paths(cand),
-            tuple(getattr(cand, "arc_pieces", ()) or ()),
-            cost, soft_mask,
-        ):
-            _gate_tally("lift_gate.overlap_trip")
-            # Copper-vs-copper overlap gate: the hard-exclusion check
-            # above cannot see foreign tracks, so a refit that emits
-            # copper on the wrong layer would sail through it (the O5
-            # short). Overlap-only by design — corridor clearance belongs
-            # to the refit gates and the DRC audit, and real pipeline
-            # copper routinely runs inside the corridor near its own
-            # pads. A hit here means emitted copper sits on foreign
-            # copper: fail closed — unless exact geometry proves it is
-            # only a halo graze (blocked cells carry the full clearance
-            # halo, so the raster gate cannot tell 0.44mm of air from a
-            # real touch; kicad-cli DRC arbitrates the final board).
-            try:
-                _graze_ok, _ = copper_clears(
-                    _branch_paths(cand),
-                    tuple(getattr(cand, "arc_pieces", None) or ()),
-                    routing_grid, model, joint["net"],
-                    gate["track_half_mm"], gate["clearance_mm"])
-            except Exception:
-                _graze_ok = False
-            if _graze_ok:
-                _gate_tally("lift_gate.overlap_graze_adopted")
-            if not _graze_ok:
-                _gate_tally("lift_gate.overlap_vetoed")
-                if order.index("gate") > deepest[3]:
-                    deepest = ("gate", None, math.inf,
-                              order.index("gate"))
-                continue
+        # Cheap vetoes first: wire, kink, and sharps/trap checks run
+        # before the copper-vs-copper graze second opinion below, which
+        # rebuilds foreign geometry and costs ~0.8s per call. All checks
+        # are independent vetoes on the same candidate, so reordering
+        # changes only the reported veto label on multi-fail depths
+        # (via the deepest-tracking below), never the adopt/veto outcome.
         wire = _cand_wire_mm(cand, res_mm)
         if not math.isfinite(wire):
             if order.index("wire") > deepest[3]:
@@ -610,6 +583,39 @@ def _lift_attempt(
                 deepest = ("trap", None, float(near_after),
                            order.index("trap"))
             continue
+        if fitted_copper_violate(
+            _branch_paths(cand),
+            tuple(getattr(cand, "arc_pieces", ()) or ()),
+            cost, soft_mask,
+        ):
+            _gate_tally("lift_gate.overlap_trip")
+            # Copper-vs-copper overlap gate: the hard-exclusion check
+            # above cannot see foreign tracks, so a refit that emits
+            # copper on the wrong layer would sail through it (the O5
+            # short). Overlap-only by design — corridor clearance belongs
+            # to the refit gates and the DRC audit, and real pipeline
+            # copper routinely runs inside the corridor near its own
+            # pads. A hit here means emitted copper sits on foreign
+            # copper: fail closed — unless exact geometry proves it is
+            # only a halo graze (blocked cells carry the full clearance
+            # halo, so the raster gate cannot tell 0.44mm of air from a
+            # real touch; kicad-cli DRC arbitrates the final board).
+            try:
+                _graze_ok, _ = copper_clears(
+                    _branch_paths(cand),
+                    tuple(getattr(cand, "arc_pieces", None) or ()),
+                    routing_grid, model, joint["net"],
+                    gate["track_half_mm"], gate["clearance_mm"])
+            except Exception:
+                _graze_ok = False
+            if _graze_ok:
+                _gate_tally("lift_gate.overlap_graze_adopted")
+            if not _graze_ok:
+                _gate_tally("lift_gate.overlap_vetoed")
+                if order.index("gate") > deepest[3]:
+                    deepest = ("gate", None, math.inf,
+                               order.index("gate"))
+                continue
         if abs(wire - wire_before) > 1e-9:
             cand = replace(cand, wire_mm=wire)
         return "ok", cand, float(near_after)
