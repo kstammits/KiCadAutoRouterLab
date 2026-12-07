@@ -997,7 +997,7 @@ def gate_touch_margin(branches, arc_pieces, grid, model, net_name,
     """
     # Lazy import: placement owns pad geometry; routing must not pull it
     # in at module load (keeps this leaf module light and cycle-free).
-    from ..placement.contact import pad_copper_polygon
+    from ..board_model.copper import pad_copper_polygon
 
     ox, oy = grid.origin_mm
     res = grid.resolution_mm
@@ -1083,7 +1083,7 @@ def _touch_margin(branches, arc_pieces, grid, model, net_name,
     and NPTH bores. Own-net copper excluded. Returns ``inf`` when
     nothing foreign is near the routed layers.
     """
-    from ..placement.contact import pad_copper_polygon
+    from ..board_model.copper import pad_copper_polygon
     from .biarc import sample_circular_arc
 
     ox, oy = grid.origin_mm
@@ -1389,7 +1389,7 @@ def _tree_copper_shapes(model):
     behind. Pour intent enters only as outline connectors via
     ``extra_connectors`` in :func:`net_copper_islands`.
     """
-    from ..placement.contact import pad_copper_polygon
+    from ..board_model.copper import pad_copper_polygon
     from .biarc import sample_circular_arc
 
     try:
@@ -1547,6 +1547,65 @@ def net_shorts(model, net_name) -> list:
     return sorted(hit)
 
 
+def net_short_details(model, net_name) -> list:
+    """Witness locations for this net's shorts (list-only locate).
+
+    Same verdict as :func:`net_shorts` (same shapes, epsilon, layer
+    join) plus one witness per shorted pair: the first intersecting
+    own×foreign pair's ``intersection.centroid`` (bounds-center
+    fallback), the shared layer(s), and both culprits' kind/tag.
+    Pure reporting — never changes the verdict. Returns ``[]`` when
+    clean. Deterministic order by (foreign net, layer, x, y).
+    """
+    own, foreign = [], []
+    try:
+        for g, ls, net, kind, tag in _tree_copper_shapes(model):
+            if net == net_name:
+                own.append((g.buffer(_TOUCH_EPS_MM), ls, kind, tag))
+            else:
+                foreign.append((g, ls, kind, tag, net))
+    except Exception:
+        return []
+    if not own or not foreign:
+        return []
+    seen: dict = {}
+    for og, ols, okind, otag in own:
+        for fg, fls, fkind, ftag, fname in foreign:
+            if not fname or fname == net_name or ols.isdisjoint(fls):
+                continue
+            if fname in seen:
+                continue
+            try:
+                hit = og.intersects(fg)
+            except Exception:
+                continue
+            if not hit:
+                continue
+            try:
+                inter = og.intersection(fg)
+                pt = inter.centroid if not inter.is_empty else None
+                x = float(pt.x) if pt is not None else None
+                y = float(pt.y) if pt is not None else None
+                if x is None or y is None or not (abs(x) != float("inf") and abs(y) != float("inf")):
+                    b = inter.bounds
+                    x, y = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+            except Exception:
+                continue
+            try:
+                layers = sorted(ols & fls)
+            except Exception:
+                layers = []
+            seen[fname] = {
+                "with": fname,
+                "layer": layers[0] if layers else "",
+                "layers": layers,
+                "at_mm": [round(float(x), 3), round(float(y), 3)],
+                "own": {"kind": okind, "tag": list(otag) if isinstance(otag, tuple) else otag},
+                "foreign": {"kind": fkind, "tag": list(ftag) if isinstance(ftag, tuple) else ftag},
+            }
+    return [seen[k] for k in sorted(seen)]
+
+
 def audit_routed_tree(pcb_tree, net_routes) -> dict:
     """Final-copper sign-off over a routed tree (route output or shaped).
 
@@ -1626,10 +1685,27 @@ def audit_routed_tree(pcb_tree, net_routes) -> dict:
         except Exception:
             continue
         if touched:
-            out["copper_shorts"][net] = {"touches": touched}
+            try:
+                details = net_short_details(model, net)
+            except Exception:
+                details = []
+            # Keep only witnesses for verdict-named nets (same verdict).
+            try:
+                details = [d for d in details if d.get("with") in set(touched)]
+            except Exception:
+                pass
+            out["copper_shorts"][net] = {"touches": touched, "details": details}
+            suffix = ""
+            try:
+                first = details[0] if details else None
+                if first and isinstance(first.get("at_mm"), (list, tuple)):
+                    x, y = first["at_mm"]
+                    suffix = f" — near ({float(x):.2f}, {float(y):.2f}) on {first.get('layer', '')} vs {first.get('with', '')}"
+            except Exception:
+                suffix = ""
             out["failed_reasons"][net] = (
                 f"{net} copper touches {', '.join(touched)} "
-                f"on the final board — routed net must not short")
+                f"on the final board{suffix} — routed net must not short")
     try:
         out["copper_edge"].update(
             _audit_board_edge_overhang(model, set(routes)))
@@ -1857,7 +1933,7 @@ def dust_rescue_ok(hit_cells, branches, arc_pieces, grid, model, net_name,
         return False
     if not (base_reach > 0.0):
         return False
-    from ..placement.contact import pad_copper_polygon
+    from ..board_model.copper import pad_copper_polygon
 
     own_entries = []
     for fp in getattr(model, "footprints", ()):

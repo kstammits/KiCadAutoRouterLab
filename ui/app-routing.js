@@ -924,6 +924,23 @@ async function polishScopedNets() {
       diag.textContent = `polished ${rep.polished || 0} kept ${rep.kept || 0} reverted ${rep.reverted || 0} skipped ${rep.skipped || 0}` +
         (rep.wire_saved_mm ? `, saved ${Number(rep.wire_saved_mm).toFixed(1)}mm` : "") +
         ` (${elapsed()})`;
+      // Short list (text only, no overlay): copper_shorts details ride
+      // the polish payload; failed_reasons already carry the witness.
+      try {
+        const shorts = r.copper_shorts || {};
+        const names = Object.keys(shorts);
+        if (names.length) {
+          const bits = names.slice(0, 4).map((n) => {
+            const d = (shorts[n] && shorts[n].details && shorts[n].details[0]) || null;
+            const loc = d && Array.isArray(d.at_mm)
+              ? ` near (${Number(d.at_mm[0]).toFixed(2)}, ${Number(d.at_mm[1]).toFixed(2)}) on ${d.layer || "?"} vs ${d.with || "?"}`
+              : ` touches ${(shorts[n].touches || []).join(",")}`;
+            return `${n}${loc}`;
+          });
+          const extra = names.length > 4 ? `, … +${names.length - 4} more` : "";
+          diag.textContent += ` · SHORTS: ${bits.join("; ")}${extra}`;
+        }
+      } catch { /* shorts list is best-effort */ }
       diag.title = diag.textContent;
       if (undoBtn && (r.changed || []).length) undoBtn.disabled = false;
     }

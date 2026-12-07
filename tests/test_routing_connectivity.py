@@ -280,7 +280,11 @@ def test_audit_routed_tree_flags_split_and_short():
     out = audit_routed_tree(
         tree_with([_track(20, 5, 30, 5, net="X1")]),
         {"X1": object(), "Y2": object()})
-    assert out["copper_shorts"]["X1"] == {"touches": ["Y2"]}
+    assert out["copper_shorts"]["X1"]["touches"] == ["Y2"]
+    detail = out["copper_shorts"]["X1"]["details"][0]
+    assert detail["with"] == "Y2" and detail["layer"] == "F.Cu"
+    assert abs(detail["at_mm"][0] - 25.0) < 1.0
+    assert "near (" in out["failed_reasons"]["X1"]
     assert "X1" in out["failed_reasons"]
 
 
