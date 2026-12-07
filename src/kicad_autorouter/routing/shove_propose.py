@@ -5,21 +5,20 @@ module answers "what would a gentle move buy?" — one net at a time,
 caller-owned list, exactly like lift's contract:
 
 - Chains are same-layer runs of the net's ``Track`` segments joined at
-  shared endpoints (tees/vias/pads split chains and freeze).
-- The worst pressured interior vertex becomes the tent apex; neighbors
-  fall off linearly over a blend length (lift's ``LIFT_BLEND_MM``
-  shape), capped per step — the apex moves *relative* to its
-  neighbours, which is what opens the squeeze.
+  shared endpoints (tees/vias/pads split chains and freeze; arc
+  segments join adjacency so tees split correctly, but arc vertices
+  freeze — adoption needs a pure-track window).
+- The contiguous pressured run through the worst vertex moves as one
+  (full displacement across the squeeze), with cosine tails blending
+  back over ``blend_mm`` past the run ends — no tent shoulders land
+  inside pressured copper.
 - Vias, pads, and chain endpoints never move (frozen like every other
-  stage); a window that cannot move keeps its incoming copper.
+  stage); a window that cannot move keeps its incoming copper. A rung
+  that would manufacture a brand-new sharp (>=30 deg) is skipped.
 - Every candidate is vetted before it is reported as adopted: no new
-  shorts, no new copper islands, margin strictly improved, wire
+  shorts, no new copper islands, peak margin strictly improved, wire
   within the per-net cap. The tree is never touched — the caller
   decides what to do with an adopted candidate.
-
-ArcTrack copper is out of scope for v1 (tube111's filed copper has
-none): chains with arcs report ``skipped: has_arcs`` instead of
-guessing a uniform adjustment model we do not have.
 """
 
 from __future__ import annotations
@@ -29,6 +28,8 @@ from dataclasses import replace
 from typing import Dict, List, Tuple
 
 from ..board_model.copper import pad_copper_polygon
+from shapely.geometry import Point as SPoint
+
 from ..board_model.model import Point, Track
 from .shove_measure import (
     _probe_shapes,
@@ -42,13 +43,27 @@ from .verify import net_copper_islands, net_shorts
 # Blend-back length past each window end (taper 1 -> 0), lift's shape.
 SHOVE_BLEND_MM = 2.0
 # Displacement ladder (mm): largest first, capped by the caller.
-_SHOVE_STEPS = (0.5, 0.3, 0.15)
+# Micro-rungs matter: pad/tee-pinned runs kink at their anchors, so
+# the kink veto admits only small steps there — a 0.1mm clean relief
+# beats a skipped 0.5mm shove.
+_SHOVE_STEPS = (0.5, 0.3, 0.15, 0.1, 0.05)
 # Endpoint rounding for chain joints (mm).
 _NODE_ROUND = 6
 
 
 def _node_key(pt: Tuple[float, float]) -> tuple:
     return (round(pt[0], _NODE_ROUND), round(pt[1], _NODE_ROUND))
+
+
+def _turn_deg(a, b, c) -> float:
+    """Turning angle (deg) at joint b; 0 for degenerate legs."""
+    ux, uy = b[0] - a[0], b[1] - a[1]
+    vx, vy = c[0] - b[0], c[1] - b[1]
+    nu, nv = math.hypot(ux, uy), math.hypot(vx, vy)
+    if nu <= 1e-12 or nv <= 1e-12:
+        return 0.0
+    cos_a = max(-1.0, min(1.0, (ux * vx + uy * vy) / (nu * nv)))
+    return math.degrees(math.acos(cos_a))
 
 
 def _chain_tracks(model, net_name: str) -> Tuple[List[dict], bool]:
@@ -83,6 +98,8 @@ def _chain_tracks(model, net_name: str) -> Tuple[List[dict], bool]:
         idx = len(segs)
         segs.append({"s": s, "e": e, "layer": layer, "width": w,
                      "track": t, "arc": False})
+        for pt in (s, e):
+            adj.setdefault((_node_key(pt), layer), []).append(idx)
     for a in getattr(model, "arcs", ()):
         if getattr(a, "net_name", None) != net_name:
             continue
@@ -151,7 +168,22 @@ def _chain_tracks(model, net_name: str) -> Tuple[List[dict], bool]:
     for idx, s in enumerate(segs):
         if not used[idx]:
             chains.append(_walk(idx, s["s"]))
-    return [c for c in chains if c is not None], has_arcs
+    chains = [c for c in chains if c is not None]
+    # True dead ends (degree 1 across the whole net graph): a dead end
+    # in free copper may ride the move rigidly instead of pinning it.
+    deg_layer: Dict[tuple, int] = {}
+    deg_node: Dict[tuple, int] = {}
+    for s in segs:
+        for pt in (s["s"], s["e"]):
+            k = (_node_key(pt), s["layer"])
+            deg_layer[k] = deg_layer.get(k, 0) + 1
+            deg_node[_node_key(pt)] = deg_node.get(_node_key(pt), 0) + 1
+    for c in chains:
+        c["end_dead"] = [
+            deg_layer.get((_node_key(p), c["layer"]), 0) == 1
+            and deg_node.get(_node_key(p), 0) == 1
+            for p in (c["points"][0], c["points"][-1])]
+    return chains, has_arcs
 
 
 def _frozen_vertices(model, net_name: str, chains: List[dict]) -> List[set]:
@@ -196,12 +228,19 @@ def _frozen_vertices(model, net_name: str, chains: List[dict]) -> List[set]:
         layer = chain["layer"]
         arc_flags = list(chain.get("arc_flags", ()))
         mark = set()
+        end_dead = list(chain.get("end_dead", (False, False)))
         for i, (x, y) in enumerate(pts):
             if i == 0 or i == len(pts) - 1:
-                mark.add(i)
-                continue
+                # Dead ends in free copper ride along (rigid, kink-free);
+                # anchored ends (pads/vias/tees/continuations) freeze.
+                if ((i == 0 and end_dead[0]) or
+                        (i == len(pts) - 1 and end_dead[1])):
+                    pass
+                else:
+                    mark.add(i)
+                    continue
             # Arc-derived joints never move (v1 adjusts tracks only).
-            if (i - 1 < len(arc_flags) and arc_flags[i - 1]) or (
+            if (i > 0 and i - 1 < len(arc_flags) and arc_flags[i - 1]) or (
                     i < len(arc_flags) and arc_flags[i]):
                 mark.add(i)
                 continue
@@ -216,7 +255,7 @@ def _frozen_vertices(model, net_name: str, chains: List[dict]) -> List[set]:
                 continue
             for poly in own_pads:
                 try:
-                    if poly.distance(Point(x, y)) <= 1e-9:
+                    if poly.distance(SPoint(x, y)) <= 1e-9:
                         mark.add(i)
                         break
                 except Exception:
@@ -276,15 +315,21 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
                                              raw[k][1] - q[1]))
             span_of.append(min(j, len(raw) - 2) if len(raw) > 1 else 0)
         mark = set()
+        raw_frozen = set(frozen[ci])
         for i, q in enumerate(pts):
-            if i == 0 or i == len(pts) - 1:
-                mark.add(i)
+            if i == 0:
+                if 0 in raw_frozen:
+                    mark.add(i)
+                continue
+            if i == len(pts) - 1:
+                if len(raw) - 1 in raw_frozen:
+                    mark.add(i)
                 continue
             seg = span_of[i]
             if seg < len(arc_flags) and arc_flags[seg]:
                 mark.add(i)
                 continue
-            for j in frozen[ci]:
+            for j in raw_frozen:
                 if math.hypot(q[0] - raw[j][0], q[1] - raw[j][1]) <= 1e-6:
                     mark.add(i)
                     break
@@ -334,16 +379,46 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
     pts = dense[best["chain"]]
     dense_frozen = frozen[best["chain"]]
     apex = best["vertex"]
-    # Window: vertices within blend_mm arc distance of the apex.
     pos = [0.0]
     for a, b in zip(pts, pts[1:]):
         pos.append(pos[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+    # Window = the full contiguous pressured run through the apex,
+    # plus blend tails: the whole squeeze moves as one instead of
+    # tenting a sub-window (a narrow tent quits inside pressured
+    # copper and leaves kinks at its shoulders).
+    pv_all = set()
+    for s in pressured:
+        if s.layer != chain["layer"]:
+            continue
+        k = min(range(len(pts)),
+                key=lambda i: math.hypot(pts[i][0] - s.x_mm,
+                                         pts[i][1] - s.y_mm))
+        if math.hypot(pts[k][0] - s.x_mm, pts[k][1] - s.y_mm) <= step_mm:
+            pv_all.add(k)
+    lo = hi = apex
+    while lo - 1 in pv_all:
+        lo -= 1
+    while hi + 1 in pv_all:
+        hi += 1
     window = [i for i in range(len(pts))
-              if abs(pos[i] - pos[apex]) <= blend_mm
+              if pos[lo] - blend_mm <= pos[i] <= pos[hi] + blend_mm
               and i not in dense_frozen]
     if len(window) < 1:
         return {"net": net_name, "adopted": False,
                 "reason": "window fully frozen", "report": rep}
+    # Wrong-section guard: the move must cover the net's worst squeeze.
+    # Relieving a secondary site while the worst pressure sits
+    # elsewhere (arc copper, another chain, frozen pins) grabs the
+    # wrong section and misleads the reviewer — skip instead.
+    worst = min(pressured, key=lambda s: s.margin_mm)
+    if worst.layer != chain["layer"] or min(
+            math.hypot(worst.x_mm - pts[i][0], worst.y_mm - pts[i][1])
+            for i in window) > step_mm + 1e-9:
+        return {"net": net_name, "adopted": False,
+                "reason": "worst pressure outside relief window "
+                          "(secondary site only; see worst %.3fmm vs %s)" % (
+                              worst.margin_mm, worst.nearest_net),
+                "report": rep}
     # Push = averaged unit push of pressured window samples.
     ux = uy = 0.0
     for s in pressured:
@@ -371,7 +446,13 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
     for i in range(len(pts)):
         if i in dense_frozen:
             continue
-        _fall[i] = max(0.0, 1.0 - abs(pos[i] - pos[apex]) / blend_mm)
+        if pos[lo] <= pos[i] <= pos[hi]:
+            _fall[i] = 1.0
+            continue
+        # Cosine tails past the run ends (C1-continuous, no shoulders).
+        d = pos[lo] - pos[i] if pos[i] < pos[lo] else pos[i] - pos[hi]
+        if 0.0 < d <= blend_mm:
+            _fall[i] = 0.5 * (1.0 + math.cos(math.pi * d / blend_mm))
     peak_samples = []
     for s in pressured:
         if s.layer != chain["layer"]:
@@ -403,6 +484,20 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
         new_wire = sum(math.hypot(b[0] - a[0], b[1] - a[1])
                        for a, b in zip(moved, moved[1:]))
         if base_wire > 0 and new_wire > base_wire * wire_tolerance:
+            continue
+        # Backstop: no brand-new sharp joints. A move that trades a
+        # squeeze for a >=30 deg kink (the swoop sharp bar) is not
+        # relief — skip the rung, don't ship the kink.
+        kinked = False
+        for i in window:
+            if i <= 0 or i >= len(pts) - 1:
+                continue
+            a0, b0, c0 = pts[i - 1], pts[i], pts[i + 1]
+            a1, b1, c1 = moved[i - 1], moved[i], moved[i + 1]
+            if _turn_deg(a1, b1, c1) >= 30.0 > _turn_deg(a0, b0, c0):
+                kinked = True
+                break
+        if kinked:
             continue
         # Re-probe the displaced peak samples (same sample set
         # before/after): each sample rides the tent field at its

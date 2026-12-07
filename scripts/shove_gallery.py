@@ -150,14 +150,16 @@ def proposal_pair_html(model, rows, title, subtitle, clearance_mm):
             p = payload
             before = [(x, y) for x, y, _ in p["peak_before"]]
             after = [(x, y) for x, y, _ in p["peak_after"]]
-            vb, w, h = _vb(before + after, 1.5)
+            vb, w, h = _vb(before + after, 3.0)
             left_items = (_net_items(model, net)
-                          + [(("hit",), _hits_svg(before,
-                                                  tuple(before[0]) if before else None), [])])
+                          + [(("hit",), _hits_svg(
+                              before,
+                              tuple(before[0]) if before else None), [])])
             cand_model = p["candidate_model"]
             right_items = (_net_items(cand_model, net)
                            + [(("room",),
-                               _margin_dots(p["peak_after"], clearance_mm), [])])
+                               _margin_dots(p["peak_after"],
+                                            clearance_mm), [])])
             cap = ("margin %.2f-&gt;%.2fmm · wire +%.2fmm · friction %.2f · "
                    "vetted proposal, NOT WRITTEN" % (
                        p["margin_before_mm"], p["margin_after_mm"],
