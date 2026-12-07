@@ -1,6 +1,6 @@
 # Karltron Autorouter
 
-> **Status:** Early stage — works on real boards (tube111, DCCF), DRC-validated. Expect rough edges. Use at your own risk.
+> **Status:** Early stage — routes real boards (tube111, DCCF), DRC-*reported* but not DRC-clean. Expect to hand-finish in KiCad. Use at your own risk.
 > Part of the KiCad AutoRouter Lab project.
 
 Pure-Python autorouter for KiCad: drop a `.kicad_pcb` into the web UI or run headless, get routed tracks back. No `pcbnew` scripting, no C++ plugins.
@@ -64,21 +64,14 @@ Details live in the manual and glossary (links below), not here.
 
 Indicative desktop wall-clock (±30%), measured locally.
 
-| Task | Typical time |
-|------|--------------|
+| Task | Typical time (end-to-end, default flow) |
+|------|------------------------------------------|
 | Placement **Step** (5 iters, ~100 parts) | < 1 s |
 | Placement **Run** to budget (1000 iters) | ~25–35 s |
-| tube111 full signal set (60 nets, 0.1 mm) | ~15 s, 60/60 routed |
-| DCCF full signal set (44 nets) | ~45 s |
-| GND stitch + pour repair | ~1–3 s |
+| tube111 full board (route + finishing) | ~3½ min |
+| DCCF full board (route + finishing) | ~5½ min |
 
-Rules of thumb: placement costs ~N^1.2–1.5 per iteration — estimate per-iteration cost × iterations. Routing is ~1 s/net on healthy boards.
-
-> **Caveat:** the table timings above are the routing phase. A full
-> default flow (placement ~30 s + route + shape-finishing in reflow →
-> viajog → polish → lift → trim order) runs a few minutes on these
-> boards — roughly 3½ min for tube111, 5½ for DCCF at 0.1 mm.
-> (Lift is joints-only and runs last so its smoothing ships.)
+Routing alone is ~1 s/net on healthy boards; the finishing passes (reflow → viajog → polish → lift → trim) make up the rest. Lift is joints-only and runs last so its smoothing ships.
 
 ---
 
@@ -97,10 +90,14 @@ Regenerate the manual with `.venv/bin/python scripts/gen_manual.py` (`--check` a
 
 ---
 
+## Not yet
+
+Interactive push-and-shove, diff-pair / length tuning, true pour-aware routing (pours are tolerated obstacles). 2-layer first; 4-layer taps inner planes with stubs+vias.
+
 ## Requirements
 
 - Python 3.11+, `.venv` with project deps (`pip install -e ".[dev]" --constraint requirements-lock.txt`, ~600 MB with dev extras)
-- KiCad 10.x `kicad-cli` for DRC validation (recommended; `pcbnew` module not needed)
+- KiCad 10.x `kicad-cli` — required for the only trust signal (DRC); without it you're flying blind (`pcbnew` module not needed)
 
 ---
 
