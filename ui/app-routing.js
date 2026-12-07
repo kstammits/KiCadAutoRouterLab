@@ -952,6 +952,94 @@ async function polishScopedNets() {
   }
 }
 
+// Shove: gentle clearance relief over filed copper (post-process,
+// no re-search). Scope follows the scope dropdown (Selected = nets
+// selection, else copper-carrying signal/power/all); the server sweeps
+// worst-pressure-first for up to N passes and keeps only vetted moves.
+async function shoveScopedNets() {
+  const ui = getBatchUI(routeDiag);
+  if (!ui) return;
+  const { diag, progress, cancelBtn } = ui;
+  const copper = n => (n.track_count || 0) + (n.arc_count || 0) + (n.via_count || 0);
+  const scopeEl = el("shove-scope");
+  const scope = scopeEl ? scopeEl.value : "selected";
+  const passesEl = el("shove-passes");
+  let passes = passesEl ? parseInt(passesEl.value, 10) : 2;
+  if (!Number.isFinite(passes)) passes = 2;
+  passes = Math.max(1, Math.min(4, passes));
+  let nets;
+  if (scope === "selected") {
+    nets = [...selectedNets];
+  } else if (lastNetsByName && lastNetsByName.size) {
+    nets = [...lastNetsByName.values()].filter(n => {
+      if (copper(n) === 0 || n.protected) return false;
+      if (scope === "signal") return !n.is_power && !n.is_ground;
+      if (scope === "power") return !!(n.is_power || n.is_ground);
+      return true;
+    }).map(n => n.name);
+  } else {
+    nets = [];
+  }
+  if (!nets.length) {
+    diag.textContent = scope === "selected"
+      ? "nothing to shove — select nets or pick a scope"
+      : `nothing to shove in scope ${scope}`;
+    return;
+  }
+  const { t0, elapsed } = beginBatch({ progress, cancelBtn });
+  await saveRoutingParams();
+  const params = { ...readRoutingParams() };
+  try {
+    diag.textContent = `shoving ${nets.length} net${nets.length > 1 ? "s" : ""} (${scope}, ${passes} pass${passes > 1 ? "es" : ""})…`;
+    const res = await fetch("/api/routing/shove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ net_names: nets, params, scope, passes }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const { job_id } = await res.json();
+    const { result: r, userCancelled: sCancelled } = await awaitJob(job_id, {
+      shouldCancel: () => routeCancelRequested,
+      collectPartial: false,
+      failedMessage: "shove job failed",
+      onTick: (job) => {
+        const p = job.progress || {};
+        const pairTxt = p.pairs_total > 0 ? `net ${Math.min(p.pairs_total, p.pairs_done + 1)}/${p.pairs_total}${p.net ? ` (${p.net})` : ""}` : "starting";
+        diag.textContent = `shove ${pairTxt} · ${elapsed()}`;
+        if (p.pairs_total > 0) progress.value = Math.min(0.99, p.pairs_done / p.pairs_total);
+      },
+    });
+    routeCurrentJobId = null;
+    if (!sCancelled) {
+      if (!r) throw new Error("empty shove result");
+      if (r.version) {
+        lastVersion = r.version;
+        await fetchAndInjectSVG(r.version);
+      }
+      await fetchNets();
+      try { await refreshRouteMetrics([]); } catch { /* metrics are best-effort */ }
+      const rep = r.report || {};
+      const changed = r.changed || [];
+      diag.textContent = `shoved ${changed.length} net${changed.length === 1 ? "" : "s"}: ${changed.slice(0, 6).join(", ")}${changed.length > 6 ? `, … +${changed.length - 6} more` : ""}` +
+        (rep.wire_delta_mm ? `, wire ${rep.wire_delta_mm >= 0 ? "+" : ""}${Number(rep.wire_delta_mm).toFixed(2)}mm` : "") +
+        ` (${elapsed()})`;
+      const skips = [];
+      for (const pass of (rep.passes || [])) {
+        for (const [n, reason] of Object.entries(pass.skipped || {})) skips.push(`${n}: ${reason}`);
+      }
+      if (skips.length) diag.textContent += ` · skipped ${skips.length} (${skips.slice(0, 3).join("; ")}${skips.length > 3 ? "; …" : ""})`;
+      if ((r.skipped_power || []).length) diag.textContent += ` · power held: ${(r.skipped_power || []).slice(0, 4).join(", ")}`;
+      diag.title = diag.textContent;
+      if (undoBtn && changed.length) undoBtn.disabled = false;
+    }
+  } catch (err) {
+    routeCurrentJobId = null;
+    diag.textContent = `shove failed: ${err.message}`;
+  } finally {
+    endBatch({ progress, cancelBtn });
+  }
+}
+
 // Refine: re-route the selected nets under several shuffled orders, keep
 // the best by (nets routed, then wire + via cost). One background job;
 // the server restores prior copper unless a candidate strictly wins.
@@ -1201,4 +1289,5 @@ on("route-selected-btn", "click", routeScopedNets);
 on("polish-btn", "click", polishScopedNets);
 on("rip-selected-btn", "click", ripSelectedNets);
 on("refine-btn", "click", refineSelectedNets);
+on("shove-btn", "click", shoveScopedNets);
 on("shuffle-btn", "click", shuffleRandomNets);

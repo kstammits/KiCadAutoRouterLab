@@ -20,12 +20,16 @@ let routeBusyCount = 0;
 function setRouteBusy(on) {
   routeBusyCount = Math.max(0, routeBusyCount + (on ? 1 : -1));
   const busy = routeBusyCount > 0;
-  const btns = ["route-selected-btn", "polish-btn", "select-unrouted-btn", "rip-selected-btn", "refine-btn", "shuffle-btn"]
+  const btns = ["route-selected-btn", "polish-btn", "select-unrouted-btn", "rip-selected-btn", "refine-btn", "shuffle-btn", "shove-btn"]
     .map(id => el(id));
   for (const b of btns) if (b) b.disabled = busy;
   for (const b of btns.slice(0, 2)) if (b) b.classList.toggle("loading", busy);
   const shuffleCount = el("shuffle-count");
   if (shuffleCount) shuffleCount.disabled = busy;
+  for (const id of ["shove-scope", "shove-passes"]) {
+    const c = el(id);
+    if (c) c.disabled = busy;
+  }
 }
 
 // Inlet/bridge state lives in one endpoint; read-modify-write callers

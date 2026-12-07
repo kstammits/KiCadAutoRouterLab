@@ -25,7 +25,11 @@ from kicad_autorouter.routing.pipeline import (
     RoutingParams,
     refine_routing,
 )
-from kicad_autorouter.routing.flow import polish_board, run_product_flow
+from kicad_autorouter.routing.flow import (
+    polish_board,
+    run_product_flow,
+    shove_relax_board,
+)
 
 from ui.debug_grids import _cost_grid_to_debug
 
@@ -482,6 +486,156 @@ def _run_polish_job(job_id: str) -> None:
             STATE.set_last_polishable(dict(wb.results), widths)
         except (AttributeError, TypeError):
             pass
+    payload["version"] = version
+    with _JOBS_LOCK:
+        job["state"] = "done"
+        job["result"] = payload
+        job["finished"] = time.perf_counter()
+        job["progress"] = {
+            "stage": "done",
+            "net": "",
+            "pairs_done": len(todo),
+            "pairs_total": len(todo),
+            "expansions": 0,
+            "elapsed_s": round(time.perf_counter() - t0, 1),
+        }
+    _ROUTING_JOB_LOCK.release()
+
+
+def _run_shove_job(job_id: str) -> None:
+    """Background worker: gentle clearance relief over filed copper.
+
+    Unlike polish (which re-smooths stashed routes), shove works on the
+    current board copper: each pass re-measures the todo nets,
+    worst-pressure-first, and applies vetted relief moves to a scratch
+    model with sequential adopt-or-rollback. Changed nets are ripped
+    from the tree and the relieved copper applied; audits ride along.
+    """
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            _ROUTING_JOB_LOCK.release()
+            return
+    t0 = time.perf_counter()
+    model, _, _, version_at_start, _, _ = STATE.snapshot
+    protected_nets = STATE.get_protected_nets()
+    extra_power = STATE.get_power_override_nets()
+    with _JOBS_LOCK:
+        job["state"] = "running"
+        job["started"] = t0
+        params_dict = dict(job.get("params_dict") or {})
+        net_names = list(job.get("net_names") or [])
+        passes = job.get("passes", 2)
+        pressure_mm = job.get("pressure_mm")
+        scope = job.get("scope", "selected")
+
+    def _should_cancel() -> bool:
+        with _JOBS_LOCK:
+            j = _JOBS.get(job_id)
+            return bool(j and j.get("cancel_requested"))
+
+    def _fail(msg: str) -> None:
+        with _JOBS_LOCK:
+            job["state"] = "failed"
+            job["error"] = msg
+            job["finished"] = time.perf_counter()
+        _ROUTING_JOB_LOCK.release()
+
+    def _on_progress(net_name: str, done: int, total: int) -> None:
+        with _JOBS_LOCK:
+            j = _JOBS.get(job_id)
+            if j is None:
+                return
+            j["progress"] = {
+                "stage": "shove",
+                "net": net_name,
+                "pairs_done": done,
+                "pairs_total": total,
+                "expansions": 0,
+                "elapsed_s": round(time.perf_counter() - t0, 1),
+            }
+
+    try:
+        route_params = RoutingParams.from_dict(params_dict)
+    except (ValueError, TypeError) as exc:
+        _fail(f"bad params: {exc}")
+        return
+    if model is None:
+        _fail("no board loaded")
+        return
+    try:
+        n_passes = max(1, min(4, int(passes)))
+    except (TypeError, ValueError):
+        _fail("passes must be an integer in [1, 4]")
+        return
+    missing = sorted({n for n in net_names if not isinstance(n, str) or not n})
+    clean = [n for n in net_names if isinstance(n, str) and n]
+    if missing:
+        _fail(f"net_names must be non-empty strings (bad: {missing})")
+        return
+    skipped_protected = sorted({n for n in clean if n in protected_nets})
+    todo = [n for n in clean if n not in protected_nets]
+    if not todo:
+        _fail(f"nothing shovable (protected: {skipped_protected})")
+        return
+    try:
+        _shoved, _sinfo = shove_relax_board(
+            STATE.pcb_tree, route_params, todo,
+            passes=n_passes, pressure_mm=pressure_mm, scope=scope,
+            protected_nets=protected_nets,
+            extra_power_nets=extra_power,
+            progress_cb=_on_progress,
+            should_cancel=_should_cancel,
+        )
+        wb = _sinfo["shove_writeback"]
+    except Exception as exc:  # noqa: BLE001 — surfaced via poll, never a hang
+        logger.exception("shove job %s failed", job_id)
+        _fail(f"shove failed: {exc}")
+        return
+    except BaseException:
+        _fail("shove job interrupted")
+        raise
+    report, changed = wb.report, list(wb.changed)
+    payload: dict = {
+        "ok": True,
+        "report": report,
+        "changed": changed,
+        "missing": list(_sinfo.get("missing", [])),
+        "skipped_protected": skipped_protected,
+        "skipped_power": list(_sinfo.get("skipped_power", [])),
+        "drc_clean": True,
+        "drc_violations": 0,
+    }
+    version = version_at_start
+    if changed:
+        STATE.push_undo()
+        with STATE._lock:
+            tree = STATE.pcb_tree
+            tree = rip_up_nets(tree, set(changed), protected_nets)
+            tree = apply_routes_to_tree(tree, wb.tracks, wb.vias, wb.arcs)
+            try:
+                STATE.pcb_tree = tree
+                STATE.model = board_model(tree)
+                STATE.routing_model = STATE.model
+            except Exception:
+                STATE.routing_model = model
+            STATE.cost_grid = None  # copper moved: force a rebuild next run
+            STATE.version += 1
+            version = STATE.version
+        payload["connectivity_splits"] = dict(
+            _sinfo.get("connectivity_splits", {}))
+        payload["copper_shorts"] = dict(
+            _sinfo.get("copper_shorts", {}))
+        payload["copper_edge"] = dict(_sinfo.get("copper_edge", {}))
+        for _n, _r in _sinfo.get("failed_reasons", {}).items():
+            logger.warning("shove job %s: %s", job_id, _r)
+        if route_params.run_drc:
+            try:
+                drc = run_drc_on_tree(tree)
+                payload["drc_clean"] = bool(drc.clean)
+                payload["drc_violations"] = int(drc.filtered_total_issues())
+            except Exception as exc:  # noqa: BLE001 — DRC is advisory here
+                logger.warning("shove DRC failed: %s", exc)
     payload["version"] = version
     with _JOBS_LOCK:
         job["state"] = "done"

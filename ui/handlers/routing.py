@@ -25,6 +25,7 @@ from ui.server_jobs import (
     _prune_jobs_locked,
     _run_polish_job,
     _run_routing_job,
+    _run_shove_job,
 )
 from ui.debug_grids import _cost_grid_to_debug, _secondary_to_debug
 
@@ -300,6 +301,9 @@ def handle_post(path, qs, body, handler):
     if path == "/api/routing/polish":
         return _handle_polish(body)
 
+    if path == "/api/routing/shove":
+        return _handle_shove(body)
+
     if path == "/api/routing/ripup":
         return _handle_ripup(body)
 
@@ -374,6 +378,91 @@ def _handle_polish(body):
             "error": None,
         }
     worker = threading.Thread(target=_run_polish_job, args=(job_id,), daemon=True)
+    try:
+        worker.start()
+    except Exception:
+        with _JOBS_LOCK:
+            _JOBS.pop(job_id, None)
+        _ROUTING_JOB_LOCK.release()
+        raise
+    return 200, json.dumps({"ok": True, "job_id": job_id, "state": "queued"}).encode(), "application/json"
+
+
+def _handle_shove(body):
+    """Start a background Shove job (gentle clearance relief, no A*).
+
+    Body: ``{net_names, params, scope, passes, pressure_mm}`` — scope
+    is one of ``selected`` (default) / ``signal`` / ``power`` / ``all``
+    and only decides which nets the *client* put in ``net_names`` (the
+    server trusts the list, minus protected); ``passes`` is 1-4
+    (default 2); ``pressure_mm`` defaults to the routing clearance.
+    Fast-fails when there is no copper to shove or another job runs —
+    the single-flight lock is shared with routing/polish.
+    """
+    req = _require_json(body)
+    if req is None or not isinstance(req, dict):
+        return 400, b"invalid JSON", "text/plain"
+    model, _, _, version, _, _ = STATE.snapshot
+    if model is None:
+        return 404, b"no board loaded", "text/plain"
+    net_names = req.get("net_names", [])
+    if not isinstance(net_names, list) or not net_names:
+        return 400, b"net_names required (non-empty list)", "text/plain"
+    params_dict = req.get("params", {})
+    if not isinstance(params_dict, dict):
+        return 400, b"params must be an object", "text/plain"
+    try:
+        route_params = RoutingParams.from_dict(params_dict)
+    except (ValueError, TypeError) as exc:
+        return 400, f"bad routing params: {exc}".encode(), "text/plain"
+    scope = req.get("scope", "selected")
+    if scope not in ("selected", "signal", "power", "all"):
+        return 400, b"scope must be selected|signal|power|all", "text/plain"
+    try:
+        passes = max(1, min(4, int(req.get("passes", 2))))
+    except (TypeError, ValueError):
+        return 400, b"passes must be an integer in [1, 4]", "text/plain"
+    pressure_mm = req.get("pressure_mm")
+    if pressure_mm is not None:
+        try:
+            pressure_mm = float(pressure_mm)
+            if not (0.05 <= pressure_mm <= 10.0):
+                raise ValueError()
+        except (TypeError, ValueError):
+            return 400, b"pressure_mm must be in [0.05, 10.0]", "text/plain"
+    clean_names = [n for n in net_names if isinstance(n, str) and n]
+    if not clean_names:
+        return 400, b"net_names required (non-empty list)", "text/plain"
+    if not _ROUTING_JOB_LOCK.acquire(blocking=False):
+        return 409, b"another routing job is running", "text/plain"
+    job_id = uuidlib.uuid4().hex[:12]
+    with _JOBS_LOCK:
+        _prune_jobs_locked()
+        _JOBS[job_id] = {
+            "job_id": job_id,
+            "state": "queued",
+            "net_names": clean_names,
+            "params_dict": params_dict,
+            "scope": scope,
+            "passes": passes,
+            "pressure_mm": pressure_mm,
+            "shove": True,
+            "cancel_requested": False,
+            "created": time.time(),
+            "started": None,
+            "finished": None,
+            "progress": {
+                "stage": "queued",
+                "net": "",
+                "pairs_done": 0,
+                "pairs_total": len(clean_names),
+                "expansions": 0,
+                "elapsed_s": 0.0,
+            },
+            "result": None,
+            "error": None,
+        }
+    worker = threading.Thread(target=_run_shove_job, args=(job_id,), daemon=True)
     try:
         worker.start()
     except Exception:

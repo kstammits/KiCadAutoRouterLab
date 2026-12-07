@@ -9,13 +9,14 @@ Placement: this is recovery-layer orchestration, like :mod:`routing.retry`
 — it may import the retry service, and nothing in the engine core
 (``pipeline``, ``route_raw``, ``router``, ``refine``, ``finish_routes``,
 ``output``) may import it back. Callers enter only through
-:func:`run_product_flow` (route the board, end to end) or
+:func:`run_product_flow` (route the board, end to end),
 :func:`polish_board` (re-smooth already-routed copper, e.g. the UI
-Polish button). The shaping stages (reflow, viajog, lift, polish
-writeback) are private to this module and the
-pipeline — never user entry points. No printing here: progress flows
-through the callbacks, outcomes ride the returned result plus the info
-dict; callers log.
+Polish button), or :func:`shove_relax_board` (gentle clearance relief
+over filed copper, e.g. the UI Shove button). The shaping stages
+(reflow, viajog, lift, polish writeback) are private to this module
+and the pipeline — never user entry points. No printing here:
+progress flows through the callbacks, outcomes ride the returned
+result plus the info dict; callers log.
 """
 
 from __future__ import annotations
@@ -462,6 +463,263 @@ def polish_board(
     except Exception:
         pass
     return wb.result, info
+
+
+def shove_relax_board(
+    tree,
+    params: RoutingParams,
+    todo,
+    *,
+    passes: int = 2,
+    pressure_mm: Optional[float] = None,
+    scope: str = "selected",
+    protected_nets: Collection[str] = (),
+    extra_power_nets: Collection[str] = (),
+    progress_cb=None,  # fn(net, done, total) — best-effort
+    should_cancel=None,  # fn() -> bool — cooperative cancel
+) -> Tuple[object, dict]:
+    """Gentle clearance relief over filed copper (e.g. the UI Shove button).
+
+    The single entry point for standalone shove-relax: never call the
+    proposal machinery directly. Up to ``passes`` sweeps (1-4): each
+    pass re-measures every todo net, runs worst-pressure-first
+    :func:`propose_shove`, and applies adopted candidates to a scratch
+    model with sequential adopt-or-rollback (each application re-vets
+    all previously changed nets, so interacting candidates stay clean).
+    A pass that adopts nothing ends the sweep early. Protected nets
+    never move; power/ground nets move only when ``scope`` explicitly
+    includes them (``"power"`` or ``"all"``).
+
+    Returns ``(result, info)`` where ``result`` is a minimal
+    :class:`RoutingResult`-shaped carrier (tallies unused) and ``info``
+    carries ``shove_report`` / ``shove_changed`` / ``shove_writeback``
+    / audits. The tree is converted, not assigned: callers sharing
+    mutable state rebase under lock (same contract as polish).
+    """
+    from ..board_model import is_ground_net, is_power_net_effective
+    from .output import Arc as _OutArc
+    from .output import Track as _OutTrack
+    from .output import Via as _OutVia
+    from .shove_measure import measure_spark, order_by_pressure
+    from .shove_propose import propose_shove
+
+    info: dict = {
+        "shove_report": None,
+        "shove_changed": [],
+        "shove_writeback": None,
+        "connectivity_splits": {},
+        "copper_shorts": {},
+        "copper_edge": {},
+        "failed_reasons": {},
+    }
+    try:
+        n_passes = max(1, min(4, int(passes)))
+    except (TypeError, ValueError):
+        n_passes = 2
+    try:
+        rule = (float(params.clearance_mm) if pressure_mm is None
+                else float(pressure_mm))
+    except (TypeError, ValueError):
+        rule = float(params.clearance_mm)
+    protected = set(protected_nets or ())
+    extra_power = tuple(extra_power_nets or ())
+    power_ok = str(scope or "selected") in ("power", "all")
+
+    def _eligible(net: str) -> bool:
+        if not net or net in protected:
+            return False
+        try:
+            if is_ground_net(net):
+                return power_ok
+            if is_power_net_effective(net, extra_power):
+                return power_ok
+        except Exception:
+            pass
+        return True
+
+    requested = [n for n in (todo or []) if isinstance(n, str) and n]
+    model = board_model(tree)
+    present = {t.net_name for t in model.tracks if t.net_name}
+    present |= {a.net_name for a in model.arcs if a.net_name}
+    missing = sorted({n for n in requested if n not in present})
+    skipped_protected = sorted({n for n in requested if n in protected})
+    skipped_power = sorted(
+        {n for n in requested if n not in protected and not _eligible(n)})
+    todo_nets = [n for n in requested
+                 if n in present and n not in protected and _eligible(n)]
+
+    report: dict = {"passes": [], "adopted": 0, "skipped": 0,
+                    "wire_delta_mm": 0.0, "pressure_mm": rule,
+                    "scope": str(scope or "selected")}
+    changed: List[str] = []
+    wire_delta = 0.0
+    scratch = model
+    total_units = max(1, n_passes * max(1, len(todo_nets)))
+    done_units = 0
+
+    def _cancelled() -> bool:
+        try:
+            return bool(should_cancel and should_cancel())
+        except Exception:
+            return False
+
+    for sweep in range(n_passes):
+        if _cancelled():
+            report["cancelled"] = True
+            break
+        try:
+            reps = [measure_spark(scratch, n, clearance_mm=rule)
+                    for n in todo_nets]
+            reps = [r for r in reps if r["n_pressured"]]
+        except Exception:
+            reps = []
+        if not reps:
+            report["passes"].append({"sweep": sweep, "adopted": [],
+                                     "skipped": sorted(todo_nets)})
+            break
+        order = order_by_pressure(reps)
+        sweep_adopted: List[str] = []
+        sweep_skipped: Dict[str, str] = {}
+        for net in order:
+            if _cancelled():
+                report["cancelled"] = True
+                break
+            done_units += 1
+            try:
+                if progress_cb:
+                    progress_cb(net, done_units, total_units)
+            except Exception:
+                pass
+            try:
+                p = propose_shove(scratch, net, clearance_mm=rule)
+            except Exception as exc:  # noqa: BLE001 — one net never fails the sweep
+                sweep_skipped[net] = f"propose error: {exc}"
+                continue
+            if not p.get("adopted"):
+                sweep_skipped[net] = str(p.get("reason", "skipped"))
+                continue
+            cand = p["candidate_model"]
+            # Re-vet previously changed nets against the newly applied
+            # copper: a later move must not dirty an earlier winner.
+            dirty = False
+            try:
+                from .verify import net_copper_islands, net_shorts
+                for prior in changed + [net]:
+                    if net_shorts(cand, prior):
+                        dirty = True
+                        break
+            except Exception:
+                dirty = True
+            if dirty:
+                sweep_skipped[net] = "revet failed after apply"
+                continue
+            scratch = cand
+            if net not in changed:
+                changed.append(net)
+            sweep_adopted.append(net)
+            wire_delta += (float(p.get("wire_after_mm", 0.0) or 0.0)
+                           - float(p.get("wire_before_mm", 0.0) or 0.0))
+            try:
+                report.setdefault("nets", {})[net] = {
+                    "margin_before_mm": p.get("margin_before_mm"),
+                    "margin_after_mm": p.get("margin_after_mm"),
+                    "force_before": p.get("force_before"),
+                    "force_after": p.get("force_after"),
+                    "wire_delta_mm": round(
+                        float(p.get("wire_after_mm", 0.0) or 0.0)
+                        - float(p.get("wire_before_mm", 0.0) or 0.0), 4),
+                    "sweep": sweep,
+                }
+            except Exception:
+                pass
+        report["passes"].append({"sweep": sweep, "adopted": sweep_adopted,
+                                 "skipped": sweep_skipped})
+        report["adopted"] += len(sweep_adopted)
+        if not sweep_adopted:
+            break
+    report["skipped"] = sum(len(p.get("skipped", {}))
+                            if isinstance(p.get("skipped"), dict)
+                            else (0 if p.get("adopted") else 0)
+                            for p in report["passes"])
+    report["wire_delta_mm"] = round(wire_delta, 4)
+
+    # Convert changed nets' scratch copper to output copper.
+    new_tracks: list = []
+    new_vias: list = []
+    new_arcs: list = []
+    changed_set = set(changed)
+    for t in scratch.tracks:
+        if getattr(t, "net_name", None) not in changed_set:
+            continue
+        try:
+            new_tracks.append(_OutTrack(
+                start=(float(t.start.x_mm), float(t.start.y_mm)),
+                end=(float(t.end.x_mm), float(t.end.y_mm)),
+                width_mm=float(t.width_mm), layer=str(t.layer),
+                net_name=str(t.net_name)))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    for v in scratch.vias:
+        if getattr(v, "net_name", None) not in changed_set:
+            continue
+        try:
+            pos = v.position
+            new_vias.append(_OutVia(
+                position=(float(pos.x_mm), float(pos.y_mm)),
+                size_mm=float(v.size_mm),
+                drill_mm=float(getattr(v, "drill_mm", 0.0) or 0.0),
+                layers=tuple(getattr(v, "layers", ()) or ()),
+                net_name=str(v.net_name)))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    for a in scratch.arcs:
+        if getattr(a, "net_name", None) not in changed_set:
+            continue
+        try:
+            new_arcs.append(_OutArc(
+                start=(float(a.start.x_mm), float(a.start.y_mm)),
+                mid=(float(a.mid.x_mm), float(a.mid.y_mm)),
+                end=(float(a.end.x_mm), float(a.end.y_mm)),
+                width_mm=float(a.width_mm), layer=str(a.layer),
+                net_name=str(a.net_name)))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    out_tree = tree
+    if changed_set:
+        out_tree = apply_routes_to_tree(
+            rip_up_nets(tree, changed_set, protected),
+            new_tracks, new_vias, new_arcs)
+    synth = RoutingResult(
+        tracks_added=0, vias_added=0, arcs_added=0,
+        total_wire_mm=0.0,
+        nets_routed=0, nets_failed=0, drc_clean=True,
+        drc_violations=0,
+        pcb_tree=out_tree, net_routes={},
+        width_map={},
+    )
+    wb = PolishWriteback(
+        tree=out_tree, tracks=new_tracks, vias=new_vias, arcs=new_arcs,
+        results={}, report=report, changed=sorted(changed_set),
+        result=synth,
+    )
+    info["shove_report"] = report
+    info["shove_changed"] = sorted(changed_set)
+    info["shove_writeback"] = wb
+    info["missing"] = missing
+    info["skipped_protected"] = skipped_protected
+    info["skipped_power"] = skipped_power
+    try:
+        from .verify import audit_routed_tree
+        _audit = audit_routed_tree(
+            out_tree, {n: object() for n in present})
+        info["connectivity_splits"] = dict(
+            _audit.get("connectivity_splits", {}))
+        info["copper_shorts"] = dict(_audit.get("copper_shorts", {}))
+        info["copper_edge"] = dict(_audit.get("copper_edge", {}))
+        info["failed_reasons"] = dict(_audit.get("failed_reasons", {}))
+    except Exception:
+        pass
+    return synth, info
 
 
 def run_product_flow(

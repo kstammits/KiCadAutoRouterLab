@@ -319,6 +319,11 @@ function updateNetSelectionUI() {
     refineBtn.disabled = count === 0;
     refineBtn.textContent = count > 0 ? `Refine Order (${count})` : "Refine Order";
   }
+  const shoveBtn = el("shove-btn");
+  if (shoveBtn) {
+    shoveBtn.disabled = !hasNets;
+    shoveBtn.textContent = count > 0 ? `Shove ${count} Selected` : "Shove";
+  }
 }
 
 // Select all checkbox in nets table (in-place: full list stays rendered)
