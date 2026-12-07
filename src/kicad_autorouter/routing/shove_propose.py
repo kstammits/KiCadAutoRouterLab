@@ -54,10 +54,16 @@ def _node_key(pt: Tuple[float, float]) -> tuple:
 def _chain_tracks(model, net_name: str) -> Tuple[List[dict], bool]:
     """Same-layer track chains for one net + whether it owns arcs.
 
-    Each chain is ``{layer, width_mm, points, tracks}`` in travel order.
-    Walks start at degree-1 nodes (terminals/dead ends), then leftover
-    loops; tees (degree > 2) and layer/width changes split chains.
+    Each chain is ``{layer, width_mm, points, tracks, has_arcs}`` in
+    travel order. Arc copper joins the adjacency as flattened segments
+    (so tees spanning track/arc boundaries split correctly), but
+    arc-derived vertices always freeze — v1 never adjusts arcs, it
+    just routes proposal windows around them. Walks start at degree-1
+    nodes (terminals/dead ends), then leftover loops; tees (degree > 2)
+    and layer/width changes split chains.
     """
+    from .shove_measure import _arc_points as _flatten_arc
+
     tracks = [t for t in getattr(model, "tracks", ())
               if getattr(t, "net_name", None) == net_name]
     has_arcs = any(getattr(a, "net_name", None) == net_name
@@ -75,7 +81,23 @@ def _chain_tracks(model, net_name: str) -> Tuple[List[dict], bool]:
         if math.hypot(e[0] - s[0], e[1] - s[1]) <= 1e-9:
             continue
         idx = len(segs)
-        segs.append({"s": s, "e": e, "layer": layer, "width": w, "track": t})
+        segs.append({"s": s, "e": e, "layer": layer, "width": w,
+                     "track": t, "arc": False})
+    for a in getattr(model, "arcs", ()):
+        if getattr(a, "net_name", None) != net_name:
+            continue
+        try:
+            layer = str(getattr(a, "layer", ""))
+            w = float(getattr(a, "width_mm", 0.0))
+            pts = _flatten_arc(a.start, a.mid, a.end)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        for s, e in zip(pts, pts[1:]):
+            if math.hypot(e[0] - s[0], e[1] - s[1]) <= 1e-9:
+                continue
+            idx = len(segs)
+            segs.append({"s": s, "e": e, "layer": layer, "width": w,
+                         "track": None, "arc": True})
         for pt in (s, e):
             adj.setdefault((_node_key(pt), layer), []).append(idx)
     used = [False] * len(segs)
@@ -110,8 +132,12 @@ def _chain_tracks(model, net_name: str) -> Tuple[List[dict], bool]:
             idx = cands[0]
         layer = segs[order[0]]["layer"]
         width = segs[order[0]]["width"]
+        arc_flags = [segs[i]["arc"] for i in order]
         return {"layer": layer, "width_mm": width, "points": pts,
-                "tracks": [segs[i]["track"] for i in order]}
+                "tracks": [segs[i]["track"] for i in order
+                           if not segs[i]["arc"]],
+                "arc_flags": arc_flags,
+                "has_arcs": any(arc_flags)}
 
     for key, idxs in adj.items():
         if len(idxs) != 1:
@@ -168,9 +194,15 @@ def _frozen_vertices(model, net_name: str, chains: List[dict]) -> List[set]:
         pts = chain["points"]
         half = float(chain["width_mm"]) / 2.0
         layer = chain["layer"]
+        arc_flags = list(chain.get("arc_flags", ()))
         mark = set()
         for i, (x, y) in enumerate(pts):
             if i == 0 or i == len(pts) - 1:
+                mark.add(i)
+                continue
+            # Arc-derived joints never move (v1 adjusts tracks only).
+            if (i - 1 < len(arc_flags) and arc_flags[i - 1]) or (
+                    i < len(arc_flags) and arc_flags[i]):
                 mark.add(i)
                 continue
             if ends.get((_node_key((x, y)), layer), 0) > 1:
@@ -211,10 +243,6 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
     except (TypeError, ValueError):
         rule = 0.5
     chains, has_arcs = _chain_tracks(model, net_name)
-    if has_arcs:
-        return {"net": net_name, "adopted": False,
-                "reason": "has_arcs: track-only chains in v1",
-                "report": rep}
     if not chains:
         return {"net": net_name, "adopted": False,
                 "reason": "no track chains", "report": rep}
@@ -232,14 +260,28 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
     # Densify chains at spark step (filed tracks are sparse single
     # segments — without this straight runs have no interior vertices
     # to move). Dense points near a frozen raw vertex inherit the
-    # freeze; collinear splits add zero-degree joints, never sharps.
+    # freeze; points interpolating an arc segment freeze outright
+    # (v1 adjusts tracks only); collinear splits add zero-degree
+    # joints, never sharps.
     dense = []
     for ci, chain in enumerate(chains):
         raw = [tuple(p) for p in chain["points"]]
+        arc_flags = list(chain.get("arc_flags", ()))
         pts = _resample(raw, step_mm)
+        # Raw-segment index per dense point (nearest raw vertex's span).
+        span_of = []
+        for q in pts:
+            j = min(range(len(raw)),
+                    key=lambda k: math.hypot(raw[k][0] - q[0],
+                                             raw[k][1] - q[1]))
+            span_of.append(min(j, len(raw) - 2) if len(raw) > 1 else 0)
         mark = set()
         for i, q in enumerate(pts):
             if i == 0 or i == len(pts) - 1:
+                mark.add(i)
+                continue
+            seg = span_of[i]
+            if seg < len(arc_flags) and arc_flags[seg]:
                 mark.add(i)
                 continue
             for j in frozen[ci]:
@@ -249,8 +291,19 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
         dense.append(pts)
         frozen[ci] = mark
     # Map samples to nearest dense vertex (same layer only).
+    # Mixed track/arc chains are out of scope: emission rebuilds the
+    # whole chain as tracks, which would silently convert arcs. V1
+    # adopts on pure-track chains only.
     best = None
+    arc_pressured = False
     for ci, chain in enumerate(chains):
+        if chain.get("has_arcs"):
+            arc_pressured = arc_pressured or any(
+                s.layer == chain["layer"] and min(
+                    math.hypot(s.x_mm - q[0], s.y_mm - q[1])
+                    for q in dense[ci]) <= step_mm
+                for s in pressured)
+            continue
         pts = dense[ci]
         for vi in range(len(pts)):
             if vi in frozen[ci]:
@@ -267,6 +320,11 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
                     best = {"chain": ci, "vertex": vi, "force": force,
                             "deficit": deficit, "sample": s}
     if best is None:
+        if arc_pressured or (has_arcs and not chains):
+            return {"net": net_name, "adopted": False,
+                    "reason": "has_arcs: pressure sits on arc copper "
+                              "(track-only chains in v1)",
+                    "report": rep}
         return {"net": net_name, "adopted": False,
                 "reason": "no movable pressured vertex "
                           "(frozen: vias/pads/tees/endpoints)",

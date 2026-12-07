@@ -249,53 +249,121 @@ def hits_pair_html(model, rows, title, subtitle, clearance_mm):
     return "\n".join(parts)
 
 
+def _top_n_nets(model, clearance_mm, top_n):
+    """Worst-pressure nets, single scan (no double measure)."""
+    nets = sorted({t.net_name for t in model.tracks if t.net_name}
+                    | {a.net_name for a in model.arcs if a.net_name})
+    reps = []
+    for net in nets:
+        try:
+            reps.append(measure_spark(model, net,
+                                      clearance_mm=clearance_mm))
+        except Exception:  # noqa: BLE001 — scan must not stop
+            continue
+    order = order_by_pressure(
+        [r for r in reps if r["n_pressured"]])[:max(1, top_n)]
+    return order, {r["net"]: r for r in reps}
+
+
+def _render_one(board_path, nets, clearance_mm, proposal, out_path):
+    """Render one instance page; return the row summary list."""
+    model = board_model(parse_file(board_path))
+    if proposal:
+        rows = build_proposal_rows(model, nets, clearance_mm)
+        subtitle = ("filed DRC-clean copper vs vetted shove-post-pass proposal "
+                    "(scratch geometry, NOT WRITTEN) — green dots are room "
+                    "gained. Skipped rows show why (wedged/frozen).")
+        page = proposal_pair_html(model, rows, "shove post-pass proposals",
+                                  subtitle, clearance_mm)
+    else:
+        rows = build_hit_rows(model, nets, clearance_mm)
+        subtitle = ("filed DRC-clean copper, nothing moved — left: tight-but-clean "
+                    "hits (&lt; %.2fmm); right: the neighbor that would need to yield, "
+                    "in context. Room judgment is yours." % clearance_mm)
+        page = hits_pair_html(model, rows, "spark hits vs neighbors",
+                              subtitle, clearance_mm)
+    Path(out_path).write_text(page)
+    print("wrote %s (%d bytes, %d rows)" % (out_path, len(page), len(rows)),
+          flush=True)
+    return rows
+
+
+def _write_index(outdir, entries, clearance_mm):
+    parts = ['<html><head><meta charset="utf-8"><title>shove batch</title></head>'
+             '<body style="background:#0d1118;color:#ddd;font-family:sans-serif;max-width:1040px">'
+             '<h1>shove batch — %d instances, tight-but-clean &lt; %.2fmm</h1>'
+             '<table border="1" cellpadding="4"><tr><th>board</th><th>adopted</th>'
+             '<th>force relieved</th><th>worst skip</th></tr>'
+             % (len(entries), clearance_mm)]
+    for stem, rows, kind in entries:
+        if kind == "proposal":
+            adopted = [(r[2]["margin_before_mm"], r[2]["margin_after_mm"])
+                       for r in rows if r[0] == "proposal"]
+            force = sum(r[2].get("force_before", 0.0)
+                        - r[2].get("force_after", 0.0) for r in rows
+                        if r[0] == "proposal")
+            skips = [r[2][4].get("note", "") for r in rows if r[0] == "hits"]
+            worst = skips[0] if skips else "-"
+            parts.append("<tr><td><a href='%s.html'>%s</a></td><td>%d</td>"
+                         "<td>%.3f</td><td>%s</td></tr>"
+                         % (stem, html.escape(stem), len(adopted), force,
+                            html.escape(worst)))
+        else:
+            parts.append("<tr><td><a href='%s.html'>%s</a></td>"
+                         "<td colspan='3'>%d hit rows</td></tr>"
+                         % (stem, html.escape(stem), len(rows)))
+    parts.append("</table></body></html>")
+    Path(outdir, "index.html").write_text("\n".join(parts))
+    print("wrote %s/index.html" % outdir, flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--board", default="tests/fixtures/tube111.kicad_pcb")
     ap.add_argument("--nets", nargs="*", default=None,
-                    help="spark nets (default: worst 3 by pressure)")
+                    help="spark nets (default: worst --top-n by pressure)")
+    ap.add_argument("--top-n", type=int, default=6,
+                    help="worst-pressure nets per instance when --nets omitted")
     ap.add_argument("--clearance-mm", type=float, default=0.5,
                     help="display threshold: tight-but-clean band (not DRC)")
     ap.add_argument("--proposal", action="store_true",
                     help="right panel shows the vetted shove candidate "
                          "(adopted) or the skip reason (wedged/frozen)")
     ap.add_argument("--out", default="/tmp/shove_hits.html")
+    ap.add_argument("--batch", nargs="*", default=None,
+                    help="board paths for a multi-instance batch "
+                         "(one page each + index)")
+    ap.add_argument("--outdir", default="/tmp/shove_batch",
+                    help="batch output directory")
     args = ap.parse_args()
+
+    if args.batch:
+        outdir = Path(args.outdir)
+        outdir.mkdir(parents=True, exist_ok=True)
+        entries = []
+        for board_path in args.batch:
+            stem = Path(board_path).stem
+            model = board_model(parse_file(board_path))
+            if args.nets:
+                nets = list(args.nets)
+            else:
+                order, _ = _top_n_nets(model, args.clearance_mm, args.top_n)
+                nets = list(order)
+            rows = _render_one(board_path, nets, args.clearance_mm,
+                               args.proposal, str(outdir / (stem + ".html")))
+            entries.append((stem, rows,
+                            "proposal" if args.proposal else "hits"))
+        _write_index(outdir, entries, args.clearance_mm)
+        return
 
     model = board_model(parse_file(args.board))
     if args.nets:
         nets = list(args.nets)
     else:
-        nets = [t.net_name for t in model.tracks if t.net_name]
-        nets = sorted(set(nets))
-    if args.proposal:
-        rows = build_proposal_rows(model, nets, args.clearance_mm)
-        subtitle = ("filed DRC-clean copper vs vetted shove-post-pass proposal "
-                    "(scratch geometry, NOT WRITTEN) — green dots are room "
-                    "gained. Skipped rows show why (wedged/frozen).")
-        page = proposal_pair_html(model, rows, "shove post-pass proposals",
-                                  subtitle, args.clearance_mm)
-    else:
-        rows = build_hit_rows(model, nets, args.clearance_mm)
-        if not args.nets:
-            by_net = {r[0]: r for r in rows}
-            reps = []
-            for net in nets:
-                try:
-                    reps.append(measure_spark(model, net,
-                                              clearance_mm=args.clearance_mm))
-                except Exception:  # noqa: BLE001 — scan must not stop
-                    continue
-            order = order_by_pressure(
-                [r for r in reps if r["n_pressured"]])[:3]
-            rows = [by_net[n] for n in order if n in by_net]
-        subtitle = ("filed DRC-clean copper, nothing moved — left: tight-but-clean "
-                    "hits (&lt; %.2fmm); right: the neighbor that would need to yield, "
-                    "in context. Room judgment is yours." % args.clearance_mm)
-        page = hits_pair_html(model, rows, "spark hits vs neighbors",
-                              subtitle, args.clearance_mm)
-    Path(args.out).write_text(page)
-    print("wrote %s (%d bytes, %d rows)" % (args.out, len(page), len(rows)))
+        order, _ = _top_n_nets(model, args.clearance_mm, args.top_n)
+        nets = list(order)
+    rows = _render_one(args.board, nets, args.clearance_mm,
+                       args.proposal, args.out)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from kicad_autorouter.board_model import Point, Track, Via
+from kicad_autorouter.board_model import ArcTrack, Point, Track, Via
 from kicad_autorouter.routing.shove_propose import _frozen_vertices, propose_shove
 from kicad_autorouter.routing.verify import net_copper_islands, net_shorts
 
@@ -63,6 +63,32 @@ def test_propose_net_without_tracks_skipped():
     model = make_board([make_fp("U1", "uuid-u1", 0.0, nets=("N1",))])
     p = propose_shove(model, "N1", clearance_mm=0.5)
     assert p["adopted"] is False
+
+
+def test_propose_ignores_arc_chains_but_moves_track_ones():
+    # Mixed net: arc elsewhere must not veto a track-chain relief.
+    model = _board_with_gap(0.3)
+    arc = ArcTrack(start=Point(-50.0, 0.0), mid=Point(-45.0, 0.5),
+                   end=Point(-40.0, 0.0), width_mm=0.25,
+                   layer="F.Cu", net_name="N1")
+    model = replace(model, arcs=(arc,))
+    p = propose_shove(model, "N1", clearance_mm=0.5)
+    assert p["adopted"] is True
+    assert p["margin_after_mm"] > p["margin_before_mm"]
+
+
+def test_propose_arc_only_pressure_skipped():
+    # Pressure sits on arc copper: v1 reports, never adjusts arcs.
+    model = make_board([make_fp("U1", "uuid-u1", 50.0, nets=("N1",))])
+    arc = ArcTrack(start=Point(-5.0, 0.0), mid=Point(0.0, 0.5),
+                   end=Point(5.0, 0.0), width_mm=0.25,
+                   layer="F.Cu", net_name="N1")
+    foreign = Track(start=Point(-5.0, 0.3), end=Point(5.0, 0.3),
+                    width_mm=0.25, layer="F.Cu", net_name="N2")
+    model = replace(model, tracks=(foreign,), arcs=(arc,))
+    p = propose_shove(model, "N1", clearance_mm=0.5)
+    assert p["adopted"] is False
+    assert "has_arcs" in p["reason"]
 
 
 def test_frozen_vertices_pin_vias_and_ends():
