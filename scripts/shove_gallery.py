@@ -25,6 +25,7 @@ from kicad_autorouter.routing.shove_measure import (  # noqa: E402
     measure_spark,
     order_by_pressure,
 )
+from kicad_autorouter.routing.shove_propose import propose_shove  # noqa: E402
 from kicad_autorouter.sexpr import parse_file  # noqa: E402
 from kicad_autorouter.svg_render import render_board_svg  # noqa: E402
 from scripts.seed_gallery import (  # noqa: E402
@@ -56,6 +57,152 @@ def _vb(points, pad):
     x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
     wdt, hgt = (x1 - x0) + 2 * pad, (y1 - y0) + 2 * pad
     return ("%.3f %.3f %.3f %.3f" % (x0 - pad, y0 - pad, wdt, hgt), wdt, hgt)
+
+
+_ROOM = "#35d07f"
+
+
+def _margin_dots(points_with_margin, rule, r=0.18):
+    """Dots colored by margin: red still tight, green room gained."""
+    els = []
+    for x, y, m in points_with_margin:
+        col = _ROOM if m >= rule else _HIT
+        els.append('<circle cx="%.3f" cy="%.3f" r="%.3f" fill="%s" opacity="0.9"/>'
+                   % (x, y, r, col))
+    return "".join(els)
+
+
+def build_hit_rows(model, nets, clearance_mm):
+    """Review rows: (spark net, neighbor, hits, worst, stats)."""
+    rows = []
+    for net in nets:
+        try:
+            rep = measure_spark(model, net, clearance_mm=clearance_mm)
+        except Exception as exc:  # noqa: BLE001 — scan must not stop
+            print("  %s: ERROR %s" % (net, exc), flush=True)
+            continue
+        if not rep["n_pressured"]:
+            continue
+        hits = [s for s in rep["samples"]
+                if s.margin_mm < rep["clearance_mm"]]
+        if not hits:
+            continue
+        worst = min(hits, key=lambda s: s.margin_mm)
+        neighbor = worst.nearest_net or (rep["neighbors"][:1] or [None])[0]
+        force = sum(max(0.0, rep["clearance_mm"] - s.margin_mm) ** 2
+                    for s in hits)
+        rows.append((net, neighbor, hits, worst,
+                     {"min_margin_mm": rep["min_margin_mm"],
+                      "pressure_len_mm": rep["pressure_len_mm"],
+                      "force": force}))
+    return rows
+
+
+def build_proposal_rows(model, nets, clearance_mm):
+    """Proposal rows: adopted -> before/candidate, skipped -> hit row.
+
+    Each row is ``(kind, net, payload)`` with kind ``"proposal"`` (payload
+    is the ``propose_shove`` dict) or ``"hits"`` (payload is a hit row
+    tuple, with the skip reason appended to its stats caption).
+    """
+    rows = []
+    for net in nets:
+        try:
+            p = propose_shove(model, net, clearance_mm=clearance_mm)
+        except Exception as exc:  # noqa: BLE001 — scan must not stop
+            print("  %s: ERROR %s" % (net, exc), flush=True)
+            continue
+        if p.get("adopted"):
+            rows.append(("proposal", net, p))
+            continue
+        rep = p.get("report") or {}
+        samples = rep.get("samples", [])
+        hits = [s for s in samples if s.margin_mm < clearance_mm]
+        worst = min(hits, key=lambda s: s.margin_mm) if hits else None
+        nbrs = rep.get("neighbors", []) or []
+        neighbor = ((worst.nearest_net if worst else None)
+                    or (nbrs[0] if nbrs else None))
+        rows.append(("hits", net, (net, neighbor, hits, worst,
+                                   {"note": p.get("reason", "skipped")})))
+    return rows
+
+
+def proposal_pair_html(model, rows, title, subtitle, clearance_mm):
+    """One page: adopted rows show before vs vetted candidate (shared crop).
+
+    Skipped rows fall back to hits-vs-neighbor with the skip reason.
+    Candidate copper is scratch-model geometry (never written); titles
+    say so on every row.
+    """
+    bg = render_board_svg(model)
+    parts = ['<html><head><meta charset="utf-8"><title>%s</title></head>'
+             '<body style="background:#0d1118;color:#ddd;font-family:sans-serif;max-width:1040px">'
+             '<h1>%s</h1><p>%s</p>' % (html.escape(title), html.escape(title), subtitle)]
+    parts.append(_master_svg(bg, "gal-shove"))
+    disp_w = 490
+
+    def _size(w, h):
+        return int(min(640, max(140, disp_w * h / max(w, 1e-6))))
+
+    for row in rows:
+        kind, net, payload = row
+        if kind == "proposal":
+            p = payload
+            before = [(x, y) for x, y, _ in p["peak_before"]]
+            after = [(x, y) for x, y, _ in p["peak_after"]]
+            vb, w, h = _vb(before + after, 1.5)
+            left_items = (_net_items(model, net)
+                          + [(("hit",), _hits_svg(before,
+                                                  tuple(before[0]) if before else None), [])])
+            cand_model = p["candidate_model"]
+            right_items = (_net_items(cand_model, net)
+                           + [(("room",),
+                               _margin_dots(p["peak_after"], clearance_mm), [])])
+            cap = ("margin %.2f-&gt;%.2fmm · wire +%.2fmm · friction %.2f · "
+                   "vetted proposal, NOT WRITTEN" % (
+                       p["margin_before_mm"], p["margin_after_mm"],
+                       p["wire_after_mm"] - p["wire_before_mm"],
+                       p["friction_mm2"]))
+            parts.append("<h2>%s — %s</h2>" % (html.escape(net), cap))
+            parts.append('<div style="display:flex;gap:8px">')
+            parts.append("<div>before (tight dots)<br>%s</div>"
+                         % _panel_svg("gal-shove", left_items,
+                                      vb, disp_w, _size(w, h)))
+            parts.append("<div>after shove-post-pass (green = room)<br>%s</div>"
+                         % _panel_svg("gal-shove", right_items,
+                                      vb, disp_w, _size(w, h)))
+            parts.append("</div>")
+            print("  %s: proposal margin %.3f->%.3f" %
+                  (net, p["margin_before_mm"],
+                   p["margin_after_mm"]), flush=True)
+            continue
+        _, net, payload = row
+        spark, neighbor, hits, worst, stats = payload
+        note = stats.get("note", "")
+        spark_items = _net_items(model, net)
+        nbr_items = _net_items(model, neighbor)
+        dots = _hits_svg([(s.x_mm, s.y_mm) for s in hits],
+                          (worst.x_mm, worst.y_mm) if worst else None)
+        spark_with_dots = spark_items + [(("hit",), dots, [])]
+        vb_left, wl, hl = _vb([(s.x_mm, s.y_mm) for s in hits], 1.5)
+        context = [(s.x_mm, s.y_mm) for s in hits]
+        for _, _, pts in nbr_items:
+            context.extend(pts)
+        vb_right, wr, hr = _vb(context, 4.0)
+        parts.append("<h2>%s — skipped: %s</h2>"
+                     % (html.escape(net), html.escape(note)))
+        parts.append('<div style="display:flex;gap:8px">')
+        parts.append("<div>hits (%d)<br>%s</div>"
+                     % (len(hits), _panel_svg("gal-shove", spark_with_dots,
+                                              vb_left, disp_w, _size(wl, hl))))
+        parts.append("<div>neighbor %s in context<br>%s</div>"
+                     % (html.escape(neighbor or "?"),
+                        _panel_svg("gal-shove", nbr_items,
+                                   vb_right, disp_w, _size(wr, hr))))
+        parts.append("</div>")
+        print("  %s: skipped (%s)" % (net, note), flush=True)
+    parts.append("</body></html>")
+    return "\n".join(parts)
 
 
 def hits_pair_html(model, rows, title, subtitle, clearance_mm):
@@ -109,6 +256,9 @@ def main():
                     help="spark nets (default: worst 3 by pressure)")
     ap.add_argument("--clearance-mm", type=float, default=0.5,
                     help="display threshold: tight-but-clean band (not DRC)")
+    ap.add_argument("--proposal", action="store_true",
+                    help="right panel shows the vetted shove candidate "
+                         "(adopted) or the skip reason (wedged/frozen)")
     ap.add_argument("--out", default="/tmp/shove_hits.html")
     args = ap.parse_args()
 
@@ -118,37 +268,32 @@ def main():
     else:
         nets = [t.net_name for t in model.tracks if t.net_name]
         nets = sorted(set(nets))
-    reps = []
-    for net in nets:
-        try:
-            reps.append(measure_spark(model, net,
-                                      clearance_mm=args.clearance_mm))
-        except Exception as exc:  # noqa: BLE001 — scan must not stop
-            print("  %s: ERROR %s" % (net, exc), flush=True)
-    reps = [r for r in reps if r["n_pressured"]]
-    if not args.nets:
-        order = order_by_pressure(reps)[:3]
-        reps = sorted([r for r in reps if r["net"] in order],
-                      key=lambda r: order.index(r["net"]))
-    rows = []
-    for rep in reps:
-        hits = [s for s in rep["samples"]
-                if s.margin_mm < rep["clearance_mm"]]
-        if not hits:
-            continue
-        worst = min(hits, key=lambda s: s.margin_mm)
-        neighbor = worst.nearest_net or (rep["neighbors"][:1] or [None])[0]
-        force = sum(max(0.0, rep["clearance_mm"] - s.margin_mm) ** 2
-                    for s in hits)
-        rows.append((rep["net"], neighbor, hits, worst,
-                     {"min_margin_mm": rep["min_margin_mm"],
-                      "pressure_len_mm": rep["pressure_len_mm"],
-                      "force": force}))
-    subtitle = ("filed DRC-clean copper, nothing moved — left: tight-but-clean "
-                "hits (&lt; %.2fmm); right: the neighbor that would need to yield, "
-                "in context. Room judgment is yours." % args.clearance_mm)
-    page = hits_pair_html(model, rows, "spark hits vs neighbors",
-                          subtitle, args.clearance_mm)
+    if args.proposal:
+        rows = build_proposal_rows(model, nets, args.clearance_mm)
+        subtitle = ("filed DRC-clean copper vs vetted shove-post-pass proposal "
+                    "(scratch geometry, NOT WRITTEN) — green dots are room "
+                    "gained. Skipped rows show why (wedged/frozen).")
+        page = proposal_pair_html(model, rows, "shove post-pass proposals",
+                                  subtitle, args.clearance_mm)
+    else:
+        rows = build_hit_rows(model, nets, args.clearance_mm)
+        if not args.nets:
+            by_net = {r[0]: r for r in rows}
+            reps = []
+            for net in nets:
+                try:
+                    reps.append(measure_spark(model, net,
+                                              clearance_mm=args.clearance_mm))
+                except Exception:  # noqa: BLE001 — scan must not stop
+                    continue
+            order = order_by_pressure(
+                [r for r in reps if r["n_pressured"]])[:3]
+            rows = [by_net[n] for n in order if n in by_net]
+        subtitle = ("filed DRC-clean copper, nothing moved — left: tight-but-clean "
+                    "hits (&lt; %.2fmm); right: the neighbor that would need to yield, "
+                    "in context. Room judgment is yours." % args.clearance_mm)
+        page = hits_pair_html(model, rows, "spark hits vs neighbors",
+                              subtitle, args.clearance_mm)
     Path(args.out).write_text(page)
     print("wrote %s (%d bytes, %d rows)" % (args.out, len(page), len(rows)))
 

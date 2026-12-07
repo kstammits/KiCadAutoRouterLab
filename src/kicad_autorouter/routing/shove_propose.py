@@ -348,7 +348,9 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
             continue
         # Re-probe the displaced peak samples (same sample set
         # before/after): each sample rides the tent field at its
-        # nearest dense vertex.
+        # nearest dense vertex. Displaced positions ride along for
+        # gallery dots (before/after at identical sample identity).
+        moved_pts = []
         new_margins = []
         for s in peak_samples:
             k = min(range(len(pts)),
@@ -358,6 +360,7 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
             my = s.y_mm + uy * dist * _fall[k]
             m, _, _, _, _ = _probe_point(
                 mx, my, chain["layer"], half, *shapes)
+            moved_pts.append((mx, my))
             new_margins.append(m)
         new_min = min(new_margins)
         if not new_min > old_min:
@@ -397,6 +400,10 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
             "neighbors": rep["neighbors"],
             "candidate_tracks": cand_tracks,
             "candidate_model": cand_model,
+            "peak_before": [(s.x_mm, s.y_mm, s.margin_mm)
+                            for s in peak_samples],
+            "peak_after": [(mx, my, m) for (mx, my), m
+                           in zip(moved_pts, new_margins)],
             "report": rep,
         }
     return {"net": net_name, "adopted": False,
