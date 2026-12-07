@@ -538,6 +538,12 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
             continue
         new_force = sum(estimate_force(rule - m) for m in new_margins
                         if m < rule)
+        kink_before = max(
+            [_turn_deg(pts[i - 1], pts[i], pts[i + 1])
+             for i in window if 0 < i < len(pts) - 1] or [0.0])
+        kink_after = max(
+            [_turn_deg(moved[i - 1], moved[i], moved[i + 1])
+             for i in window if 0 < i < len(moved) - 1] or [0.0])
         return {
             "net": net_name, "adopted": True, "reason": "vetted",
             "chain": best["chain"], "apex": apex, "window": window,
@@ -548,6 +554,8 @@ def propose_shove(model, net_name: str, clearance_mm: float = 0.5,
             "margin_before_mm": round(old_min, 3),
             "margin_after_mm": round(new_min if new_min != float("inf")
                                      else 999.0, 3),
+            "kink_before_deg": round(kink_before, 1),
+            "kink_after_deg": round(kink_after, 1),
             "force_before": round(old_force, 5),
             "force_after": round(new_force, 5),
             "neighbors": rep["neighbors"],

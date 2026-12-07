@@ -38,6 +38,52 @@ _HIT = "#ff5252"
 _HIT_WORST = "#e74c3c"
 
 
+def _xy(p):
+    try:
+        return (float(p.x_mm), float(p.y_mm))
+    except AttributeError:
+        return (float(p[0]), float(p[1]))
+
+
+def _max_kink_deg(tracks) -> float:
+    """Max joint kink over track copper (0 = all straight).
+
+    Degree-2 shared endpoints only; tees/endpoints excluded. Order-free:
+    kink is the angle between (joint − far1) and (far2 − joint), which
+    is symmetric under segment swap. Reviews V shapes numerically.
+    """
+    import math
+
+    adj = {}
+    for t in tracks or ():
+        try:
+            s, e = _xy(t.start), _xy(t.end)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if math.hypot(e[0] - s[0], e[1] - s[1]) <= 1e-9:
+            continue
+        adj.setdefault((round(s[0], 6), round(s[1], 6)), []).append((s, e))
+        adj.setdefault((round(e[0], 6), round(e[1], 6)), []).append((s, e))
+    worst = 0.0
+    for (kx, ky), segs in adj.items():
+        if len(segs) != 2:
+            continue
+        # far ends: the endpoint of each segment that is not the joint
+        def _far(seg):
+            s, e = seg
+            sk = (round(s[0], 6), round(s[1], 6))
+            return e if sk == (kx, ky) else s
+        f1, f2 = _far(segs[0]), _far(segs[1])
+        ux, uy = kx - f1[0], ky - f1[1]
+        vx, vy = f2[0] - kx, f2[1] - ky
+        nu, nv = math.hypot(ux, uy), math.hypot(vx, vy)
+        if nu <= 1e-12 or nv <= 1e-12:
+            continue
+        cos_a = max(-1.0, min(1.0, (ux * vx + uy * vy) / (nu * nv)))
+        worst = max(worst, math.degrees(math.acos(cos_a)))
+    return worst
+
+
 def _hits_svg(points, worst=None, r=0.18):
     """Dot layer for pressured samples (worst hit ringed)."""
     els = []
@@ -161,10 +207,13 @@ def proposal_pair_html(model, rows, title, subtitle, clearance_mm):
                                _margin_dots(p["peak_after"],
                                             clearance_mm), [])])
             cap = ("margin %.2f-&gt;%.2fmm · wire +%.2fmm · friction %.2f · "
+                   "kink max %.0f-&gt;%.0f° · "
                    "vetted proposal, NOT WRITTEN" % (
                        p["margin_before_mm"], p["margin_after_mm"],
                        p["wire_after_mm"] - p["wire_before_mm"],
-                       p["friction_mm2"]))
+                       p["friction_mm2"],
+                       p.get("kink_before_deg", 0.0) or 0.0,
+                       p.get("kink_after_deg", 0.0) or 0.0))
             parts.append("<h2>%s — %s</h2>" % (html.escape(net), cap))
             parts.append('<div style="display:flex;gap:8px">')
             parts.append("<div>before (tight dots)<br>%s</div>"

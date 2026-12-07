@@ -11,6 +11,7 @@ pytestmark = [pytest.mark.structural, pytest.mark.unit]
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from shove_gallery import (  # noqa: E402
+    _max_kink_deg,
     build_hit_rows,
     build_proposal_rows,
     proposal_pair_html,
@@ -47,6 +48,22 @@ def test_proposal_rows_adopt_or_skip_with_reason():
     skipped = build_proposal_rows(_board_with_gap(1.0), ["N1"], 0.5)
     assert skipped[0][0] == "hits"
     assert "pressured" in skipped[0][2][4]["note"]
+
+
+def test_max_kink_deg_straight_vs_corner():
+    straight = [
+        Track(start=Point(-5.0, 0.0), end=Point(0.0, 0.0),
+              width_mm=0.25, layer="F.Cu", net_name="N1"),
+        Track(start=Point(0.0, 0.0), end=Point(5.0, 0.0),
+              width_mm=0.25, layer="F.Cu", net_name="N1"),
+    ]
+    assert _max_kink_deg(straight) == 0.0
+    corner = straight + [
+        Track(start=Point(5.0, 0.0), end=Point(5.0, 5.0),
+              width_mm=0.25, layer="F.Cu", net_name="N1"),
+    ]
+    assert _max_kink_deg(corner) == pytest.approx(90.0)
+    assert _max_kink_deg([]) == 0.0
 
 
 def test_proposal_html_shared_crop_and_labels():

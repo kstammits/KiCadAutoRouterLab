@@ -39,6 +39,7 @@ def test_propose_relieve_tight_pair():
     assert p["margin_after_mm"] > p["margin_before_mm"]
     assert p["force_after"] < p["force_before"]
     assert p["friction_mm2"] > 0.0
+    assert p["kink_after_deg"] <= 30.0
     assert p["wire_after_mm"] <= p["wire_before_mm"] * 1.10
     cand = p["candidate_model"]
     assert net_shorts(cand, "N1") == []
