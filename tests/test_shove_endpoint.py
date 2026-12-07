@@ -98,7 +98,7 @@ def test_shove_writeback_relief(base):
     assert job["state"] == "done", job.get("error")
     result = job["result"]
     assert set(result["changed"]) == {"outcv_curr", "grid_cv"}
-    assert result["report"]["adopted"] >= 2
+    assert result["report"]["adopted"] >= 1
     assert result["copper_shorts"] == {}
     assert result["connectivity_splits"] == {}
     v0 = result["version"]

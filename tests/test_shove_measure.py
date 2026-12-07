@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from kicad_autorouter.board_model import Point, Track, Via
+from kicad_autorouter.board_model import ArcTrack, Point, Track, Via
 from kicad_autorouter.routing.shove_measure import (
     measure_spark,
     order_by_pressure,
@@ -81,3 +81,4 @@ def test_order_by_pressure_worst_first():
         {"net": "C", "min_margin_mm": float("inf"), "pressure_len_mm": 0.0, "sharps": 0},
     ]
     assert order_by_pressure(reports) == ["B", "A", "C"]
+

@@ -206,14 +206,16 @@ def proposal_pair_html(model, rows, title, subtitle, clearance_mm):
                            + [(("room",),
                                _margin_dots(p["peak_after"],
                                             clearance_mm), [])])
+            nchains = len(p.get("chains", [p.get("chain")]))
             cap = ("margin %.2f-&gt;%.2fmm · wire +%.2fmm · friction %.2f · "
-                   "kink max %.0f-&gt;%.0f° · "
+                   "kink max %.0f-&gt;%.0f° · %d chain%s · "
                    "vetted proposal, NOT WRITTEN" % (
                        p["margin_before_mm"], p["margin_after_mm"],
                        p["wire_after_mm"] - p["wire_before_mm"],
                        p["friction_mm2"],
                        p.get("kink_before_deg", 0.0) or 0.0,
-                       p.get("kink_after_deg", 0.0) or 0.0))
+                       p.get("kink_after_deg", 0.0) or 0.0,
+                       nchains, "" if nchains == 1 else "s"))
             parts.append("<h2>%s — %s</h2>" % (html.escape(net), cap))
             parts.append('<div style="display:flex;gap:8px">')
             parts.append("<div>before (tight dots)<br>%s</div>"
