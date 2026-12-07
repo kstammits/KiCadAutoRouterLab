@@ -183,7 +183,7 @@ def _relevant_exit_dir(pad, route_dir, origin_xy=None) -> Tuple[Optional[Tuple[f
     except (TypeError, ValueError):
         return None, "ambiguous"
     try:
-        from ..placement.contact import pad_copper_polygon
+        from ..board_model.copper import pad_copper_polygon
         poly = pad_copper_polygon(pad)
     except Exception:
         return None, "ambiguous"

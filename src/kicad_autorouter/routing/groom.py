@@ -83,7 +83,7 @@ def _own_pad_polys(model, net_name: str, grid) -> Dict[int, list]:
     """Own-terminal pad copper per grid layer (same convention as the
     emit gate: through-hole pads span every layer, SMD pads only theirs).
     """
-    from ..placement.contact import pad_copper_polygon
+    from ..board_model.copper import pad_copper_polygon
 
     layers = list(getattr(grid, "layers", ()) or ())
     per_layer: Dict[int, list] = {i: [] for i in range(len(layers))}
@@ -106,7 +106,7 @@ def _own_pad_keys(model, net_name: str, grid) -> Dict[tuple, tuple]:
     aligned). Used to map touched pads back to terminals for the
     per-region connectivity check.
     """
-    from ..placement.contact import pad_copper_polygon
+    from ..board_model.copper import pad_copper_polygon
 
     keys: Dict[tuple, tuple] = {}
     counts: Dict[int, int] = {}

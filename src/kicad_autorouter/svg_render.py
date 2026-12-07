@@ -14,8 +14,8 @@ import math
 from typing import Collection, Dict, List, Optional, Set, Tuple
 
 from .board_model import BoardModel, Point, apply_deltas, is_ground_net, is_power_net_effective, sample_circular_arc
-from .drc import DEFAULT_IGNORED_TYPES
-from .placement import PlacementProposal, _footprint_courtyard_polygon
+from .placement.proposal import PlacementProposal
+from .validate import DEFAULT_IGNORED_TYPES
 
 # Fixed hues for power/ground nets (override the golden-angle sweep in
 # net_colors so rails read instantly; mirrored in ui/index.html legend +
@@ -344,6 +344,7 @@ def _courtyard_edges(fp) -> List[Tuple[Tuple[float, float], Tuple[float, float]]
     """Courtyard edges exactly as placement collision/legality sees them."""
     if not fp.courtyard:
         return []
+    from .placement.contact import _footprint_courtyard_polygon
     poly = _footprint_courtyard_polygon(fp)
     if poly is None or poly.is_empty:
         return []

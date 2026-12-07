@@ -7,7 +7,9 @@ straight to :func:`finish_routes` — no re-route replay.
 :func:`refine_routing` calls :func:`route_raw`, :func:`finish_routes`,
 :func:`_finish_with_stages`, and :func:`_tangle_groups` through the
 :mod:`routing.pipeline` namespace (resolved at call time) so that callers /
-tests can monkeypatch ``pipeline.route_raw`` etc.
+tests can monkeypatch ``pipeline.route_raw`` etc. Types come from the
+leaf :mod:`routing.result` / :mod:`routing.route_raw` so this module no
+longer imports :mod:`routing.pipeline` at top level.
 """
 
 from __future__ import annotations
@@ -23,7 +25,8 @@ from ..board_model import BoardModel
 from .dsu import DisjointSet
 from .grid import RoutingGrid
 from .params import RoutingParams
-from .pipeline import RawRoutes, RoutingResult  # RoutingResult bound in pipeline first
+from .result import RoutingResult
+from .route_raw import RawRoutes
 from .router import RoutingCancelled
 
 

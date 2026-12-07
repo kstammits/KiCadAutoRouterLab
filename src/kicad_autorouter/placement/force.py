@@ -32,6 +32,7 @@ from .contact import (
     _classify_shape,
     _contact_weights,
     _overlap_depth_along,
+    _overlap_depth_mm,
     _pose_shape_params,
     _wall_mag,
     board_wall_force,
@@ -59,17 +60,10 @@ def _repulsion_cutoff_mm(k: float) -> float:
     return _REPULSION_CUTOFF_MM * math.sqrt(k / _REPULSION_CUTOFF_REF_K)
 
 
-def _overlap_depth_mm(pi: Polygon, pj: Polygon, ux: float, uy: float) -> float:
-    """Penetration depth (mm) of overlapping pi/pj along unit (ux, uy).
-
-    Thin wrapper over contact._overlap_depth_along operating on polygons.
-    """
-    try:
-        return _overlap_depth_along(pi.exterior.coords, pj.exterior.coords,
-                                    ux, uy)
-    except Exception:
-        logger.debug("overlap depth shapely failed")
-        return 0.0
+# Re-exported for backward compatibility: canonical home is contact.py
+# (depenetrate imports from there so the eject pass never depends on
+# dynamics internals).
+__all__ = ["_overlap_depth_mm"]
 
 
 class ForceContext:

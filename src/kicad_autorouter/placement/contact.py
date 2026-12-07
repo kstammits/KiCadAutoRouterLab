@@ -18,6 +18,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, polygonize, unary_union
 
 from ..board_model import Footprint, Segment
+from ..board_model.copper import pad_copper_polygon, pad_present_on_layer
 from ..board_model.query import rotate_offset
 from .rigid import _rigid_pose_vertices
 
@@ -36,6 +37,20 @@ def _overlap_depth_along(
     except Exception:
         return 0.0
     return max(0.0, min(max(pa), max(pb)) - max(min(pa), min(pb)))
+
+
+def _overlap_depth_mm(pi: Polygon, pj: Polygon, ux: float, uy: float) -> float:
+    """Penetration depth (mm) of overlapping pi/pj along unit (ux, uy).
+
+    Thin wrapper over :func:`_overlap_depth_along` operating on polygons.
+    Lives here (not in force.py) so the final eject pass depends on
+    contact geometry only, not on dynamics internals.
+    """
+    try:
+        return _overlap_depth_along(pi.exterior.coords, pj.exterior.coords,
+                                    ux, uy)
+    except Exception:
+        return 0.0
 
 
 def label_contact_force(
@@ -653,63 +668,9 @@ def board_wall_force(
     return (force_mag * ux, force_mag * uy)
 
 
-# Pad copper geometry (per-layer, true shape)
-
-def pad_copper_polygon(pad) -> Polygon:
-    """Copper polygon of one pad in board coordinates (true shape, not a disc).
-
-    ``circle`` (and square ``oval``) is exact; ``rect`` is exact;
-    ``roundrect`` uses its bounding rect (corner radius only removes copper,
-    so this over-covers); ``oval`` is a capsule along the pad's local x-axis
-    (same construction as the router's ``_paint_pad``); ``chamfered`` /
-    ``trapezoid`` / ``custom`` / unknown fall back to the bounding rect and
-    are documented as conservative. Rotation uses ``pad.angle_deg`` (absolute
-    board orientation) with the board-geometry sign convention R(-angle):
-    same negation as ``_to_board`` and the SVG pad paint (local Y-DOWN to
-    board), verified against pcbnew — R(+angle) mirrors copper against its
-    own pad row. Polygons built from posed pads are pose-correct.
-    """
-    w = float(pad.size_mm[0])
-    h = float(pad.size_mm[1])
-    cx = float(pad.position.x_mm)
-    cy = float(pad.position.y_mm)
-    shape = (getattr(pad, "shape", "") or "").lower()
-    if shape == "circle" or (shape == "oval" and w == h):
-        return Point(cx, cy).buffer(max(w, h) / 2.0)
-    ang = math.radians(-float(pad.angle_deg or 0.0))
-    ca, sa = math.cos(ang), math.sin(ang)
-
-    def rot(sx: float, sy: float) -> tuple:
-        return rotate_offset(cx, cy, ca, sa, sx, sy)
-
-    hw, hh = w / 2.0, h / 2.0
-    rect = Polygon([rot(-hw, -hh), rot(hw, -hh), rot(hw, hh), rot(-hw, hh)])
-    if shape == "oval":
-        # Exact stadium along the long axis (same spine as the router's
-        # _pad_spine_mm): a rect+discs union misplaces the end discs on
-        # tall pads (w<h) and overcovers corners. Segment buffer is exact
-        # for both orientations.
-        if w >= h:
-            lx, ly = (w - h) / 2.0, 0.0
-        else:
-            lx, ly = 0.0, (h - w) / 2.0
-        r_end = min(w, h) / 2.0
-        if r_end <= 0:
-            return Point(cx, cy)
-        return LineString([rot(-lx, -ly), rot(lx, ly)]).buffer(r_end)
-    return rect
-
-
-def pad_present_on_layer(pad, fp_layer: str, layer: str, copper_layers) -> bool:
-    """Whether a pad has copper on a given copper layer.
-
-    Through-hole pads (plated or bare, ``*.Cu``) span every copper layer;
-    SMD pads live only on their footprint's layer (mirrors the router's
-    ``_pad_layers``).
-    """
-    if pad.is_through_hole:
-        return layer in tuple(copper_layers or ())
-    return layer == fp_layer
+# Pad copper geometry lives in board_model.copper (shared by routing);
+# re-exported here for backward compatibility.
+__all__ = ["pad_copper_polygon", "pad_present_on_layer"]
 
 
 # Courtyard geometry

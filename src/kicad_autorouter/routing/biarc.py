@@ -27,7 +27,7 @@ import math
 from typing import Dict, List, Optional, Set, Tuple
 
 from ..board_model import sample_circular_arc
-from .smooth import _blocked_footprint_hit, _footprint_clear, _line_walkable
+from .smooth_core import _blocked_footprint_hit, _footprint_clear, _line_walkable
 from .swoop import _SHARP_JOINT_DEG, _joint_angle_deg, _turn_angle_deg
 
 # Piece kinds in grid-float coordinates, layer-tagged:

@@ -30,9 +30,9 @@ from ..board_model.labels import (
 )
 from .contact import (
     _contact_weights,
+    _overlap_depth_mm,
 )
 from .posed import _body_poly_map
-from .force import _overlap_depth_mm
 from .rigid import _clamp_rigid_step, _project_rigid_poses
 
 logger = logging.getLogger(__name__)

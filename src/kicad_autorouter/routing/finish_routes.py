@@ -2,11 +2,7 @@
 
 Consumes a :class:`routing.route_raw.RawRoutes` bundle from :func:`route_raw`
 (single trial or refine winner alike) and produces the
-:class:`routing.pipeline.RoutingResult`.
-
-Note: :mod:`routing.pipeline` defines :class:`RoutingResult` and imports
-:func:`finish_routes` from here *after* the dataclass is bound, so the
-``from .pipeline import RoutingResult`` above resolves at import time.
+:class:`routing.result.RoutingResult`.
 """
 
 from __future__ import annotations
@@ -27,7 +23,7 @@ from .grid import RoutingGrid
 from .output import routes_to_tracks_vias, apply_routes_to_tree
 from .output import Arc as OutputArc, Track as OutputTrack, Via as OutputVia
 from .params import RoutingParams
-from .pipeline import RoutingResult  # bound in pipeline before this module is imported
+from .result import RoutingResult
 from .route_raw import RawRoutes
 from .stitch import plan_stitches
 
