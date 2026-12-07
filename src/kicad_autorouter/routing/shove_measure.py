@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from shapely.geometry import LineString, Point
+from shapely.ops import nearest_points
 
 from ..board_model.copper import pad_copper_polygon, pad_present_on_layer
 from ..board_model.query import sample_circular_arc
@@ -52,6 +53,26 @@ class SparkSample:
     margin_mm: float  # inf when nothing foreign is near the routed layers
     nearest_net: Optional[str] = None
     nearest_kind: str = ""  # pad | via | track | arc
+    push_ux: float = 0.0  # unit push away from the nearest foreign copper
+    push_uy: float = 0.0
+
+
+def estimate_force(deficit_mm: float, stiffness: float = 1.0) -> float:
+    """Pressure force proxy for a sub-clearance sample (wire-mm-equivalent).
+
+    Quadratic in the clearance deficit — the mirror of the d² board
+    friction the mover pays: a 2x deeper squeeze pushes 4x harder, so
+    gentle grazes whisper and hard squeezes shout. Zero at or above
+    clearance. Pure ranking signal, never a verdict.
+    """
+    try:
+        d = float(deficit_mm)
+        k = float(stiffness)
+    except (TypeError, ValueError):
+        return 0.0
+    if not (d > 0.0 and k > 0.0):
+        return 0.0
+    return k * d * d
 
 
 def _arc_points(s, m, e) -> List[Tuple[float, float]]:
@@ -216,6 +237,91 @@ def _resample(points: Sequence[Tuple[float, float]],
             for i in range(n + 1)]
 
 
+def _probe_point(x: float, y: float, layer: str, own_half: float,
+               pad_polys, via_discs, foreign_lines) -> tuple:
+    """Closest foreign approach of one centerline point.
+
+    Returns ``(margin_mm, nearest_net, nearest_kind, push_ux, push_uy)``;
+    margin is ``inf`` when nothing foreign shares the layer. Push is the
+    unit vector away from the nearest foreign copper (zero when clean
+    or touching exactly).
+    """
+    best = float("inf")
+    best_net: Optional[str] = None
+    best_kind = ""
+    best_nx: Optional[float] = None
+    best_ny: Optional[float] = None
+    pt = Point(x, y)
+
+    def _note(candidate: float, nx: Optional[float],
+              ny: Optional[float], net, kind) -> None:
+        nonlocal best, best_net, best_kind, best_nx, best_ny
+        if candidate < best:
+            best, best_net, best_kind = candidate, net, kind
+            best_nx, best_ny = nx, ny
+
+    for poly, pname in pad_polys.get(layer, ()):
+        try:
+            d = float(poly.distance(pt)) - own_half
+        except Exception:
+            continue
+        nx = ny = None
+        if d < best:
+            try:
+                _, near = nearest_points(pt, poly)
+                nx, ny = float(near.x), float(near.y)
+            except Exception:
+                pass
+            _note(d, nx, ny, pname, "pad")
+            if best <= 1e-9:
+                break
+    if best > 1e-9:
+        for disc, vname in via_discs.get(layer, ()):
+            try:
+                d = float(disc.distance(pt)) - own_half
+            except Exception:
+                continue
+            if d < best:
+                nx = ny = None
+                try:
+                    _, near = nearest_points(pt, disc)
+                    nx, ny = float(near.x), float(near.y)
+                except Exception:
+                    pass
+                _note(d, nx, ny, vname, "via")
+                if best <= 1e-9:
+                    break
+    if best > 1e-9:
+        for fseg, fhalf, fname, fkind in foreign_lines.get(layer, ()):
+            try:
+                proj = fseg.interpolate(fseg.project(pt))
+                d = (float(pt.distance(proj)) - own_half - float(fhalf))
+            except Exception:
+                continue
+            if d < best:
+                try:
+                    nx, ny = float(proj.x), float(proj.y)
+                except Exception:
+                    nx = ny = None
+                _note(d, nx, ny, fname, fkind)
+                if best <= 1e-9:
+                    break
+    ux = uy = 0.0
+    if best != float("inf") and best_nx is not None:
+        dx, dy = x - best_nx, y - best_ny
+        n = math.hypot(dx, dy)
+        if n > 1e-9:
+            ux, uy = dx / n, dy / n
+    return best, best_net, best_kind if best != float("inf") else "", ux, uy
+
+
+def _probe_shapes(model, net_name: str):
+    """Foreign-shape tables shared by spark measurement and proposals."""
+    return _foreign_shapes(model, net_name)
+
+
+
+
 def measure_spark(model, net_name: str,
                   clearance_mm: float = 0.2,
                   step_mm: float = SPARK_STEP_MM) -> dict:
@@ -237,41 +343,10 @@ def measure_spark(model, net_name: str,
         own_half = float(run["width_mm"]) / 2.0
         layer = run["layer"]
         for x, y in _resample(run["points"], step_mm):
-            best = float("inf")
-            best_net: Optional[str] = None
-            best_kind = ""
-            pt = Point(x, y)
-            for poly, pname in pad_polys.get(layer, ()):
-                try:
-                    d = float(poly.distance(pt)) - own_half
-                except Exception:
-                    continue
-                if d < best:
-                    best, best_net, best_kind = d, pname, "pad"
-                    if best <= 1e-9:
-                        break
-            if best > 1e-9:
-                for disc, vname in via_discs.get(layer, ()):
-                    try:
-                        d = float(disc.distance(pt)) - own_half
-                    except Exception:
-                        continue
-                    if d < best:
-                        best, best_net, best_kind = d, vname, "via"
-                        if best <= 1e-9:
-                            break
-            if best > 1e-9:
-                for fseg, fhalf, fname, fkind in foreign_lines.get(layer, ()):
-                    try:
-                        d = (float(fseg.distance(pt)) - own_half - float(fhalf))
-                    except Exception:
-                        continue
-                    if d < best:
-                        best, best_net, best_kind = d, fname, fkind
-                        if best <= 1e-9:
-                            break
+            best, best_net, best_kind, ux, uy = _probe_point(
+                x, y, layer, own_half, pad_polys, via_discs, foreign_lines)
             samples.append(SparkSample(x, y, layer, own_half, best,
-                                       best_net, best_kind if best != float("inf") else ""))
+                                       best_net, best_kind, ux, uy))
 
     margins = [s.margin_mm for s in samples if math.isfinite(s.margin_mm)]
     min_margin = min(margins) if margins else float("inf")

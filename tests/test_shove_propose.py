@@ -1,0 +1,79 @@
+"""Lift-style shove proposals: vetted relief moves, never committed."""
+
+from dataclasses import replace
+
+import pytest
+
+from kicad_autorouter.board_model import Point, Track, Via
+from kicad_autorouter.routing.shove_propose import _frozen_vertices, propose_shove
+from kicad_autorouter.routing.verify import net_copper_islands, net_shorts
+
+from tests.helpers import make_board, make_fp
+
+pytestmark = [pytest.mark.structural, pytest.mark.unit]
+
+
+def _board_with_gap(gap_mm: float, third_rail: bool = False):
+    """Two (or three) parallel F.Cu tracks ``gap_mm`` apart."""
+    # Footprint parked far off the tracks: own pads must not touch the
+    # copper under test (moving off a pad would sever contact and veto).
+    model = make_board([make_fp("U1", "uuid-u1", 50.0, nets=("N1",))])
+    tracks = [
+        Track(start=Point(-5.0, 0.0), end=Point(5.0, 0.0),
+              width_mm=0.25, layer="F.Cu", net_name="N1"),
+        Track(start=Point(-5.0, gap_mm), end=Point(5.0, gap_mm),
+              width_mm=0.25, layer="F.Cu", net_name="N2"),
+    ]
+    if third_rail:
+        tracks.append(
+            Track(start=Point(-5.0, -gap_mm), end=Point(5.0, -gap_mm),
+                  width_mm=0.25, layer="F.Cu", net_name="N3"))
+    return replace(model, tracks=tuple(tracks))
+
+
+def test_propose_relieve_tight_pair():
+    model = _board_with_gap(0.3)
+    before = len(net_copper_islands(model, "N1"))
+    p = propose_shove(model, "N1", clearance_mm=0.5)
+    assert p["adopted"] is True
+    assert p["margin_after_mm"] > p["margin_before_mm"]
+    assert p["force_after"] < p["force_before"]
+    assert p["friction_mm2"] > 0.0
+    assert p["wire_after_mm"] <= p["wire_before_mm"] * 1.10
+    cand = p["candidate_model"]
+    assert net_shorts(cand, "N1") == []
+    assert len(net_copper_islands(cand, "N1")) == before
+
+
+def test_propose_clean_net_skipped():
+    model = _board_with_gap(1.0)
+    p = propose_shove(model, "N1", clearance_mm=0.5)
+    assert p["adopted"] is False
+    assert "pressured" in p["reason"]
+
+
+def test_propose_sandwich_skipped():
+    # N1 squeezed from both sides: no single direction relieves it.
+    model = _board_with_gap(0.3, third_rail=True)
+    p = propose_shove(model, "N1", clearance_mm=0.5)
+    assert p["adopted"] is False
+
+
+def test_propose_net_without_tracks_skipped():
+    model = make_board([make_fp("U1", "uuid-u1", 0.0, nets=("N1",))])
+    p = propose_shove(model, "N1", clearance_mm=0.5)
+    assert p["adopted"] is False
+
+
+def test_frozen_vertices_pin_vias_and_ends():
+    model = _board_with_gap(0.3)
+    via = Via(position=Point(0.0, 0.0), size_mm=0.8, drill_mm=0.4,
+              layers=("F.Cu", "B.Cu"), net_name="N1")
+    model = replace(model, vias=(via,))
+    from kicad_autorouter.routing.shove_propose import _chain_tracks
+    chains, _ = _chain_tracks(model, "N1")
+    assert len(chains) == 1
+    assert len(chains[0]["points"]) == 2
+    frozen = _frozen_vertices(model, "N1", chains)
+    # Both chain ends always freeze (terminals).
+    assert frozen[0] == {0, 1}
