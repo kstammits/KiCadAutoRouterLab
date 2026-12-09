@@ -9,7 +9,7 @@ geometry (``RoutingGrid``, ``board_to_grid``) stays in ``pipeline.py``.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from typing import Collection, Dict, List, Optional
 
 from ..board_model import (
@@ -18,11 +18,18 @@ from ..board_model import (
     resolve_track_width_mm,
 )
 from .net_order import STRATEGIES as _ROUTE_ORDER_STRATEGIES
+from .stage_config import SearchCfg, SmoothingCfg
 
 
-@dataclass
+@dataclass(init=False)
 class RoutingParams:
-    """Routing configuration parameters."""
+    """Routing configuration parameters.
+
+    Board-wide geometry lives flat; per-stage knobs live in the grouped
+    configs in ``stage_config.py`` (``params.search``, ``params.smoothing``)
+    and keep their flat attribute names as delegating properties. The
+    ``to_dict``/``from_dict`` wire shape is flat and unchanged.
+    """
     grid_resolution_mm: float = 0.1
     margin_mm: float = 2.0
     via_cost_mm: float = 5.0          # Via cost in mm wire equivalent
@@ -32,20 +39,9 @@ class RoutingParams:
     via_size_mm: float = 0.8          # Via outer diameter
     via_drill_mm: float = 0.4         # Via drill diameter
     via_clearance_extra_mm: float = 0.05  # Extra keep-away around via copper (fabricator tolerance distrust); added to every via halo. 0 = legacy behavior.
-    max_attempts_per_net: int = 5     # Retry attempts per net (advance-gated: no-progress retries fail fast, so idle extra attempts cost nothing)
     run_drc: bool = False             # Run DRC after routing (slow)
     debug: bool = False               # Enable debug output (cost grid, search frontier)
     net_widths: Dict[str, float] = field(default_factory=dict)  # Explicit per-net trace widths (override)
-    heuristic_weight: float = 3.0     # Weighted-A* greediness (lower respects penalties)
-    max_expansions: int = 2_000_000   # A* node-expansion cap per search (fail fast, don't hang)
-    max_expansions_per_net: int = 4_000_000  # Fail-fast cap on total
-    # expansions across one net's pair-searches (0 = no cap). Bounds the
-    # ~n-1 capped A* searches × window retries that make dense multi-terminal
-    # nets burn tens of millions of expansions; failing nets report the
-    # budget in their failure reason instead of hanging the job. Sized so
-    # one budget-burn stays under ~100s even at the worst observed rate
-    # (~20ms/kexp on large boards); healthy nets route far below this
-    # (DCCF 20-net batch: 1.3M total).
     max_terminals_per_net: int = 16  # Piecemeal tripwire on net size
     # (grid terminals); larger nets auto-split into terminal chunks
     # (see piecemeal_chunk_terminals) instead of burning hours of
@@ -72,38 +68,8 @@ class RoutingParams:
     fanout_margin_mm: float = 0.0  # Extra steering push around foreign pads (soft outer halo + smoother corridor + reservation); 0 = DRC clearance only
     congestion_weight: float = 0.5  # Space awareness: soft cost multiplier over not-yet-routed nets' pads (future breakout room); 0 disables. Scales the CONGESTION_HALO tier, still far below the hard gate.
     route_order: str = "smallest_bbox"  # Attempt order: "netlist" respects the caller's net_names verbatim (GUI composes power/ground first), "smallest_bbox" routes compact terminal bboxes first.
-    window_margin_cells: int = 32  # Initial A* bbox dilation around a pair (cells)
-    window_growth: float = 2.0  # Search-window expansion factor per retry
-    window_retries: int = 3  # Window attempts per pair (last = full board)
     corridor: bool = True  # Attempt coarse corridor guidance when initial window fails
     refill_zones: bool = False  # Refill copper pours after routing (kicad-cli --refill-zones --save-board)
-    arc_fillets: bool = True  # Tangent-arc corner fillets (biarc post-pass)
-    # When True, smoothed branches get sharp interior corners replaced with
-    # tangent circular arcs (clearance-gated, vias/pins untouched) and emit
-    # KiCad (arc) copper. False = straight-segment output (prior behavior).
-    arc_max_radius_mm: float = 10.0  # Tangent-length cap for corner fillets; R = t / tan(phi/2). API/POST accepts larger (e.g. 25.4 for a full inch); radii sliders stay hidden, set-and-forget at calibrated default.
-    arc_min_leg_mm: float = 0.3  # Corners with a shorter leg keep the sharp joint
-    arc_sample_mm: float = 0.05  # Arc clearance-gate sample spacing
-    arc_keep_min_radius_mm: float = 0.0  # Spare open corners admitting >= this fillet radius from the pull-string
-    # (same pass, same clearance gate — kept corners always become arcs).
-    # Census-tuned: 0.5 adds arcs with fewer sharp leftovers and ~2% wire;
-    # 1.0 is nearly inert at default cap, 0.25 buys more arcs at ~4% wire
-    # with occasional sharp regressions. 0.0 = legacy shortcut-everything.
-    # Staircases still collapse; only corners with roomy legs survive, so
-    # this buys broad arcs with air.
-    pad_entry_relax: bool = True  # Pad-entry leg-floor relax: endpoint-
-    # adjacent corners use half the leg floor, so short terminal nubs
-    # still round tangentially into the pad instead of keeping a sharp
-    # entry stub. Measured: +12/+9 arcs on tube111/DCCF, wire slightly
-    # down, no routability change. False restores the legacy floor.
-    smooth_effort: float = 2.0  # Smoother engagement: 0 skips smoothing
-    # (raw A* Manhattan), 1 is shortcut-only without arcs, 2 is the full
-    # default (arcs + keep radius). Fractional values interpolate the keep
-    # radius between anchors; (2, 3] configures a hotter single pass
-    # (denser arc sampling, stronger keep). Retries live in polish, not
-    # in routing: route time takes one pass, auto-polish runs the
-    # deterministic re-attempt ladder. 3 is the high-effort polish rung.
-    # Resolved by smooth.resolve_config.
     fanout_planes: bool = False  # Via-to-plane stubs for plane-owned nets (inner zones)
     # When True, a ground/power-effective net owning an inner-copper zone
     # (In*.Cu) is satisfied with short outer stubs + through-vias tapping
@@ -196,6 +162,159 @@ class RoutingParams:
     # Tree-level, island-count-verified (never splits a net). Ground/power
     # loops are intentional and left untouched.
     trim_redundant_loops: bool = True
+
+    # Grouped configs (leaf types in ``stage_config.py``). Search budgets and
+    # smoothing knobs live there; the flat names below stay as delegating
+    # properties so stages, ``to_dict``/``from_dict``, the UI sliders and the
+    # gallery JSON keep using flat keys unchanged.
+    search: SearchCfg = field(default_factory=SearchCfg)
+    smoothing: SmoothingCfg = field(default_factory=SmoothingCfg)
+
+    def __init__(self, **kwargs) -> None:
+        """Accepts the historical flat keys, plus ``search=`` / ``smoothing=``.
+
+        Flat keys belonging to a grouped config (``window_retries``,
+        ``arc_fillets``, ``smooth_effort`` …) land inside that config, so every
+        existing ``RoutingParams(...)`` call site — engine, UI, scripts, tests,
+        gallery JSON — constructs unchanged. An unknown key raises, as the
+        generated constructor did.
+        """
+        search_kw = kwargs.pop("search", None)
+        smoothing_kw = kwargs.pop("smoothing", None)
+        core: dict = {}
+        for key, value in kwargs.items():
+            if key in _SEARCH_KEYS:
+                search_kw = {**(search_kw if isinstance(search_kw, dict) else {}), key: value}
+            elif key in _SMOOTH_KEYS:
+                smoothing_kw = {**(smoothing_kw if isinstance(smoothing_kw, dict) else {}), key: value}
+            elif key in _CORE_KEYS:
+                core[key] = value
+            else:
+                raise TypeError(f"RoutingParams got an unexpected keyword {key!r}")
+        for fld in fields(self):
+            if fld.name in ("search", "smoothing"):
+                continue
+            setattr(self, fld.name, core.get(fld.name, _field_default(fld)))
+        self.search = (search_kw if isinstance(search_kw, SearchCfg)
+                       else SearchCfg(**(search_kw if isinstance(search_kw, dict) else {})))
+        self.smoothing = (smoothing_kw if isinstance(smoothing_kw, SmoothingCfg)
+                          else SmoothingCfg(**(smoothing_kw if isinstance(smoothing_kw, dict) else {})))
+
+    # --- flat access into the grouped configs (read + write) ---------------
+    # ``ui/server_jobs.py`` sets ``params.smooth_effort = 3.0`` directly, so
+    # these are writable, not read-only views.
+
+    @property
+    def heuristic_weight(self) -> float:
+        return self.search.heuristic_weight
+
+    @heuristic_weight.setter
+    def heuristic_weight(self, value: float) -> None:
+        self.search.heuristic_weight = value
+
+    @property
+    def max_expansions(self) -> int:
+        return self.search.max_expansions
+
+    @max_expansions.setter
+    def max_expansions(self, value: int) -> None:
+        self.search.max_expansions = value
+
+    @property
+    def max_expansions_per_net(self) -> int:
+        return self.search.max_expansions_per_net
+
+    @max_expansions_per_net.setter
+    def max_expansions_per_net(self, value: int) -> None:
+        self.search.max_expansions_per_net = value
+
+    @property
+    def max_attempts_per_net(self) -> int:
+        return self.search.max_attempts_per_net
+
+    @max_attempts_per_net.setter
+    def max_attempts_per_net(self, value: int) -> None:
+        self.search.max_attempts_per_net = value
+
+    @property
+    def window_margin_cells(self) -> int:
+        return self.search.window_margin_cells
+
+    @window_margin_cells.setter
+    def window_margin_cells(self, value: int) -> None:
+        self.search.window_margin_cells = value
+
+    @property
+    def window_growth(self) -> float:
+        return self.search.window_growth
+
+    @window_growth.setter
+    def window_growth(self, value: float) -> None:
+        self.search.window_growth = value
+
+    @property
+    def window_retries(self) -> int:
+        return self.search.window_retries
+
+    @window_retries.setter
+    def window_retries(self, value: int) -> None:
+        self.search.window_retries = value
+
+    @property
+    def arc_fillets(self) -> bool:
+        return self.smoothing.arc_fillets
+
+    @arc_fillets.setter
+    def arc_fillets(self, value: bool) -> None:
+        self.smoothing.arc_fillets = value
+
+    @property
+    def arc_max_radius_mm(self) -> float:
+        return self.smoothing.arc_max_radius_mm
+
+    @arc_max_radius_mm.setter
+    def arc_max_radius_mm(self, value: float) -> None:
+        self.smoothing.arc_max_radius_mm = value
+
+    @property
+    def arc_min_leg_mm(self) -> float:
+        return self.smoothing.arc_min_leg_mm
+
+    @arc_min_leg_mm.setter
+    def arc_min_leg_mm(self, value: float) -> None:
+        self.smoothing.arc_min_leg_mm = value
+
+    @property
+    def arc_sample_mm(self) -> float:
+        return self.smoothing.arc_sample_mm
+
+    @arc_sample_mm.setter
+    def arc_sample_mm(self, value: float) -> None:
+        self.smoothing.arc_sample_mm = value
+
+    @property
+    def arc_keep_min_radius_mm(self) -> float:
+        return self.smoothing.arc_keep_min_radius_mm
+
+    @arc_keep_min_radius_mm.setter
+    def arc_keep_min_radius_mm(self, value: float) -> None:
+        self.smoothing.arc_keep_min_radius_mm = value
+
+    @property
+    def pad_entry_relax(self) -> bool:
+        return self.smoothing.pad_entry_relax
+
+    @pad_entry_relax.setter
+    def pad_entry_relax(self, value: bool) -> None:
+        self.smoothing.pad_entry_relax = value
+
+    @property
+    def smooth_effort(self) -> float:
+        return self.smoothing.smooth_effort
+
+    @smooth_effort.setter
+    def smooth_effort(self, value: float) -> None:
+        self.smoothing.smooth_effort = value
 
     def to_dict(self) -> dict:
         return {
@@ -311,6 +430,21 @@ class RoutingParams:
         params = cls(**filtered)
         _validate_routing_params(params)
         return params
+
+
+_SEARCH_KEYS = frozenset(f.name for f in fields(SearchCfg))
+_SMOOTH_KEYS = frozenset(f.name for f in fields(SmoothingCfg))
+_CORE_KEYS = (frozenset(f.name for f in fields(RoutingParams))
+              - _SEARCH_KEYS - _SMOOTH_KEYS - {"search", "smoothing"})
+
+
+def _field_default(f) -> object:
+    """Default value of a dataclass field (plain default, or factory result)."""
+    if f.default is not MISSING:
+        return f.default
+    if f.default_factory is not MISSING:
+        return f.default_factory()
+    return None
 
 
 def _validate_routing_params(params: "RoutingParams") -> None:

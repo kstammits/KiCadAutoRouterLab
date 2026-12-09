@@ -51,7 +51,11 @@ browser workflow UI.
 - **Comments describe current behavior and rationale**, not history —
   that belongs in git log.
 - `PlacementParams` / `RoutingParams` round-trip via `to_dict`/`from_dict`;
-  `from_dict` drops unknown keys, so the UI can POST partial params.
+  `from_dict` drops unknown keys, so the UI can POST partial params. Routing
+  stage knobs live in grouped configs (`params.search`, `params.smoothing`;
+  leaf types in `routing/stage_config.py`), and their flat attribute names and
+  wire keys stay as delegating properties — add a new stage knob to its config,
+  not as a new flat `RoutingParams` field.
 - Placement is region-based and merged by `run_placement`. Ghosts are fixed
   anchors, never movable.
 - Routing is one pipeline: `run_product_flow` routes + shapes + audits;
