@@ -89,7 +89,9 @@ archive — read the index there, open a file only when you touch that area.
 - The board tree is the shipped truth; in-memory route objects are not copper. (0001)
 - Measure emitted copper from `Track`/`Arc` objects, never in-memory fields. (0016)
 - Shaping commits only audit-clean copper; gates never relax to make a step fit. (0003, 0022)
-- Stage order is polish → lift → trim; relief is the terminal stage, tree-level, last. (0008, 0024)
+- Stage order is polish → lift → trim; relief is the terminal stage, tree-level, last; the
+  redundant-loop trim is signal-only, island-gated, arc-anchored (never drops arcs, keeps
+  <0.5 mm stubs, skips ground/power). (0008, 0024, 0026)
 - THT terminals are layer-agnostic; attachment pins are same-layer only. (0002, 0014)
 - Net order comes from the caller; the engine never hard-codes power → ground → signal. (0012)
 - Unjam is a hop inside the dynamics loop, never a post-pass teleport. (0018)

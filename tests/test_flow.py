@@ -12,15 +12,23 @@ import pytest
 
 pytestmark = pytest.mark.behavioral
 import kicad_autorouter.routing.pipeline as pipeline
+from kicad_autorouter.board_model import board_model
+from kicad_autorouter.io import rip_up_nets
 from kicad_autorouter.routing.flow import (
+    apply_routes_to_tree,
     polish_board,
     run_product_flow,
+    shove_relax_board,
+    trim_redundant_signal_loops,
 )
 from kicad_autorouter.routing.pipeline import RoutingResult
+from kicad_autorouter.routing.shove_measure import measure_spark
+from kicad_autorouter.routing.verify import net_copper_islands, net_shorts
 
 from ._shove_boards import (
     easy_board as _easy_board,
     shove_params as _params,
+    wall_board as _wall_board,
 )
 
 
@@ -135,3 +143,221 @@ def test_record_stage_trees_snapshots_routed_and_final():
     _, _, _, info2 = run_product_flow(
         model, tree, ["S"], set(), _params())
     assert "stage_trees" not in info2
+
+
+class TestReliefShove:
+    """Stage R: spark-relief shove folded into the product flow.
+
+    Asserts shipped outcomes only: the tree that goes out (and, because
+    the GUI server rebases onto ``polish_writeback`` rather than
+    ``result.pcb_tree`` directly, the tree that survives a rebase) must
+    be the relieved copper, with audits still clean. Default-on relief
+    must never disturb a board that has no squeeze to fix.
+    """
+
+    def _spark(self, tree, net, rule):
+        return measure_spark(board_model(tree), net, clearance_mm=rule)
+
+    def test_off_leaves_no_relief_record(self):
+        model, tree = _wall_board()
+        _, _, _, info = run_product_flow(
+            model, tree, ["S"], set(), _params(shove_relief=False))
+        assert "shove_report" not in info
+        assert "shove_changed" not in info
+
+    def test_on_is_inert_when_board_is_roomy(self):
+        # Default pressure rule (0.5) clears these synthetic boards: relief
+        # runs, finds nothing pressured, and ships the copper untouched
+        # (so a clean seed costs nothing and changes nothing).
+        for name, mk in (("easy", _easy_board), ("wall", _wall_board)):
+            model, tree = mk()
+            _, _, _, info = run_product_flow(
+                model, tree, ["S"], set(), _params())
+            assert info.get("shove_changed") == [], name
+            assert info["shove_report"]["adopted"] == 0, name
+
+    def test_on_relieves_a_squeeze_and_ships_the_room(self):
+        rule = 3.5
+        base = _params(shove_relief=False)
+        model, tree = _wall_board()
+        off_result, _, _, _ = run_product_flow(
+            model, tree, ["S"], set(), base)
+        off_spark = self._spark(off_result.pcb_tree, "S", rule)
+        assert off_spark["n_pressured"] > 0, "fixture must start squeezed"
+
+        model, tree = _wall_board()
+        result, _, _, info = run_product_flow(
+            model, tree, ["S"], set(),
+            _params(shove_relief=True, shove_pressure_mm=rule))
+        assert info.get("shove_changed") == ["S"]
+        on_spark = self._spark(result.pcb_tree, "S", rule)
+        assert on_spark["n_pressured"] == 0
+        assert on_spark["min_margin_mm"] >= rule
+
+    def test_relief_survives_the_server_rebase(self):
+        # The route job splices ``polish_writeback`` copper onto the
+        # current tree under lock instead of trusting ``result.pcb_tree``.
+        # Relief is tree-level (never in net_routes), so a writeback
+        # re-derived from stale routes would revert it; the fold must
+        # carry the relieved tracks so the rebase ships the room.
+        rule = 3.5
+        model, tree = _wall_board()
+        result, _, _, info = run_product_flow(
+            model, tree, ["S"], set(),
+            _params(shove_relief=True, shove_pressure_mm=rule))
+        wb = info["polish_writeback"]
+        assert "S" in wb.changed
+        rebased = apply_routes_to_tree(
+            rip_up_nets(result.pcb_tree, set(wb.changed), set()),
+            wb.tracks, wb.vias, wb.arcs)
+        spark = self._spark(rebased, "S", rule)
+        assert spark["n_pressured"] == 0
+        assert spark["min_margin_mm"] >= rule
+
+    def test_relief_keeps_audits_clean(self):
+        rule = 3.5
+        model, tree = _wall_board()
+        result, _, _, info = run_product_flow(
+            model, tree, ["S"], set(),
+            _params(shove_relief=True, shove_pressure_mm=rule))
+        model_final = board_model(result.pcb_tree)
+        assert net_shorts(model_final, "S") == []
+        assert info.get("copper_shorts", {}).get("S") is None
+        assert info.get("connectivity_splits", {}).get("S") is None
+        assert len(net_copper_islands(model_final, "S")) == 1
+
+    def test_loop_trim_never_splits_a_net(self):
+        # The tree-level loop trim is island-count gated: whatever it
+        # removes, every signal net keeps its exact island count and
+        # stays short-free. (wall_board has no arc-through-pad loop, so
+        # it should be a clean no-op; the guarantee is the invariant.)
+        from kicad_autorouter.routing.params import RoutingParams
+        model, tree = _wall_board()
+        result, _, _, info = run_product_flow(
+            model, tree, ["S"], set(), _params(shove_relief=True))
+        m0 = board_model(result.pcb_tree)
+        before = {n: len(net_copper_islands(m0, n))
+                  for n in {t.net_name for t in m0.tracks if t.net_name}}
+        tree2, changed, saved = trim_redundant_signal_loops(
+            result.pcb_tree, RoutingParams(), m0, list(before))
+        m1 = board_model(tree2)
+        for n, k in before.items():
+            assert len(net_copper_islands(m1, n)) == k, n
+            assert not net_shorts(m1, n), n
+
+    def test_trim_flag_defaults_on_and_roundtrips(self):
+        from kicad_autorouter.routing.params import RoutingParams
+        assert RoutingParams().trim_redundant_loops is True
+        d = RoutingParams().to_dict()
+        assert d["trim_redundant_loops"] is True
+        assert RoutingParams.from_dict(
+            {"trim_redundant_loops": False}).trim_redundant_loops is False
+        with pytest.raises(ValueError):
+            RoutingParams.from_dict({"trim_redundant_loops": "yes"})
+
+    def test_loop_trim_drops_only_redundant_chords(self):
+        # Three signal pads in a line: an arc A->M (covers A and M), a
+        # needed leg M->B, and a redundant chord A->M duplicating the arc.
+        # The trim drops exactly the chord, keeps the leg that reaches B,
+        # and never changes the island count. No routing — deterministic.
+        from dataclasses import replace
+        from kicad_autorouter.board_model import NetConnection
+        from kicad_autorouter.routing.flow import apply_routes_to_tree
+        from kicad_autorouter.routing.output import Arc, Track
+        from kicad_autorouter.routing.params import RoutingParams
+        from tests._shove_boards import tree_for
+        from tests.helpers import make_fp
+        from tests.test_pour import _board
+        net = "SIG"
+        fa = make_fp("A", "ua", 3.0, 6.0, (net,), hw=0.25, hh=0.25)
+        fm = make_fp("M", "um", 10.0, 6.0, (net,), hw=0.25, hh=0.25)
+        fb = make_fp("B", "ub", 17.0, 6.0, (net,), hw=0.25, hh=0.25)
+        model = replace(
+            _board(fps=[fa, fm, fb], edge=25.0),
+            nets={net: (NetConnection("A", "1"), NetConnection("M", "1"),
+                        NetConnection("B", "1"))})
+        tree = tree_for(model, [(f, "Test:R_0805") for f in (fa, fm, fb)])
+        arc = Arc((3.0, 6.0), (6.5, 9.0), (10.0, 6.0), 0.25, "F.Cu", net)
+        leg = Track((10.0, 6.0), (17.0, 6.0), 0.25, "F.Cu", net)
+        chord = Track((3.0, 6.0), (10.0, 6.0), 0.25, "F.Cu", net)
+        tree = apply_routes_to_tree(tree, [leg, chord], [], [arc])
+        model = board_model(tree)
+        assert len(net_copper_islands(model, net)) == 1  # baseline
+        out, changed, saved = trim_redundant_signal_loops(
+            tree, RoutingParams(), model, [net])
+        m2 = board_model(out)
+        assert changed == [net] and saved == pytest.approx(7.0, abs=0.2)
+        assert len(net_copper_islands(m2, net)) == 1     # never splits
+        # The chord is gone; the leg reaching B and the arc remain.
+        kept = [t for t in m2.tracks if t.net_name == net]
+        assert all(not (abs(t.start.x_mm - 3.0) < 1e-6
+                        and abs(t.end.x_mm - 10.0) < 1e-6)
+                   for t in kept), "redundant chord survived"
+        assert len([a for a in m2.arcs if a.net_name == net]) == 1
+
+    def test_loop_trim_skips_ground(self):
+        # Identical arc+chord geometry on GND is intentional redundancy
+        # (pour/stitch loops) and must be left untouched.
+        from dataclasses import replace
+        from kicad_autorouter.board_model import NetConnection
+        from kicad_autorouter.routing.flow import apply_routes_to_tree
+        from kicad_autorouter.routing.output import Arc, Track
+        from kicad_autorouter.routing.params import RoutingParams
+        from tests._shove_boards import tree_for
+        from tests.helpers import make_fp
+        from tests.test_pour import _board
+        net = "GND"
+        fa = make_fp("A", "ua", 3.0, 6.0, (net,), hw=0.25, hh=0.25)
+        fb = make_fp("B", "ub", 17.0, 6.0, (net,), hw=0.25, hh=0.25)
+        model = replace(
+            _board(fps=[fa, fb], edge=25.0),
+            nets={net: (NetConnection("A", "1"), NetConnection("B", "1"))})
+        tree = tree_for(model, [(f, "Test:R_0805") for f in (fa, fb)])
+        arc = Arc((3.0, 6.0), (10.0, 10.0), (17.0, 6.0), 0.25, "F.Cu", net)
+        chord = Track((3.0, 6.0), (17.0, 6.0), 0.25, "F.Cu", net)
+        tree = apply_routes_to_tree(tree, [chord], [], [arc])
+        out, changed, saved = trim_redundant_signal_loops(
+            tree, RoutingParams(), board_model(tree), [net])
+        assert changed == [] and saved == 0.0
+        assert len([t for t in board_model(out).tracks
+                    if t.net_name == net]) == 1
+
+
+
+    def test_churn_guard_never_refans_a_relieved_net(self, monkeypatch):
+        # A net relieved+smoothed on one sweep must not be re-proposed on
+        # the next (observed: re-shoving smoothed copper re-fans it, e.g.
+        # C2InCVLED 22->58 tracks). Drive the guard directly: adopt S on
+        # the first sweep while it stays pressured, then confirm the next
+        # sweep skips it instead of shoving again.
+        rule = 3.6  # wall_board S starts ~3.375 (pressured), relief ~3.53 (still under)
+        # Route once (relief off) to get a tree with real S copper present.
+        model, tree = _wall_board()
+        r0, _, _, _ = run_product_flow(
+            model, tree, ["S"], set(), _params(shove_relief=False))
+
+        def fake_propose(scratch, net, *, clearance_mm, params):
+            # Adopt without moving copper: S enters ``changed`` and stays
+            # pressured, so a naive sweep 2 would re-propose (and re-fan)
+            # it. The churn guard must skip it instead.
+            return {"adopted": True, "candidate_model": scratch,
+                    "reason": "vetted", "refit": True, "step_mm": 0.1,
+                    "margin_before_mm": 3.375, "margin_after_mm": 3.53,
+                    "wire_before_mm": 1.0, "wire_after_mm": 1.0}
+
+        monkeypatch.setattr(
+            "kicad_autorouter.routing.shove_propose.propose_shove",
+            fake_propose)
+        _, info = shove_relax_board(
+            r0.pcb_tree, _params(shove_pressure_mm=rule), ["S"],
+            passes=2, pressure_mm=rule, scope="all")
+        passes = info["shove_report"]["passes"]
+        # Sweep 0 adopts S; the second pass never adopts S a second time.
+        assert "S" in passes[0].get("adopted", [])
+        later = [p for p in passes if p["sweep"] >= 1]
+        for p in later:
+            assert "S" not in (p.get("adopted") or [])
+        assert any(
+            (p.get("skipped") or {}).get("S") == "already relieved this run"
+            for p in later)
+

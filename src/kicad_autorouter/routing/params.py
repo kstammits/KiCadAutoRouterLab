@@ -176,6 +176,26 @@ class RoutingParams:
     lift_include_ground: bool = False  # Rank ground nets for lift.
     # Pours carry ground, so GND traces buy nothing: the ranker skips
     # ground nets by default. Opt-in only for pour-less boards.
+    # Relief shove (Stage R, standard flow): gentle clearance relief on
+    # fully-shaped copper. Runs last, after lift+groom, so each adopted
+    # candidate is already biarc-refit (its own smoothing) and nothing
+    # downstream rebuilds copper from the now-stale net_routes. The
+    # product tree is the source of truth: relief-changed nets are folded
+    # into the polish writeback from the tree, so the GUI rebase ships
+    # relieved copper. 0 passes or False disables the stage (shipped
+    # copper identical to a no-relief run).
+    shove_relief: bool = True  # Enable relief shove in the product flow
+    shove_passes: int = 2  # Relief sweeps per run (each re-measures
+    # pressure worst-first; a sweep adopting nothing ends early). 1-4.
+    shove_pressure_mm: float = 0.5  # Spark relief rule: nets with min
+    # foreign clearance below this are relief candidates (distinct from
+    # clearance_mm, the DRC floor — relief buys headroom, not just DRC).
+    # Redundant-loop trim (post-emit, signal only): drop straight tracks
+    # that duplicate a connection a fillet arc already makes (the arc
+    # sweeps through an intermediate pad, so the chord to it is a loop).
+    # Tree-level, island-count-verified (never splits a net). Ground/power
+    # loops are intentional and left untouched.
+    trim_redundant_loops: bool = True
 
     def to_dict(self) -> dict:
         return {
@@ -242,6 +262,10 @@ class RoutingParams:
             "lift_dist_mm": self.lift_dist_mm,
             "lift_wire_tolerance": self.lift_wire_tolerance,
             "lift_include_ground": self.lift_include_ground,
+            "shove_relief": self.shove_relief,
+            "shove_passes": self.shove_passes,
+            "shove_pressure_mm": self.shove_pressure_mm,
+            "trim_redundant_loops": self.trim_redundant_loops,
         }
 
     @classmethod
@@ -273,6 +297,8 @@ class RoutingParams:
             "lift_max_joints", "lift_dist_mm",
             "lift_wire_tolerance",
             "lift_include_ground",
+            "shove_relief", "shove_passes", "shove_pressure_mm",
+            "trim_redundant_loops",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
         if strict and unknown:
@@ -297,6 +323,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "pour_severance_weight", "fanout_margin_mm",
         "arc_max_radius_mm", "arc_min_leg_mm", "arc_sample_mm",
         "arc_keep_min_radius_mm",
+        "shove_pressure_mm",
     )
     # smooth_effort has its own range check below (0..3), so it is not
     # part of the plain nonneg group.
@@ -388,10 +415,16 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "run_drc", "debug", "stitch_gnd_vias", "strip_gnd_blockers",
         "corridor", "refill_zones", "fanout_planes", "arc_fillets",
         "retry_stages", "pad_entry_relax",
-        "lift_include_ground",
+        "lift_include_ground", "shove_relief", "trim_redundant_loops",
     ):
         if not isinstance(getattr(params, name), bool):
             raise ValueError(f"{name} must be a boolean")
+    if (
+        isinstance(params.shove_passes, bool)
+        or not isinstance(params.shove_passes, int)
+        or not 0 <= params.shove_passes <= 4
+    ):
+        raise ValueError("shove_passes must be an integer in [0, 4]")
     if not isinstance(params.net_widths, dict) or any(
         not isinstance(v, (int, float)) or isinstance(v, bool)
         or not math.isfinite(v) or v < 0

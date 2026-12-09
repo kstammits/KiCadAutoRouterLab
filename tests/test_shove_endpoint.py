@@ -146,6 +146,36 @@ def test_shove_power_scope_moves_rail(base):
 
 @pytest.mark.structural
 @pytest.mark.tube111
+def test_shove_sweep_trail_and_trees():
+    """record_sweeps: per-sweep boards plus a per-net shape trail."""
+    import json
+
+    from kicad_autorouter.routing.flow import shove_relax_board
+    from kicad_autorouter.routing.pipeline import RoutingParams
+    from kicad_autorouter.sexpr import parse_file
+
+    tree = parse_file(FIXTURES / "tube111.kicad_pcb")
+    _, info = shove_relax_board(
+        tree, RoutingParams(), ["outcv_curr", "grid_cv"],
+        passes=2, pressure_mm=0.5, scope="selected",
+        record_sweeps=True)
+    report = info["shove_report"]
+    assert len(info["sweep_trees"]) == len(report["passes"]) == 2
+    nets = report["nets"]
+    assert nets["grid_cv"]["sweeps"], "moved nets carry a trail"
+    for entry in nets["grid_cv"]["sweeps"]:
+        assert entry["step_mm"] > 0
+        assert (entry["margin_after_mm"]
+                > entry["margin_before_mm"])
+        assert "kink_after_deg" in entry
+        assert "section_after_mm" in entry
+        assert (entry["section_after_mm"]
+                >= entry["section_before_mm"] - 0.01)
+    json.dumps(report)  # the trail ships in the API payload
+
+
+@pytest.mark.structural
+@pytest.mark.tube111
 def test_shove_second_pass_quiet():
     """Sweep ledger: pass 0 adopts, pass 1 finds nothing left to do."""
     from kicad_autorouter.routing.flow import shove_relax_board

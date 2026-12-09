@@ -290,6 +290,10 @@ def main() -> int:
         result.arcs_added, time.perf_counter() - t0), flush=True)
     print("connectivity_splits:", info.get("connectivity_splits"), flush=True)
     print("copper_shorts:", info.get("copper_shorts"), flush=True)
+    _shove = info.get("shove_report") or {}
+    print("relief: changed=%s adopted=%s wire_delta=%smm" % (
+        info.get("shove_changed"), _shove.get("adopted"),
+        _shove.get("wire_delta_mm")), flush=True)
     for n, reason in sorted(getattr(result, "failed_reasons", {}).items()):
         print("  FAILED %s: %s" % (n, reason), flush=True)
 

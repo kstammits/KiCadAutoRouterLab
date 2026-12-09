@@ -31,12 +31,19 @@ from ..io import rip_up_nets
 from .grid import RoutingGrid, create_grid_from_model
 from .groom import groom_routes
 from .obstacles import build_occupancy_grid
+from .output import Arc as _OutArc
+from .output import Track as _OutTrack
+from .output import Via as _OutVia
 from .output import apply_routes_to_tree, routes_to_tracks_vias
 from .params import RoutingParams
 from .pipeline import RoutingResult, route_nets
 from .polish import polish_routes
 from .retry import route_with_retry
 from .stage_grid import _resolve_grid_layers, _tht_sites_by_net
+
+# Minimum track length (mm) the loop trim will consider removing. Shorter
+# copper is a pad-entry connector, not the redundant chord the trim is for.
+_TRIM_MIN_LEN_MM = 0.5
 
 
 @dataclass
@@ -465,6 +472,174 @@ def polish_board(
     return wb.result, info
 
 
+def model_copper_for_nets(model, nets: Collection[str]):
+    """Output copper (tracks, vias, arcs) for ``nets`` read from a model.
+
+    The tree/model is the source of truth for replacement copper: any
+    stage that rewrote copper at the model level (relief shove) leaves
+    ``net_routes`` stale, so callers sharing mutable state (the GUI
+    server, which rebases onto the polish writeback) must convert the
+    *final* copper per net, never re-derive it from stale routes. The
+    input is a :class:`BoardModel` (has ``tracks``/``vias``/``arcs``).
+    """
+    wanted = set(nets or ())
+    tracks: list = []
+    vias: list = []
+    arcs: list = []
+    for t in getattr(model, "tracks", ()):
+        if getattr(t, "net_name", None) not in wanted:
+            continue
+        try:
+            tracks.append(_OutTrack(
+                start=(float(t.start.x_mm), float(t.start.y_mm)),
+                end=(float(t.end.x_mm), float(t.end.y_mm)),
+                width_mm=float(t.width_mm), layer=str(t.layer),
+                net_name=str(t.net_name)))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    for v in getattr(model, "vias", ()):
+        if getattr(v, "net_name", None) not in wanted:
+            continue
+        try:
+            pos = v.position
+            vias.append(_OutVia(
+                position=(float(pos.x_mm), float(pos.y_mm)),
+                size_mm=float(v.size_mm),
+                drill_mm=float(getattr(v, "drill_mm", 0.0) or 0.0),
+                layers=tuple(getattr(v, "layers", ()) or ()),
+                net_name=str(v.net_name)))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    for a in getattr(model, "arcs", ()):
+        if getattr(a, "net_name", None) not in wanted:
+            continue
+        try:
+            arcs.append(_OutArc(
+                start=(float(a.start.x_mm), float(a.start.y_mm)),
+                mid=(float(a.mid.x_mm), float(a.mid.y_mm)),
+                end=(float(a.end.x_mm), float(a.end.y_mm)),
+                width_mm=float(a.width_mm), layer=str(a.layer),
+                net_name=str(a.net_name)))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return tracks, vias, arcs
+
+
+def trim_redundant_signal_loops(tree, params, model, nets, extra_power=()):
+    """Post-emit tree-level cycle-break on signal nets (ADR-0026).
+
+    A fillet arc that sweeps through an intermediate pad already carries
+    that pad along its curve, so a separate straight chord to the pad is
+    a duplicate edge of the same pad pair — a loop, not needed for
+    connectivity. The route-object groom cannot reach it (the leg is a
+    via/fitted branch its anchor guards never cut), so this runs on the
+    FINAL copper: for each signal net that owns an arc, greedily drop the
+    longest tracks whose removal leaves the net's island count (the exact
+    copper connectivity the audit uses) unchanged. Arcs are never dropped
+    — they are the connection. Tracks shorter than ``_TRIM_MIN_LEN_MM``
+    are kept: sub-half-millimetre stubs are pad-entry connectors, cheap in
+    copper and not the "redundant connection" the trim targets. Removing
+    copper can only widen clearance, so no margin/short re-check is
+    needed; island-count equality is the whole guarantee, checked per
+    trial against the shipped island helper so the trim can never split.
+
+    Ground/power are skipped: their loops are intentional pour/stitch
+    redundancy. Returns ``(tree, changed_nets, saved_mm)``.
+    """
+    import math
+
+    from ..board_model import board_model, is_ground_net, is_power_net_effective
+    from ..io import rip_up_nets
+    from .verify import net_copper_islands
+
+    def _len(t):
+        return math.hypot(float(t.end.x_mm) - float(t.start.x_mm),
+                          float(t.end.y_mm) - float(t.start.y_mm))
+
+    arc_nets = {getattr(a, "net_name", None) for a in getattr(model, "arcs", ())}
+    changed: List[str] = []
+    saved = 0.0
+    for net in sorted(n or "" for n in nets):
+        if not net or net not in arc_nets:
+            continue
+        try:
+            if (is_ground_net(net)
+                    or is_power_net_effective(net, tuple(extra_power or ()))):
+                continue
+        except Exception:
+            pass
+        try:
+            base = len(net_copper_islands(model, net))
+        except Exception:
+            continue
+        if base == 0:
+            continue
+        all_net_tracks = [t for t in getattr(model, "tracks", ())
+                          if getattr(t, "net_name", None) == net]
+        # Only long tracks are drop candidates; short ones are pad-entry
+        # connectors kept regardless (they are not the redundant chord).
+        candidates = sorted([t for t in all_net_tracks
+                             if _len(t) >= _TRIM_MIN_LEN_MM],
+                            key=_len, reverse=True)
+        drop_ids: set = set()
+        for t in candidates:
+            keep = [x for x in all_net_tracks
+                    if id(x) not in drop_ids and id(x) != id(t)]
+            trial = replace(
+                model,
+                tracks=tuple([x for x in model.tracks
+                              if getattr(x, "net_name", None) != net] + keep))
+            try:
+                if len(net_copper_islands(trial, net)) == base:
+                    drop_ids.add(id(t))
+                    saved += _len(t)
+            except Exception:
+                continue
+        if not drop_ids:
+            continue
+        kept_tracks = [t for t in all_net_tracks if id(t) not in drop_ids]
+        kept_arcs = [a for a in getattr(model, "arcs", ())
+                     if getattr(a, "net_name", None) == net]
+        kept_vias = [v for v in getattr(model, "vias", ())
+                     if getattr(v, "net_name", None) == net]
+        out_tracks, out_vias, out_arcs = [], [], []
+        for t in kept_tracks:
+            try:
+                out_tracks.append(_OutTrack(
+                    start=(float(t.start.x_mm), float(t.start.y_mm)),
+                    end=(float(t.end.x_mm), float(t.end.y_mm)),
+                    width_mm=float(t.width_mm), layer=str(t.layer),
+                    net_name=str(t.net_name)))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        for a in kept_arcs:
+            try:
+                out_arcs.append(_OutArc(
+                    start=(float(a.start.x_mm), float(a.start.y_mm)),
+                    mid=(float(a.mid.x_mm), float(a.mid.y_mm)),
+                    end=(float(a.end.x_mm), float(a.end.y_mm)),
+                    width_mm=float(a.width_mm), layer=str(a.layer),
+                    net_name=str(a.net_name)))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        for v in kept_vias:
+            try:
+                pos = v.position
+                out_vias.append(_OutVia(
+                    position=(float(pos.x_mm), float(pos.y_mm)),
+                    size_mm=float(v.size_mm),
+                    drill_mm=float(getattr(v, "drill_mm", 0.0) or 0.0),
+                    layers=tuple(getattr(v, "layers", ()) or ()),
+                    net_name=str(v.net_name)))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        tree = apply_routes_to_tree(
+            rip_up_nets(tree, {net}, set()), out_tracks, out_vias, out_arcs)
+        model = board_model(tree)
+        changed.append(net)
+    return tree, changed, round(saved, 3)
+
+
 def shove_relax_board(
     tree,
     params: RoutingParams,
@@ -477,6 +652,7 @@ def shove_relax_board(
     extra_power_nets: Collection[str] = (),
     progress_cb=None,  # fn(net, done, total) — best-effort
     should_cancel=None,  # fn() -> bool — cooperative cancel
+    record_sweeps: bool = False,  # keep per-sweep scratch boards
 ) -> Tuple[object, dict]:
     """Gentle clearance relief over filed copper (e.g. the UI Shove button).
 
@@ -493,13 +669,15 @@ def shove_relax_board(
     Returns ``(result, info)`` where ``result`` is a minimal
     :class:`RoutingResult`-shaped carrier (tallies unused) and ``info``
     carries ``shove_report`` / ``shove_changed`` / ``shove_writeback``
-    / audits. The tree is converted, not assigned: callers sharing
-    mutable state rebase under lock (same contract as polish).
+    / audits. With ``record_sweeps`` (study path only — full board
+    copies per sweep), ``info["sweep_trees"]`` holds the scratch board
+    after each completed sweep, and each ``report["nets"][net]`` gains
+    a ``sweeps`` trail (per-adoption step/margin/kink/wire) so the
+    repeated-smoothing trajectory reads sweep by sweep. The tree is
+    converted, not assigned: callers sharing mutable state rebase
+    under lock (same contract as polish).
     """
     from ..board_model import is_ground_net, is_power_net_effective
-    from .output import Arc as _OutArc
-    from .output import Track as _OutTrack
-    from .output import Via as _OutVia
     from .shove_measure import measure_spark, order_by_pressure
     from .shove_propose import propose_shove
 
@@ -576,6 +754,11 @@ def shove_relax_board(
         if not reps:
             report["passes"].append({"sweep": sweep, "adopted": [],
                                      "skipped": sorted(todo_nets)})
+            if record_sweeps:
+                try:
+                    info.setdefault("sweep_trees", []).append(scratch)
+                except Exception:
+                    pass
             break
         order = order_by_pressure(reps)
         sweep_adopted: List[str] = []
@@ -584,6 +767,15 @@ def shove_relax_board(
             if _cancelled():
                 report["cancelled"] = True
                 break
+            # Churn guard: a net already relieved this run is not
+            # re-proposed on a later sweep. Re-shoving a smoothed shoulder
+            # re-fans it (observed: C2InCVLED 22->58 tracks on sweep 2)
+            # for no clearance gain the corridor already denies. Prior
+            # winners are still re-vetted for dirtiness below when other
+            # nets move, so a neighbor never quietly undoes this one.
+            if net in changed:
+                sweep_skipped[net] = "already relieved this run"
+                continue
             done_units += 1
             try:
                 if progress_cb:
@@ -591,7 +783,8 @@ def shove_relax_board(
             except Exception:
                 pass
             try:
-                p = propose_shove(scratch, net, clearance_mm=rule)
+                p = propose_shove(scratch, net, clearance_mm=rule,
+                                  params=params)
             except Exception as exc:  # noqa: BLE001 — one net never fails the sweep
                 sweep_skipped[net] = f"propose error: {exc}"
                 continue
@@ -620,7 +813,9 @@ def shove_relax_board(
             wire_delta += (float(p.get("wire_after_mm", 0.0) or 0.0)
                            - float(p.get("wire_before_mm", 0.0) or 0.0))
             try:
-                report.setdefault("nets", {})[net] = {
+                entry = report.setdefault("nets", {}).setdefault(
+                    net, {"sweeps": []})
+                entry.update({
                     "margin_before_mm": p.get("margin_before_mm"),
                     "margin_after_mm": p.get("margin_after_mm"),
                     "force_before": p.get("force_before"),
@@ -629,12 +824,33 @@ def shove_relax_board(
                         float(p.get("wire_after_mm", 0.0) or 0.0)
                         - float(p.get("wire_before_mm", 0.0) or 0.0), 4),
                     "sweep": sweep,
-                }
+                })
+                entry["sweeps"].append({
+                    "sweep": sweep,
+                    "step_mm": p.get("step_mm"),
+                    "blend_used_mm": p.get("blend_used_mm"),
+                    "growths": p.get("growths"),
+                    "runs_combined": p.get("runs_combined", 1),
+                    "margin_before_mm": p.get("margin_before_mm"),
+                    "margin_after_mm": p.get("margin_after_mm"),
+                    "section_before_mm": p.get("section_before_mm"),
+                    "section_after_mm": p.get("section_after_mm"),
+                    "kink_before_deg": p.get("kink_before_deg"),
+                    "kink_after_deg": p.get("kink_after_deg"),
+                    "wire_delta_mm": round(
+                        float(p.get("wire_after_mm", 0.0) or 0.0)
+                        - float(p.get("wire_before_mm", 0.0) or 0.0), 4),
+                })
             except Exception:
                 pass
         report["passes"].append({"sweep": sweep, "adopted": sweep_adopted,
                                  "skipped": sweep_skipped})
         report["adopted"] += len(sweep_adopted)
+        if record_sweeps:
+            try:
+                info.setdefault("sweep_trees", []).append(scratch)
+            except Exception:
+                pass
         if not sweep_adopted:
             break
     report["skipped"] = sum(len(p.get("skipped", {}))
@@ -643,47 +859,11 @@ def shove_relax_board(
                             for p in report["passes"])
     report["wire_delta_mm"] = round(wire_delta, 4)
 
-    # Convert changed nets' scratch copper to output copper.
-    new_tracks: list = []
-    new_vias: list = []
-    new_arcs: list = []
+    # Convert changed nets' scratch copper to output copper (the scratch
+    # model is the source of truth for the relieved tracks).
     changed_set = set(changed)
-    for t in scratch.tracks:
-        if getattr(t, "net_name", None) not in changed_set:
-            continue
-        try:
-            new_tracks.append(_OutTrack(
-                start=(float(t.start.x_mm), float(t.start.y_mm)),
-                end=(float(t.end.x_mm), float(t.end.y_mm)),
-                width_mm=float(t.width_mm), layer=str(t.layer),
-                net_name=str(t.net_name)))
-        except (TypeError, ValueError, AttributeError):
-            continue
-    for v in scratch.vias:
-        if getattr(v, "net_name", None) not in changed_set:
-            continue
-        try:
-            pos = v.position
-            new_vias.append(_OutVia(
-                position=(float(pos.x_mm), float(pos.y_mm)),
-                size_mm=float(v.size_mm),
-                drill_mm=float(getattr(v, "drill_mm", 0.0) or 0.0),
-                layers=tuple(getattr(v, "layers", ()) or ()),
-                net_name=str(v.net_name)))
-        except (TypeError, ValueError, AttributeError):
-            continue
-    for a in scratch.arcs:
-        if getattr(a, "net_name", None) not in changed_set:
-            continue
-        try:
-            new_arcs.append(_OutArc(
-                start=(float(a.start.x_mm), float(a.start.y_mm)),
-                mid=(float(a.mid.x_mm), float(a.mid.y_mm)),
-                end=(float(a.end.x_mm), float(a.end.y_mm)),
-                width_mm=float(a.width_mm), layer=str(a.layer),
-                net_name=str(a.net_name)))
-        except (TypeError, ValueError, AttributeError):
-            continue
+    new_tracks, new_vias, new_arcs = model_copper_for_nets(
+        scratch, changed_set)
     out_tree = tree
     if changed_set:
         out_tree = apply_routes_to_tree(
@@ -971,6 +1151,108 @@ def run_product_flow(
                 changed=_union, result=result)
         except Exception:
             pass  # trim never fails the route; keep lifted copper
+    # Stage R: spark-relief shove on fully-shaped copper. Runs LAST, after
+    # polish+lift+groom, so the biarc refit inside each adopted proposal is
+    # its own smoothing and nothing downstream rebuilds copper from the
+    # now-stale net_routes. Gated on the param alone (independent of the
+    # polish gate), so base routing without smoothing still gets relief.
+    _shoved_nets: List[str] = []
+    if (params.shove_relief and params.shove_passes > 0
+            and result is not None
+            and getattr(result, "pcb_tree", None) is not None
+            and getattr(result, "net_routes", None)):
+        _relief_todo = [n for n in (getattr(result, "net_routes", None) or {})
+                        if n not in protected]
+        if _relief_todo:
+            try:
+                _sresult, _sinfo = shove_relax_board(
+                    result.pcb_tree, params, _relief_todo,
+                    passes=params.shove_passes,
+                    pressure_mm=params.shove_pressure_mm,
+                    scope="all",
+                    protected_nets=protected,
+                    extra_power_nets=tuple(extra_power_nets),
+                    progress_cb=(polish_progress_cb if polish_progress_cb
+                                 is not None else progress_cb),
+                    should_cancel=should_cancel,
+                )
+                _shoved_nets = list(_sinfo.get("shove_changed") or [])
+                info["shove_report"] = _sinfo.get("shove_report")
+                info["shove_changed"] = _shoved_nets
+                if _shoved_nets:
+                    result = replace(result, pcb_tree=_sresult.pcb_tree)
+                    _file_stage_tree(result, "shoved")
+                    # The polish writeback is re-derived from stale-route
+                    # coords, so a shared-state caller (the server rebase)
+                    # would revert relief copper. Fold the relieved nets
+                    # into a single writeback converted from the FINAL
+                    # tree — the one true shipped state for every changed
+                    # net. Only needed when polish built a writeback to
+                    # overwrite; without it the tree ships directly.
+                    if info.get("polish_writeback") is not None:
+                        try:
+                            _relief_union = sorted(
+                                set(info.get("polish_changed") or [])
+                                | set(_shoved_nets))
+                            _rt, _rv, _ra = model_copper_for_nets(
+                                board_model(result.pcb_tree), _relief_union)
+                            _prev_report = info.get("polish_report")
+                            info["polish_changed"] = _relief_union
+                            info["polish_writeback"] = PolishWriteback(
+                                tree=result.pcb_tree, tracks=_rt, vias=_rv,
+                                arcs=_ra,
+                                results=dict(
+                                    getattr(result, "net_routes", None) or {}),
+                                report=(_prev_report
+                                        if isinstance(_prev_report, dict)
+                                        else {}),
+                                changed=_relief_union, result=result)
+                        except Exception:
+                            pass
+            except Exception:
+                pass  # relief never fails the route; keep shaped copper
+    # Loop trim (post-emit, signal only): drop straight tracks that
+    # duplicate a connection a fillet arc already makes (arc sweeps
+    # through an intermediate pad). Tree-level and island-verified, so it
+    # runs after relief and cleans any redundant leg regardless of whether
+    # relief, polish or the base router created it.
+    _trimmed_nets: List[str] = []
+    if (params.trim_redundant_loops
+            and result is not None
+            and getattr(result, "pcb_tree", None) is not None):
+        try:
+            _tt, _trimmed_nets, _trim_saved = trim_redundant_signal_loops(
+                result.pcb_tree, params, board_model(result.pcb_tree),
+                list(net_names), extra_power=tuple(extra_power_nets))
+            if _trimmed_nets:
+                result = replace(result, pcb_tree=_tt)
+                info["trim_report"] = {"changed": _trimmed_nets,
+                                       "saved_mm": _trim_saved}
+                _file_stage_tree(result, "trimmed")
+                # Fold trimmed nets into the writeback from the final tree
+                # (same ADR-0024 contract: the server rebases onto copper,
+                # and the trimmed nets' net_routes are now stale).
+                if info.get("polish_writeback") is not None:
+                    try:
+                        _trim_union = sorted(
+                            set(info.get("polish_changed") or [])
+                            | set(_trimmed_nets))
+                        _tt2, _tv2, _ta2 = model_copper_for_nets(
+                            board_model(result.pcb_tree), _trim_union)
+                        _prev_rep = info.get("polish_report")
+                        info["polish_changed"] = _trim_union
+                        info["polish_writeback"] = PolishWriteback(
+                            tree=result.pcb_tree, tracks=_tt2, vias=_tv2,
+                            arcs=_ta2,
+                            results=dict(
+                                getattr(result, "net_routes", None) or {}),
+                            report=(_prev_rep
+                                    if isinstance(_prev_rep, dict) else {}),
+                            changed=_trim_union, result=result)
+                    except Exception:
+                        pass
+        except Exception:
+            pass  # trim never fails the route; keep shaped copper
     # Final-copper sign-off: per-region connectivity + shorts over the
     # shipped tree (one shared helper, also used after shaping stages).
     # Split/shorted nets fail loudly; copper stays in the tree for review.

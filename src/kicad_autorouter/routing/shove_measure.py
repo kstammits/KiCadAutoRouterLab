@@ -28,6 +28,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from shapely.geometry import LineString, Point
 from shapely.ops import nearest_points
+from shapely.strtree import STRtree
 
 from ..board_model.copper import pad_copper_polygon, pad_present_on_layer
 from ..board_model.query import sample_circular_arc
@@ -40,6 +41,13 @@ SPARK_STEP_MM = 0.2
 # Arc flattening step (mm) — matches the plan-view helper density so
 # long sweeps never bow off their samples.
 ARC_SAMPLE_MM = 0.1
+
+# Candidate-widen slack (mm) for the spatial line probe: capsule distance
+# is buffered (rounded), so shapes at an identical *raw* margin can miss a
+# strict ``nearest`` by a hair. A few microns catches them back; it costs
+# only extra raw-margin arithmetic on a handful of shapes (the linear scan
+# already measured all of them), never a correctness change.
+_LINE_TIE_MM = 0.02
 
 
 @dataclass(frozen=True)
@@ -237,14 +245,189 @@ def _resample(points: Sequence[Tuple[float, float]],
             for i in range(n + 1)]
 
 
+class _SparkIndex:
+    """Spatial index over one net's foreign copper (pads/vias/lines).
+
+    ``_probe_point`` used to scan every foreign shape per centerline
+    sample: ``O(samples × shapes)`` shapely ``distance``/``project``/
+    ``interpolate`` calls — the whole relief sweep's cost (a single big
+    power net spent ~88% of ``propose_shove`` here). An :class:`STRtree`
+    per layer turns each probe into a nearest-lookup, but the margin is
+    ``raw_centerline_distance − own_half − foreign_half``: the nearest
+    shape by *centerline* distance is not always the nearest by *margin*
+    when foreign half-widths differ. So tracks/arcs are indexed by a
+    capsule (``seg.buffer(half)``) — minimising capsule distance is
+    exactly minimising margin — then the reported margin and push vector
+    are recomputed from the *raw* centerline so the numbers are identical
+    to the linear scan. Pads/vias are already filled polygons/discs
+    (uniform ``− own_half``), so their trees index the shapes directly.
+
+    A capsule whose point lies inside reports distance 0; the true (could
+    be negative) margin comes from the raw segment, so overlaps are never
+    under-reported. ``nearest`` raises on an empty tree, so each category
+    is guarded.
+    """
+
+    __slots__ = ("_pads", "_vias", "_lines")
+
+    def __init__(self, pad_polys, via_discs, foreign_lines):
+        self._pads = self._build_poly(pad_polys)
+        self._vias = self._build_poly(via_discs)
+        self._lines = self._build_lines(foreign_lines)
+
+    @staticmethod
+    def _build_poly(by_layer):
+        out = {}
+        for layer, items in (by_layer or {}).items():
+            polys = [p for p, _ in items]
+            nets = [n for _, n in items]
+            if polys:
+                out[layer] = (STRtree(polys), polys, nets)
+        return out
+
+    @staticmethod
+    def _build_lines(by_layer):
+        out = {}
+        for layer, items in (by_layer or {}).items():
+            segs = [seg for seg, _, _, _ in items]
+            halves = [half for _, half, _, _ in items]
+            nets = [n for _, _, n, _ in items]
+            kinds = [k for _, _, _, k in items]
+            caps = [seg.buffer(max(half, 1e-6)) for seg, half in
+                    zip(segs, halves)]
+            if caps:
+                out[layer] = (STRtree(caps), caps, segs, halves, nets, kinds)
+        return out
+
+    def probe(self, pt, layer, own_half):
+        """Return ``(margin, net, kind, near_x, near_y)`` (inf if clean).
+
+        Category priority (pads, then vias, then lines) and first-in-list
+        tie-breaking mirror the linear scan exactly: ``nearest`` can return
+        an arbitrary index among equal-distance shapes, so on a tie the
+        lowest shape index wins (the scan's strict ``<`` keeps the first it
+        saw). Margins are re-derived with the scan's own arithmetic so the
+        ladder's strict ``>``/``<=1e-9`` gates see identical numbers.
+        """
+        best = float("inf")
+        best_net: Optional[str] = None
+        best_kind = ""
+        nx = ny = None
+
+        pads = self._pads.get(layer)
+        if pads is not None:
+            tree, polys, nets = pads
+            try:
+                js = _nearest_indices(tree, pt)
+            except Exception:
+                js = ()
+            for j in js:
+                poly = polys[j]
+                d = float(poly.distance(pt)) - own_half
+                if d < best:
+                    try:
+                        _, near = nearest_points(pt, poly)
+                        nnx, nny = float(near.x), float(near.y)
+                    except Exception:
+                        nnx = nny = None
+                    best, best_net, best_kind = d, nets[j], "pad"
+                    nx, ny = nnx, nny
+
+        if best > 1e-9:
+            vias = self._vias.get(layer)
+            if vias is not None:
+                tree, discs, nets = vias
+                try:
+                    js = _nearest_indices(tree, pt)
+                except Exception:
+                    js = ()
+                for j in js:
+                    disc = discs[j]
+                    d = float(disc.distance(pt)) - own_half
+                    if d < best:
+                        try:
+                            _, near = nearest_points(pt, disc)
+                            nnx, nny = float(near.x), float(near.y)
+                        except Exception:
+                            nnx = nny = None
+                        best, best_net, best_kind = d, nets[j], "via"
+                        nx, ny = nnx, nny
+
+        if best > 1e-9:
+            lines = self._lines.get(layer)
+            if lines is not None:
+                tree, caps, segs, halves, nets, kinds = lines
+                # Candidate selection must not rely on exact capsule
+                # distance: ``seg.buffer(half)`` rounds, so two rails at
+                # an identical *raw* margin (the common symmetric squeeze)
+                # can differ in capsule distance in the last bits and one
+                # drops out of ``nearest`` — flipping the push vector.
+                # Seed from ``nearest``, then widen the search with a box
+                # around that distance so every shape the raw margin could
+                # tie is a candidate. Margins are then re-derived exactly
+                # as the linear scan measures them (project→interpolate→
+                # distance − own − half) and the strict ``<`` over ascending
+                # index reproduces the scan's first-in-list tie break.
+                js: List[int] = list(_nearest_indices(tree, pt))
+                if js:
+                    base = min(float(caps[j].distance(pt)) for j in js)
+                    try:
+                        box = pt.buffer(base + _LINE_TIE_MM)
+                        wider = sorted(int(k) for k in tree.query(box))
+                        if wider:
+                            js = wider
+                    except Exception:
+                        pass
+                for j in sorted(set(int(k) for k in js)):
+                    seg = segs[j]
+                    try:
+                        proj = seg.interpolate(seg.project(pt))
+                        d = (float(pt.distance(proj)) - own_half
+                             - float(halves[j]))
+                    except Exception:
+                        continue
+                    if d < best:
+                        best, best_net, best_kind = d, nets[j], kinds[j]
+                        nx, ny = float(proj.x), float(proj.y)
+
+        return best, best_net, best_kind, nx, ny
+
+
+def _nearest_indices(tree, pt):
+    """Indices of ``tree`` geometries nearest to ``pt``, ascending.
+
+    Prefer ``query(predicate='nearest')`` (returns the full tie set) so the
+    caller can apply the linear scan's first-in-list-order break; fall back
+    to ``nearest`` (single winner) when unavailable or empty.
+    """
+    try:
+        js = tree.query(pt, predicate="nearest")
+        js = sorted(int(j) for j in js)
+        if js:
+            return js
+    except Exception:
+        pass
+    j = tree.nearest(pt)
+    if j is None:
+        return ()
+    if isinstance(j, (list, tuple)):
+        return sorted(int(k) for k in j)
+    return (int(j),)
+
+
 def _probe_point(x: float, y: float, layer: str, own_half: float,
-               pad_polys, via_discs, foreign_lines) -> tuple:
+               pad_polys, via_discs, foreign_lines, index=None) -> tuple:
     """Closest foreign approach of one centerline point.
 
     Returns ``(margin_mm, nearest_net, nearest_kind, push_ux, push_uy)``;
     margin is ``inf`` when nothing foreign shares the layer. Push is the
     unit vector away from the nearest foreign copper (zero when clean
     or touching exactly).
+
+    When ``index`` (a :class:`_SparkIndex` built once per net per call)
+    is supplied, the nearest-foreign lookup is a spatial query instead of
+    a scan over every shape — identical margins and push vectors, far
+    cheaper on big boards. The linear scan below stays for one-off probes.
     """
     best = float("inf")
     best_net: Optional[str] = None
@@ -252,6 +435,17 @@ def _probe_point(x: float, y: float, layer: str, own_half: float,
     best_nx: Optional[float] = None
     best_ny: Optional[float] = None
     pt = Point(x, y)
+
+    if index is not None:
+        best, best_net, best_kind, best_nx, best_ny = index.probe(
+            pt, layer, own_half)
+        ux = uy = 0.0
+        if best != float("inf") and best_nx is not None:
+            dx, dy = x - best_nx, y - best_ny
+            n = math.hypot(dx, dy)
+            if n > 1e-9:
+                ux, uy = dx / n, dy / n
+        return best, best_net, best_kind if best != float("inf") else "", ux, uy
 
     def _note(candidate: float, nx: Optional[float],
               ny: Optional[float], net, kind) -> None:
@@ -320,6 +514,14 @@ def _probe_shapes(model, net_name: str):
     return _foreign_shapes(model, net_name)
 
 
+def _spark_index(pad_polys, via_discs, foreign_lines) -> "_SparkIndex":
+    """Spatial index over foreign-shape tables (see :class:`_SparkIndex`)."""
+    try:
+        return _SparkIndex(pad_polys, via_discs, foreign_lines)
+    except Exception:
+        return None  # STRtree/geometry hiccup: fall back to the linear scan
+
+
 
 
 def measure_spark(model, net_name: str,
@@ -335,16 +537,24 @@ def measure_spark(model, net_name: str,
     against, worst deficit, and the neighbor set — everything a
     future single-net shove would need to rank and taper a move,
     without moving anything yet.
+
+    The foreign shapes are turned into one spatial index (:class:`_SparkIndex`)
+    reused across every sample, so a big net costs ``O(samples × log shapes)``
+    instead of ``O(samples × shapes)`` shapely calls — the relief sweep's
+    former whole-runtime cost. Margins/ties/push vectors are byte-identical
+    to the linear scan (see :meth:`_SparkIndex.probe`).
     """
     runs = spark_path(model, net_name)
     pad_polys, via_discs, foreign_lines = _foreign_shapes(model, net_name)
+    index = _spark_index(pad_polys, via_discs, foreign_lines)
     samples: List[SparkSample] = []
     for run in runs:
         own_half = float(run["width_mm"]) / 2.0
         layer = run["layer"]
         for x, y in _resample(run["points"], step_mm):
             best, best_net, best_kind, ux, uy = _probe_point(
-                x, y, layer, own_half, pad_polys, via_discs, foreign_lines)
+                x, y, layer, own_half, pad_polys, via_discs, foreign_lines,
+                index=index)
             samples.append(SparkSample(x, y, layer, own_half, best,
                                        best_net, best_kind, ux, uy))
 

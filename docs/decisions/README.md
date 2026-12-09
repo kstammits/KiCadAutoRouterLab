@@ -31,6 +31,7 @@ line, so nothing in the repo records that Karl accepted it.
 | 0023 | Relief-shove refits its tent through the pipeline's biarc fitter, never a bespoke fit. | unratified | **none named** |
 | 0024 | Relief is a terminal shaping stage inside `run_product_flow`, tree-level, running last. Tree is the writeback truth. | unratified | `tests/test_flow.py` |
 | 0025 | Smooth the relief fan on the already-vetted centerline; never by relaxing the clearance relief bought. | unratified | **none named** |
+| 0026 | Redundant-loop trim is tree-level, island-gated, signal-only, after relief; arcs are anchors, short stubs kept. | unratified | `tests/test_flow.py` |
 
 Maintenance rules for this series:
 

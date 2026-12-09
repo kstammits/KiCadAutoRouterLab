@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 from kicad_autorouter.board_model import ArcTrack, Point, Track, Via
+from kicad_autorouter.routing import shove_measure as _sm
 from kicad_autorouter.routing.shove_measure import (
     measure_spark,
     order_by_pressure,
@@ -81,4 +82,69 @@ def test_order_by_pressure_worst_first():
         {"net": "C", "min_margin_mm": float("inf"), "pressure_len_mm": 0.0, "sharps": 0},
     ]
     assert order_by_pressure(reports) == ["B", "A", "C"]
+
+
+def _symmetric_squeeze():
+    """N1 exactly midway between equal N2/N3 rails: a true margin tie.
+
+    The nearest shape is ambiguous by design — the linear scan breaks it
+    by list order (N2 wins). The spatial index must agree, or the relief
+    push vector flips and the tent moves the wrong way.
+    """
+    model = make_board([make_fp("U1", "uuid-u1", 50.0, nets=("N1",))])
+    tracks = [
+        Track(start=Point(-5.0, 0.0), end=Point(5.0, 0.0),
+              width_mm=0.25, layer="F.Cu", net_name="N1"),
+        Track(start=Point(-5.0, 0.45), end=Point(5.0, 0.45),
+              width_mm=0.25, layer="F.Cu", net_name="N2"),
+        Track(start=Point(-5.0, -0.45), end=Point(5.0, -0.45),
+              width_mm=0.25, layer="F.Cu", net_name="N3"),
+    ]
+    return replace(model, tracks=tuple(tracks))
+
+
+def _boards_for_parity():
+    from tests.test_shove_propose import (
+        _board_asymmetric_rails, _board_vbend, _board_with_gap)
+    return [
+        _board_with_gap(0.3), _board_with_gap(0.3, third_rail=True),
+        _board_asymmetric_rails(), _board_vbend(), _symmetric_squeeze(),
+    ]
+
+
+def _full_report(model, net):
+    rep = measure_spark(model, net, clearance_mm=0.5)
+    return {
+        "min": rep["min_margin_mm"], "pressured": rep["n_pressured"],
+        "neighbors": rep["neighbors"],
+        "worst": rep["worst_deficit_mm"],
+        "samples": [(round(s.margin_mm, 9), s.nearest_net, s.nearest_kind,
+                     round(s.push_ux, 9), round(s.push_uy, 9))
+                    for s in rep["samples"]],
+    }
+
+
+def test_spatial_index_matches_linear_scan_exactly():
+    # The index is a performance rewrite: every sample margin, net, kind
+    # and push vector must be byte-identical to the linear scan it
+    # replaced — including exact ties, which must break first-in-list.
+    real = _sm._spark_index
+    try:
+        for model in _boards_for_parity():
+            indexed = _full_report(model, "N1")
+            _sm._spark_index = lambda *a, **k: None  # force linear
+            linear = _full_report(model, "N1")
+            _sm._spark_index = real
+            assert indexed == linear
+    finally:
+        _sm._spark_index = real
+
+
+def test_index_breaks_margin_tie_first_in_list():
+    # Symmetric squeeze: N1 is equidistant to N2 (listed first) and N3.
+    # Both the index and the scan must report N2, not an arbitrary winner.
+    model = _symmetric_squeeze()
+    rep = measure_spark(model, "N1", clearance_mm=0.5)
+    near = {s.nearest_net for s in rep["samples"] if s.nearest_net}
+    assert near == {"N2"}
 

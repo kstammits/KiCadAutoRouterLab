@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kicad_autorouter.board_model import board_model  # noqa: E402
+from kicad_autorouter.routing.flow import shove_relax_board  # noqa: E402
+from kicad_autorouter.routing.pipeline import RoutingParams  # noqa: E402
 from kicad_autorouter.routing.shove_measure import (  # noqa: E402
     measure_spark,
     order_by_pressure,
@@ -258,6 +260,169 @@ def proposal_pair_html(model, rows, title, subtitle, clearance_mm):
     return "\n".join(parts)
 
 
+def build_trajectory_rows(board_path, nets, clearance_mm, passes, scope):
+    """Smoothing trajectories: one real shove run, per-sweep snapshots.
+
+    Runs ``shove_relax_board`` (the same code the server ships) with
+    ``record_sweeps`` and returns ``(model, rows, quiet)``: rows are
+    ``("traj", net, {"cols": [(board, caption)], "stats": {...}})``
+    with one column per completed sweep, quiet nets listed separately.
+    Nothing is written — the filed board stays untouched.
+    """
+    tree = parse_file(board_path)
+    model = board_model(tree)
+    try:
+        _, info = shove_relax_board(
+            tree, RoutingParams(), list(nets),
+            passes=passes, pressure_mm=clearance_mm, scope=scope,
+            record_sweeps=True)
+    except Exception as exc:  # noqa: BLE001 — scan must not stop
+        print("  trajectory run failed: %s" % exc, flush=True)
+        return model, [], list(nets), {n: "run failed" for n in nets}
+    report = info.get("shove_report", {}) or {}
+    trees = info.get("sweep_trees", []) or []
+    nets_trail = report.get("nets", {}) or {}
+    boards = [model] + list(trees)
+    rows, quiet = [], []
+    for net in nets:
+        trail = (nets_trail.get(net, {}) or {}).get("sweeps", []) or []
+        if not trail:
+            quiet.append(net)
+            continue
+        by_sweep = {}
+        for t in trail:
+            by_sweep.setdefault(int(t.get("sweep", 0)), []).append(t)
+        # Captions reuse the proposal trail (same machinery as the
+        # header and the single-proposal gallery) so every number on
+        # the page agrees; the dots are re-measured per column and
+        # fade independently as the copper relaxes.
+        cols = []
+        prev_margin = trail[0].get("margin_before_mm") or 0.0
+        prev_kink = trail[0].get("kink_before_deg") or 0.0
+        for i, board in enumerate(boards):
+            if i == 0:
+                cap_core = "filed"
+                margin, kink = prev_margin, prev_kink
+            else:
+                steps = by_sweep.get(i - 1, [])
+                if steps:
+                    last = steps[-1]
+                    margin = last.get("margin_after_mm") or 0.0
+                    kink = last.get("kink_after_deg") or 0.0
+                    prev_margin, prev_kink = margin, kink
+                    moves = max(int(s.get("runs_combined", 1) or 1)
+                                for s in steps)
+                    cap_core = ("sweep %d: step %smm%s" %
+                                (i - 1, "+".join(
+                                    "%.2f" % float(s.get("step_mm", 0.0)
+                                                   or 0.0)
+                                    for s in steps),
+                                 " ×%d moves" % moves if moves > 1 else ""))
+                else:
+                    margin, kink = prev_margin, prev_kink
+                    cap_core = "sweep %d: quiet" % (i - 1)
+            try:
+                rep = measure_spark(board, net,
+                                    clearance_mm=clearance_mm)
+                hits = [(s.x_mm, s.y_mm) for s in rep["samples"]
+                        if s.margin_mm < clearance_mm]
+            except Exception:  # noqa: BLE001 — one column never stops the row
+                hits = []
+            cap = ("%s · margin %.2fmm · kink %.0f°"
+                   % (cap_core, margin, kink))
+            cols.append((board, cap, hits))
+        wire = sum(float(t.get("wire_delta_mm", 0.0) or 0.0)
+                   for t in trail)
+        first, last = trail[0], trail[-1]
+        rows.append(("traj", net, {
+            "cols": cols,
+            "margin_before": first.get("margin_before_mm"),
+            "margin_after": last.get("margin_after_mm"),
+            "kink_before": first.get("kink_before_deg"),
+            "kink_after": last.get("kink_after_deg"),
+            "wire_delta": wire,
+            "steps": [t.get("step_mm") for t in trail],
+        }))
+    # Per-net skip reasons (the trajectory's "why didn't it move"):
+    # report passes record adopted + skipped per sweep; the last
+    # reason per net is what the reviewer needs.
+    skipped = {}
+    for p in (info.get("shove_report", {}) or {}).get("passes", []):
+        sk = p.get("skipped", {})
+        tag = "sweep %s" % p.get("sweep", "?")
+        if isinstance(sk, dict):
+            for net, reason in sk.items():
+                skipped[net] = "%s (%s)" % (reason, tag)
+        elif isinstance(sk, (list, tuple)):
+            for net in sk:
+                skipped.setdefault(net, "nothing pressured (%s)" % tag)
+    return model, rows, quiet, skipped
+
+
+def trajectory_html(model, rows, quiet, skipped, title, subtitle,
+                    clearance_mm, passes):
+    """One page: per moved net, a column per sweep (filed -> final).
+
+    Shared crop per row so the smoothing reads left-to-right; each
+    column captions its sweep step, re-measured margin, and kink.
+    All copper is scratch geometry (never written); titles say so.
+    Quiet nets list their last skip reason — the trajectory's
+    "why didn't it move".
+    """
+    bg = render_board_svg(model)
+    parts = ['<html><head><meta charset="utf-8"><title>%s</title></head>'
+             '<body style="background:#0d1118;color:#ddd;font-family:sans-serif;max-width:1240px">'
+             '<h1>%s</h1><p>%s</p>' % (html.escape(title), html.escape(title), subtitle)]
+    parts.append(_master_svg(bg, "gal-traj"))
+    if quiet:
+        why = "; ".join("%s — %s" % (n, skipped.get(n, "no adoption"))
+                        for n in quiet)
+        parts.append("<p>quiet (no adoption in %d passes): %s</p>"
+                     % (passes, html.escape(why)))
+    disp_w = 300
+
+    def _size(w, h):
+        return int(min(640, max(140, disp_w * h / max(w, 1e-6))))
+
+    for kind, net, payload in rows:
+        assert kind == "traj"
+        cols = payload["cols"]
+        steps = "+".join("%.2f" % float(s or 0.0)
+                         for s in payload["steps"])
+        cap = ("margin %.2f-&gt;%.2fmm · wire %+.2fmm · "
+               "kink %.0f-&gt;%.0f° · steps [%s] · "
+               "vetted trajectory, NOT WRITTEN" % (
+                   payload["margin_before"] or 0.0,
+                   payload["margin_after"] or 0.0,
+                   payload["wire_delta"],
+                   payload["kink_before"] or 0.0,
+                   payload["kink_after"] or 0.0, steps))
+        parts.append("<h2>%s — %s</h2>" % (html.escape(net), cap))
+        crop_pts = []
+        col_items = []
+        for board, col_cap, hits in cols:
+            items = _net_items(board, net)
+            dots = _hits_svg(hits, tuple(hits[0]) if hits else None)
+            col_items.append((items + [(("hit",), dots, [])], col_cap))
+            for _, _, pts in items:
+                crop_pts.extend(pts)
+            crop_pts.extend(hits)
+        if not crop_pts:
+            continue
+        vb, w, h = _vb(crop_pts, 3.0)
+        parts.append('<div style="display:flex;gap:8px;flex-wrap:wrap">')
+        for items, col_cap in col_items:
+            parts.append("<div>%s<br>%s</div>"
+                         % (html.escape(col_cap),
+                            _panel_svg("gal-traj", items,
+                                       vb, disp_w, _size(w, h))))
+        parts.append("</div>")
+        print("  %s: %s" % (net, cap.replace("&gt;", ">")),
+              flush=True)
+    parts.append("</body></html>")
+    return "\n".join(parts)
+
+
 def hits_pair_html(model, rows, title, subtitle, clearance_mm):
     """One page: per row, hits left vs neighbor context right."""
     bg = render_board_svg(model)
@@ -318,8 +483,25 @@ def _top_n_nets(model, clearance_mm, top_n):
     return order, {r["net"]: r for r in reps}
 
 
-def _render_one(board_path, nets, clearance_mm, proposal, out_path):
+def _render_one(board_path, nets, clearance_mm, proposal, out_path,
+                trajectory=False, passes=4, scope="all"):
     """Render one instance page; return the row summary list."""
+    if trajectory:
+        model, rows, quiet, skipped = build_trajectory_rows(
+            board_path, nets, clearance_mm, passes, scope)
+        subtitle = ("one real shove run (%d passes, scope %s) on filed "
+                    "DRC-clean copper — columns read filed -&gt; final, "
+                    "re-measured per sweep (scratch geometry, NOT WRITTEN). "
+                    "Red dots are still-tight samples; quiet nets name "
+                    "their last skip reason." % (passes, scope))
+        page = trajectory_html(model, rows, quiet, skipped,
+                               "shove smoothing trajectories",
+                               subtitle, clearance_mm, passes)
+        Path(out_path).write_text(page)
+        print("wrote %s (%d bytes, %d rows, %d quiet)"
+              % (out_path, len(page), len(rows), len(quiet)), flush=True)
+        return [("traj", net, payload) for _, net, payload in rows] + \
+            [("quiet", net, skipped.get(net, "")) for net in quiet]
     model = board_model(parse_file(board_path))
     if proposal:
         rows = build_proposal_rows(model, nets, clearance_mm)
@@ -349,7 +531,19 @@ def _write_index(outdir, entries, clearance_mm):
              '<th>force relieved</th><th>worst skip</th></tr>'
              % (len(entries), clearance_mm)]
     for stem, rows, kind in entries:
-        if kind == "proposal":
+        if kind == "trajectory":
+            moved = [r for r in rows if r[0] == "traj"]
+            quiet_reasons = [r[2] for r in rows
+                             if r[0] == "quiet" and r[2]]
+            quiet_n = sum(1 for r in rows if r[0] == "quiet")
+            wire = sum(r[2].get("wire_delta", 0.0) or 0.0
+                       for r in moved)
+            worst = (quiet_reasons[0][:64] if quiet_reasons else "-")
+            parts.append("<tr><td><a href='%s.html'>%s</a></td><td>%d moved / %d quiet</td>"
+                         "<td>%+.2fmm wire</td><td>%s</td></tr>"
+                         % (stem, html.escape(stem), len(moved), quiet_n,
+                            wire, html.escape(worst)))
+        elif kind == "proposal":
             adopted = [(r[2]["margin_before_mm"], r[2]["margin_after_mm"])
                        for r in rows if r[0] == "proposal"]
             force = sum(r[2].get("force_before", 0.0)
@@ -388,6 +582,14 @@ def main():
                          "(one page each + index)")
     ap.add_argument("--outdir", default="/tmp/shove_batch",
                     help="batch output directory")
+    ap.add_argument("--trajectory", action="store_true",
+                    help="one real shove run per board with per-sweep "
+                         "columns (smoothing trajectory, NOT WRITTEN)")
+    ap.add_argument("--passes", type=int, default=4,
+                    help="sweeps for --trajectory (1-4)")
+    ap.add_argument("--scope", default="all",
+                    help="shove scope for --trajectory "
+                         "(selected/signal/power/all)")
     args = ap.parse_args()
 
     if args.batch:
@@ -403,9 +605,12 @@ def main():
                 order, _ = _top_n_nets(model, args.clearance_mm, args.top_n)
                 nets = list(order)
             rows = _render_one(board_path, nets, args.clearance_mm,
-                               args.proposal, str(outdir / (stem + ".html")))
+                               args.proposal, str(outdir / (stem + ".html")),
+                               trajectory=args.trajectory,
+                               passes=args.passes, scope=args.scope)
             entries.append((stem, rows,
-                            "proposal" if args.proposal else "hits"))
+                            "trajectory" if args.trajectory
+                            else ("proposal" if args.proposal else "hits")))
         _write_index(outdir, entries, args.clearance_mm)
         return
 
@@ -416,7 +621,9 @@ def main():
         order, _ = _top_n_nets(model, args.clearance_mm, args.top_n)
         nets = list(order)
     rows = _render_one(args.board, nets, args.clearance_mm,
-                       args.proposal, args.out)
+                       args.proposal, args.out,
+                       trajectory=args.trajectory,
+                       passes=args.passes, scope=args.scope)
 
 
 if __name__ == "__main__":
