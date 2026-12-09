@@ -80,3 +80,19 @@ browser workflow UI.
 - DCCF overlap audit baselines pre-existing squeezes; new or materially
   worsened >1 mm² overlaps fail. Magnet boards scatter inside the outline.
   Physics constants live in `si_force_laws.md` / code comments.
+
+## Invariants
+
+One line each, from `docs/decisions/`. These are the rules; the ADR files are
+archive — read the index there, open a file only when you touch that area.
+
+- The board tree is the shipped truth; in-memory route objects are not copper. (0001)
+- Measure emitted copper from `Track`/`Arc` objects, never in-memory fields. (0016)
+- Shaping commits only audit-clean copper; gates never relax to make a step fit. (0003, 0022)
+- Stage order is polish → lift → trim; relief is the terminal stage, tree-level, last. (0008, 0024)
+- THT terminals are layer-agnostic; attachment pins are same-layer only. (0002, 0014)
+- Net order comes from the caller; the engine never hard-codes power → ground → signal. (0012)
+- Unjam is a hop inside the dynamics loop, never a post-pass teleport. (0018)
+- Shared types live in leaf modules (`routing/result.py`, `board_model/copper.py`); no import cycles. (0019, pinned by `tests/test_layering.py`)
+- Relief refits through the pipeline's biarc fitter and smooths on the vetted centerline. (0023, 0025)
+- New ADRs: `Status: proposed` until Karl's line. `Date:`, `Implements:`, `Pinned by:` are mandatory.
