@@ -38,6 +38,11 @@ browser workflow UI.
 - JS syntax: `./scripts/check_js.sh` (`node --check` all `ui/app-*.js`).
 - Markers: `behavioral structural unit params physics cli server regression minimal dccf tube111 needs_cli slow`.
 - Cleanup: `scripts/clean.sh [--all]` (gitignored scratch only).
+- Background long board runs (tube111 ≈ 6 min/seed): put the seed loop in a
+  `.sh` under `/tmp` that logs per-run and `touch`es a `DONE` marker, and
+  launch it **detached** — `subprocess.Popen([...], start_new_session=True)`
+  (macOS has no `setsid`; plain `nohup … &` still dies when the tool tears
+  down its session). Poll `run_all.log`/`DONE`, don't block the turn.
 - Test bar: a `behavioral` mark asserts on shipped/product outcomes
   (copper, audits, legality, responses) — never on helper return values,
   tables, margins, or formatting. Helper coverage belongs in `structural`
