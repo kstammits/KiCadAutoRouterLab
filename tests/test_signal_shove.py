@@ -17,12 +17,17 @@ import pytest
 pytestmark = pytest.mark.behavioral
 from kicad_autorouter.board_model import NetConnection, board_model
 from kicad_autorouter.routing.pipeline import route_nets
+from kicad_autorouter.routing.pipeline import RoutingParams
 from kicad_autorouter.routing.retry import route_with_retry
 from kicad_autorouter.routing.router import RoutingCancelled
 from kicad_autorouter.routing.shove import (
     retry_failed_with_signal_shove,
     signal_blockers_for_net,
     victim_net_components,
+)
+from kicad_autorouter.routing.shove_reconnect import (
+    relief_solo_budget,
+    retry_failed_with_shove,
 )
 
 from .helpers import make_fp
@@ -232,3 +237,32 @@ class TestSignalShove:
         assert result.nets_routed == 1
         assert info["shove_reports"]["S"].routed is True
         assert info["signal_shove_reports"] == {}
+
+
+@pytest.mark.structural
+def test_relief_solo_budget_semantics():
+    """Relief inherits the net's cap (0) and is never uncapped (0 net -> 4M);
+    an explicit relief value caps to min(net cap, relief)."""
+    assert relief_solo_budget(RoutingParams(max_expansions_per_net=4_000_000)) \
+        == 4_000_000
+    assert relief_solo_budget(RoutingParams(max_expansions_per_net=0)) == 4_000_000
+    assert relief_solo_budget(RoutingParams(
+        max_expansions_per_net=4_000_000, relief_expansions_per_net=1_500_000)) \
+        == 1_500_000
+    assert relief_solo_budget(RoutingParams(
+        max_expansions_per_net=200_000, relief_expansions_per_net=1_500_000)) \
+        == 200_000
+
+
+def test_relief_inherits_net_budget_not_a_token_cap():
+    """Relief reroute runs at the net's own expansion allowance. A GND-sealed
+    S on a net cap of 1 spends relief at 1 (the net cap) and reports the net
+    cap in its failure — a token 500k cap would have routed it. Board intact."""
+    model, tree = _wall_board()
+    params = _params(max_expansions_per_net=1)
+    model2, tree2, reports = retry_failed_with_shove(
+        model, tree, ["S"], set(), params)
+    rep = reports["S"]
+    assert not rep.routed
+    assert "max_expansions_per_net=1" in rep.reason
+    assert model2 is model and tree2 is tree  # rollback: board untouched

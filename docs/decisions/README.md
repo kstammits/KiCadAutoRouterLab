@@ -34,6 +34,7 @@ line, so nothing in the repo records that Karl accepted it.
 | 0026 | Redundant-loop trim is tree-level, island-gated, signal-only, after relief; arcs are anchors, short stubs kept. | unratified | `tests/test_flow.py` |
 | 0027 | Connectivity uses real copper contact (µm epsilon, float-noise only); shorts stay conservative. Floating signal stubs are pruned last, island-gated. | unratified | `tests/test_copper_integrity.py` |
 | 0028 | THT terminals are driven to pad center; relief refits collapse per-chain and only protect relief the chords actually achieved. | unratified | `tests/test_copper_integrity.py` |
+| 0029 | Congestion relief inherits the net's expansion budget (never uncapped); the fine grid is the only judge of copper — no coarsening on any commit path. | accepted | `tests/test_signal_shove.py` |
 
 Maintenance rules for this series:
 

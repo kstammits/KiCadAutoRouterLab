@@ -35,6 +35,21 @@ DEFAULT_EDGE_CLEARANCE_MM = 0.5
 MIN_SPLIT_MM = 0.05
 
 
+def relief_solo_budget(params) -> int:
+    """Expansion cap for a congestion-relief solo reroute.
+
+    ``relief_expansions_per_net`` (0 = inherit the net's own cap) bounds the
+    reroute. Inheriting lets a net whose corridor opened under eviction finish
+    a real search; a fixed tiny cap strands it. Relief never runs uncapped: a 0
+    net cap with 0 relief falls back to 4M.
+    """
+    net_cap = int(getattr(params, "max_expansions_per_net", 0) or 0)
+    relief = int(getattr(params, "relief_expansions_per_net", 0) or 0)
+    if relief <= 0:
+        relief = net_cap if net_cap > 0 else 4_000_000
+    return min(relief, net_cap) if net_cap > 0 else relief
+
+
 
 
 def _on_box_edge(x: float, y: float, boxes, eps: float = 1e-6) -> bool:
@@ -528,14 +543,13 @@ def retry_failed_with_shove(
 
     if clearance_mm is None:
         clearance_mm = float(getattr(params, "clearance_mm", 0.2))
-    # Shove opens local room: a net that still needs a huge search
-    # after eviction is not GND-walled, so fail fast instead of
-    # re-burning a full net budget per failed net. A 0 cap means
-    # uncapped upstream; cap that case too.
-    cap = int(getattr(params, "max_expansions_per_net", 0) or 0)
-    params = _replace_params(params,
-                             max_expansions_per_net=min(cap, 500_000)
-                             if cap > 0 else 500_000)
+    # Relief budget for the solo reroute. A net whose corridor opens under
+    # eviction needs a real search, not a token cap; a 500k cap strands such
+    # nets (tube111 +12V: relief evicts the region wall, then dies at 500k).
+    # relief=0 inherits the net's own cap (0 net cap -> 4M safety so relief is
+    # never uncapped); relief>0 caps to min(net cap, relief).
+    budget = relief_solo_budget(params)
+    params = _replace_params(params, max_expansions_per_net=budget)
     base_gnd = gnd_pad_components(model)
     reports: Dict[str, ShoveReport] = {}
     routed_here: Set[str] = set()
@@ -630,12 +644,11 @@ def retry_failed_with_signal_shove(
 
     if clearance_mm is None:
         clearance_mm = float(getattr(params, "clearance_mm", 0.2))
-    # Same fail-fast solo cap as GND shove: a net that still needs a
-    # huge search after eviction is not box-walled.
-    cap = int(getattr(params, "max_expansions_per_net", 0) or 0)
-    params = _replace_params(params,
-                             max_expansions_per_net=min(cap, 500_000)
-                             if cap > 0 else 500_000)
+    # Relief budget: same policy as the GND shove. A congestion-walled net
+    # whose corridor opens under eviction needs a real reroute search; a tiny
+    # cap strands it. relief=0 inherits the net's cap (0 -> 4M safety).
+    budget = relief_solo_budget(params)
+    params = _replace_params(params, max_expansions_per_net=budget)
     base_gnd = gnd_pad_components(model)
     reports: Dict[str, ShoveReport] = {}
     routed_here: Set[str] = set()

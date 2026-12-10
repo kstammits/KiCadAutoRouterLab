@@ -34,6 +34,11 @@ class SearchCfg:
     # batch: 1.3M total).
     max_attempts_per_net: int = 5  # Retry attempts per net (advance-gated: no-progress
     # retries fail fast, so idle extra attempts cost nothing)
+    relief_expansions_per_net: int = 0  # A* budget for a congestion-relief shove (evict
+    # box blockers, reroute the failed net solo). 0 = inherit the net's own
+    # max_expansions_per_net, so relief gets a fair search instead of a tiny cap that
+    # strands a net whose corridor opened under eviction. A >0 value caps relief to
+    # min(net cap, this); relief never runs uncapped (0 net cap falls back to 4M).
     window_margin_cells: int = 32  # Initial A* bbox dilation around a pair (cells)
     window_growth: float = 2.0  # Search-window expansion factor per retry
     window_retries: int = 3  # Window attempts per pair (last = full board)

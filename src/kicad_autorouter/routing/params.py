@@ -237,6 +237,14 @@ class RoutingParams:
         self.search.max_attempts_per_net = value
 
     @property
+    def relief_expansions_per_net(self) -> int:
+        return self.search.relief_expansions_per_net
+
+    @relief_expansions_per_net.setter
+    def relief_expansions_per_net(self, value: int) -> None:
+        self.search.relief_expansions_per_net = value
+
+    @property
     def window_margin_cells(self) -> int:
         return self.search.window_margin_cells
 
@@ -328,6 +336,7 @@ class RoutingParams:
             "via_drill_mm": self.via_drill_mm,
             "via_clearance_extra_mm": self.via_clearance_extra_mm,
             "max_attempts_per_net": self.max_attempts_per_net,
+            "relief_expansions_per_net": self.relief_expansions_per_net,
             "run_drc": self.run_drc,
             "debug": self.debug,
             "net_widths": dict(self.net_widths),
@@ -395,7 +404,7 @@ class RoutingParams:
             "track_width_mm", "power_width_mm", "clearance_mm", "via_size_mm",
             "via_drill_mm", "via_clearance_extra_mm", "max_attempts_per_net", "run_drc", "debug",
             "net_widths", "heuristic_weight", "max_expansions",
-            "max_expansions_per_net", "max_terminals_per_net",
+            "max_expansions_per_net", "max_terminals_per_net", "relief_expansions_per_net",
             "piecemeal_chunk_terminals",
             "stitch_gnd_vias", "strip_gnd_blockers", "stitch_vias_max", "stitch_bridges_max",
             "stitch_bridge_max_mm", "stitch_bridge_width_mm", "stitch_min_island_mm2", "pour_severance_weight", "fanout_margin_mm", "congestion_weight", "route_order",
@@ -478,6 +487,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         raise ValueError("grid_resolution_mm must be a positive finite number")
     for name in (
         "max_attempts_per_net", "max_expansions", "max_expansions_per_net", "max_terminals_per_net",
+        "relief_expansions_per_net",
         "piecemeal_chunk_terminals", "stitch_vias_max",
         "stitch_bridges_max", "fanout_plane_vias_max", "window_margin_cells", "window_retries",
         "refine_seeds", "refine_seed",

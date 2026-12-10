@@ -30,7 +30,8 @@ WIRE_KEYS = {
     "pour_severance_weight", "power_width_mm",
     "refill_zones",
     "refine_seed", "refine_seeds", "reflow_max_nets", "reflow_mean_eps",
-    "reflow_mean_hold", "reflow_wire_tolerance", "retry_stages", "route_order",
+    "reflow_mean_hold", "reflow_wire_tolerance", "relief_expansions_per_net",
+    "retry_stages", "route_order",
     "run_drc", "shove_passes", "shove_pressure_mm", "shove_relief", "smooth_effort",
     "stitch_bridge_max_mm", "stitch_bridge_width_mm", "stitch_bridges_max",
     "stitch_gnd_vias", "stitch_min_island_mm2", "stitch_vias_max",
@@ -74,7 +75,8 @@ def test_grouped_configs_own_their_keys():
     search_keys = {f.name for f in dataclasses.fields(SearchCfg)}
     smoothing_keys = {f.name for f in dataclasses.fields(SmoothingCfg)}
     assert search_keys == {"heuristic_weight", "max_expansions", "max_expansions_per_net",
-                           "max_attempts_per_net", "window_margin_cells", "window_growth",
+                           "max_attempts_per_net", "relief_expansions_per_net",
+                           "window_margin_cells", "window_growth",
                            "window_retries"}
     assert smoothing_keys == {"arc_fillets", "arc_max_radius_mm", "arc_min_leg_mm",
                               "arc_sample_mm", "arc_keep_min_radius_mm", "pad_entry_relax",
