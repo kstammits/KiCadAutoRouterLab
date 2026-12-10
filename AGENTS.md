@@ -101,4 +101,7 @@ archive — read the index there, open a file only when you touch that area.
 - Unjam is a hop inside the dynamics loop, never a post-pass teleport. (0018)
 - Shared types live in leaf modules (`routing/result.py`, `board_model/copper.py`); no import cycles. (0019, pinned by `tests/test_layering.py`)
 - Relief refits through the pipeline's biarc fitter and smooths on the vetted centerline. (0023, 0025)
+- Connectivity joins copper on real contact (float-noise epsilon); shorts keep the conservative
+  10 µm buffer, and every adopt/commit path shares the connectivity predicate. A floating
+  signal stub (short track touching no own pad/via) is pruned last, island-gated. (0027)
 - New ADRs: `Status: proposed` until Karl's line. `Date:`, `Implements:`, `Pinned by:` are mandatory.

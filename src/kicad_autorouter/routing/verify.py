@@ -20,10 +20,20 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
-# Touch epsilon shared by the tree audits: copper within this distance
-# counts as joined/touching. One constant so connectivity and shorts
-# can never disagree about what "touch" means.
+# Touch epsilon for the SHORTS rule: foreign copper within this distance
+# counts as shorting. Conservative (over-reports) — a hairline near-touch
+# is treated as a short so it is never shipped.
 _TOUCH_EPS_MM = 0.01
+
+# Connectivity epsilon, deliberately *far* tighter than the shorts
+# epsilon. Copper is "joined" only when the width-buffered shapes actually
+# overlap or touch (a float-noise tolerance). Using the loose shorts
+# epsilon here would bridge a real air gap: a smoothed arc whose flank
+# grazes a pad a few microns short (a 7.7 um gap on a 4 mm-jitter board)
+# reported as one connected island and shipped visibly unconnected. The
+# width buffer already forgives up to a trace width, so no extra slack is
+# needed for genuine joints; only true gaps get split, matching KiCad.
+_CONTACT_EPS_MM = 1e-6
 
 # Per-mask spatial-index cache. The hard-exclusion mask is stable across
 # every chunk/retry of a net's region group, but ``fitted_pieces_violate``
@@ -1489,7 +1499,7 @@ def net_copper_islands(model, net_name, extra_connectors=()) -> list:
     if n == 0:
         return [[]]
     try:
-        grown = [g.buffer(_TOUCH_EPS_MM) for g in geoms]
+        grown = [g.buffer(_CONTACT_EPS_MM) for g in geoms]
     except Exception:
         return [members]
     parent = list(range(n))

@@ -32,6 +32,7 @@ line, so nothing in the repo records that Karl accepted it.
 | 0024 | Relief is a terminal shaping stage inside `run_product_flow`, tree-level, running last. Tree is the writeback truth. | unratified | `tests/test_flow.py` |
 | 0025 | Smooth the relief fan on the already-vetted centerline; never by relaxing the clearance relief bought. | unratified | **none named** |
 | 0026 | Redundant-loop trim is tree-level, island-gated, signal-only, after relief; arcs are anchors, short stubs kept. | unratified | `tests/test_flow.py` |
+| 0027 | Connectivity uses real copper contact (µm epsilon, float-noise only); shorts stay conservative. Floating signal stubs are pruned last, island-gated. | unratified | `tests/test_copper_integrity.py` |
 
 Maintenance rules for this series:
 

@@ -640,6 +640,158 @@ def trim_redundant_signal_loops(tree, params, model, nets, extra_power=()):
     return tree, changed, round(saved, 3)
 
 
+_STUB_MAX_MM = 0.5  # prune dead spurs at most this long: below the trim's
+# chord floor, so a sub-half-millimetre piece here is a spur or a connector,
+# never the redundant chord the trim owns. Connectors are excluded separately.
+
+
+def prune_floating_stubs(tree, params, model, nets, extra_power=()):
+    """Drop signal nets' floating stubs — short tracks that are dead spurs.
+
+    A complement to the redundant-loop trim (ADR-0026), which keeps every
+    sub-``_STUB_MAX_MM`` piece because such stubs are usually pad-entry
+    connectors. A short track that touches NO pad or via of its own net at
+    either end is not a connector: it is a dead spur filleting or relief
+    leaves behind (a 0.1 mm nub grazing a fillet arc mid-board). This drops
+    exactly those: for each signal net, greedily drop a short track when
+    (a) neither endpoint lies on the net's own pad or via copper, and
+    (b) removal leaves the island count unchanged (the shipped-copper
+    connectivity helper), so a prune can never disconnect a terminal. The
+    same strict-contact rule that gates shipping (ADR-0027) makes the
+    island test honest. Ground/power are skipped: their stubs are
+    pour/stitch intent. Returns ``(tree, changed_nets, saved_mm)``.
+    """
+    import math
+
+    from shapely.geometry import Point
+
+    from ..board_model import board_model, is_ground_net, is_power_net_effective
+    from ..board_model.copper import pad_copper_polygon
+    from .verify import _CONTACT_EPS_MM, net_copper_islands
+
+    def _len(t):
+        return math.hypot(float(t.end.x_mm) - float(t.start.x_mm),
+                          float(t.end.y_mm) - float(t.start.y_mm))
+
+    def _term_polys(net):
+        polys = []
+        for fp in getattr(model, "footprints", ()):
+            for pad in getattr(fp, "pads", ()):
+                if getattr(pad, "net_name", None) != net:
+                    continue
+                try:
+                    g = pad_copper_polygon(pad)
+                except Exception:
+                    continue
+                if g is not None and not g.is_empty:
+                    polys.append(g)
+        for v in getattr(model, "vias", ()):
+            if getattr(v, "net_name", None) != net:
+                continue
+            try:
+                pos = v.position
+                polys.append(Point(float(pos.x_mm), float(pos.y_mm)).buffer(
+                    float(v.size_mm) / 2.0))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        return polys
+
+    def _touches_terminal(t, polys):
+        for e in ((float(t.start.x_mm), float(t.start.y_mm)),
+                  (float(t.end.x_mm), float(t.end.y_mm))):
+            p = Point(*e)
+            for g in polys:
+                try:
+                    if g.distance(p) <= _CONTACT_EPS_MM:
+                        return True
+                except Exception:
+                    continue
+        return False
+
+    changed: List[str] = []
+    saved = 0.0
+    for net in sorted(n or "" for n in nets):
+        if not net:
+            continue
+        try:
+            if (is_ground_net(net)
+                    or is_power_net_effective(net, tuple(extra_power or ()))):
+                continue
+        except Exception:
+            pass
+        all_net_tracks = [t for t in getattr(model, "tracks", ())
+                          if getattr(t, "net_name", None) == net]
+        short = [t for t in all_net_tracks if _len(t) < _STUB_MAX_MM]
+        if not short:
+            continue
+        try:
+            base = len(net_copper_islands(model, net))
+        except Exception:
+            continue
+        if base == 0:
+            continue
+        polys = _term_polys(net)
+        drop_ids: set = set()
+        for t in sorted(short, key=_len):
+            if _touches_terminal(t, polys):
+                continue  # pad/via connector, not a dead spur: keep
+            keep = [x for x in all_net_tracks
+                    if id(x) not in drop_ids and id(x) != id(t)]
+            trial = replace(
+                model,
+                tracks=tuple([x for x in model.tracks
+                              if getattr(x, "net_name", None) != net] + keep))
+            try:
+                if len(net_copper_islands(trial, net)) == base:
+                    drop_ids.add(id(t))
+                    saved += _len(t)
+            except Exception:
+                continue
+        if not drop_ids:
+            continue
+        kept_tracks = [t for t in all_net_tracks if id(t) not in drop_ids]
+        kept_arcs = [a for a in getattr(model, "arcs", ())
+                     if getattr(a, "net_name", None) == net]
+        kept_vias = [v for v in getattr(model, "vias", ())
+                     if getattr(v, "net_name", None) == net]
+        o_t, o_a, o_v = [], [], []
+        for t in kept_tracks:
+            try:
+                o_t.append(_OutTrack(
+                    start=(float(t.start.x_mm), float(t.start.y_mm)),
+                    end=(float(t.end.x_mm), float(t.end.y_mm)),
+                    width_mm=float(t.width_mm), layer=str(t.layer),
+                    net_name=str(t.net_name)))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        for a in kept_arcs:
+            try:
+                o_a.append(_OutArc(
+                    start=(float(a.start.x_mm), float(a.start.y_mm)),
+                    mid=(float(a.mid.x_mm), float(a.mid.y_mm)),
+                    end=(float(a.end.x_mm), float(a.end.y_mm)),
+                    width_mm=float(a.width_mm), layer=str(a.layer),
+                    net_name=str(a.net_name)))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        for v in kept_vias:
+            try:
+                pos = v.position
+                o_v.append(_OutVia(
+                    position=(float(pos.x_mm), float(pos.y_mm)),
+                    size_mm=float(v.size_mm),
+                    drill_mm=float(getattr(v, "drill_mm", 0.0) or 0.0),
+                    layers=tuple(getattr(v, "layers", ()) or ()),
+                    net_name=str(v.net_name)))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        tree = apply_routes_to_tree(
+            rip_up_nets(tree, {net}, set()), o_t, o_v, o_a)
+        model = board_model(tree)
+        changed.append(net)
+    return tree, changed, round(saved, 3)
+
+
 def shove_relax_board(
     tree,
     params: RoutingParams,
@@ -1253,6 +1405,43 @@ def run_product_flow(
                         pass
         except Exception:
             pass  # trim never fails the route; keep shaped copper
+    # Floating-stub prune (ADR-0027): drop dead spurs that touch no
+    # terminal (short signal tracks with neither end on pad/via copper),
+    # island-gated so a prune never disconnects a terminal. Runs last, on
+    # the FINAL copper, after trim and relief, regardless of which stage
+    # created the spur. Never fails the route.
+    _stub_pruned_nets: List[str] = []
+    if result is not None and getattr(result, "pcb_tree", None) is not None:
+        try:
+            _pt, _stub_pruned_nets, _stub_saved = prune_floating_stubs(
+                result.pcb_tree, params, board_model(result.pcb_tree),
+                list(net_names), extra_power=tuple(extra_power_nets))
+            if _stub_pruned_nets:
+                result = replace(result, pcb_tree=_pt)
+                info["stub_prune_report"] = {
+                    "changed": _stub_pruned_nets, "saved_mm": _stub_saved}
+                _file_stage_tree(result, "stub_pruned")
+                if info.get("polish_writeback") is not None:
+                    try:
+                        _prune_union = sorted(
+                            set(info.get("polish_changed") or [])
+                            | set(_stub_pruned_nets))
+                        _pt2, _pv2, _pa2 = model_copper_for_nets(
+                            board_model(result.pcb_tree), _prune_union)
+                        _prev_rep2 = info.get("polish_report")
+                        info["polish_changed"] = _prune_union
+                        info["polish_writeback"] = PolishWriteback(
+                            tree=result.pcb_tree, tracks=_pt2, vias=_pv2,
+                            arcs=_pa2,
+                            results=dict(
+                                getattr(result, "net_routes", None) or {}),
+                            report=(_prev_rep2
+                                    if isinstance(_prev_rep2, dict) else {}),
+                            changed=_prune_union, result=result)
+                    except Exception:
+                        pass
+        except Exception:
+            pass  # prune never fails the route; keep shaped copper
     # Final-copper sign-off: per-region connectivity + shorts over the
     # shipped tree (one shared helper, also used after shaping stages).
     # Split/shorted nets fail loudly; copper stays in the tree for review.
