@@ -22,7 +22,10 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 
 from kicad_autorouter.board_model import board_model  # noqa: E402
-from kicad_autorouter.routing.flow import prune_floating_stubs  # noqa: E402
+from kicad_autorouter.routing.flow import (  # noqa: E402
+    attach_tht_terminals_to_center,
+    prune_floating_stubs,
+)
 from kicad_autorouter.routing.verify import net_copper_islands  # noqa: E402
 from kicad_autorouter.sexpr import parse  # noqa: E402
 
@@ -87,3 +90,50 @@ def test_floating_spur_pruned_pad_connector_kept():
     assert "SIG" in changed
     # Pads remain one island.
     assert len(net_copper_islands(m2, "SIG")) == 1
+
+
+_THT_BOARD = """\
+(kicad_pcb
+  (version 20240101) (generator "test")
+  (net 0 "")
+  (net 1 "SIG")
+  (footprint "test:fp"
+    (layer "F.Cu") (at 0 0 0)
+    (pad "1" thru_hole circle (at 10 10 0) (size 1.7 1.7) (drill 0.8)
+      (layers "*.Cu" "*.Mask") (net "SIG"))
+    (pad "2" thru_hole circle (at 20 10 0) (size 1.7 1.7) (drill 0.8)
+      (layers "*.Cu" "*.Mask") (net "SIG")))
+  (segment (start 9.0 10) (end 20 10) (width 0.25) (layer "F.Cu") (net "SIG"))
+)
+"""
+
+
+def test_tht_terminal_ending_at_pad_boundary_is_driven_to_center():
+    # pad1 center (10,10), r=0.85. The track's free end at (9.0,10) is
+    # ~0.15mm outside the pad copper (a graze, like a relief-orphaned THT
+    # terminal); pad2's end is already dead-center.
+    tree = parse(_THT_BOARD)
+    m = board_model(tree)
+    before = min(abs(e[0] - 10.0) + abs(e[1] - 10.0)
+                 for t in m.tracks for e in
+                 ((t.start.x_mm, t.start.y_mm), (t.end.x_mm, t.end.y_mm)))
+    assert before > 0.5  # nothing currently reaches pad1's center
+    t2, changed, added = attach_tht_terminals_to_center(tree, None, m, ["SIG"])
+    m2 = board_model(t2)
+    assert "SIG" in changed and added >= 1
+    # A feed now reaches pad1 center exactly.
+    ends = [e for t in m2.tracks if t.net_name == "SIG"
+            for e in ((t.start.x_mm, t.start.y_mm), (t.end.x_mm, t.end.y_mm))]
+    assert any(abs(x - 10.0) <= 1e-6 and abs(y - 10.0) <= 1e-6
+               for x, y in ends), "THT feed must land on the pad center"
+    # Connectivity preserved, nothing shorted.
+    assert len(net_copper_islands(m2, "SIG")) == 1
+
+
+def test_tht_terminal_already_centered_gets_no_feed():
+    # Both track ends already land on pad centers -> no feeds added.
+    tree = parse(_THT_BOARD.replace("(start 9.0 10)", "(start 10 10)"))
+    m = board_model(tree)
+    t2, changed, added = attach_tht_terminals_to_center(tree, None, m, ["SIG"])
+    assert changed == [] and added == 0
+    assert len(m.tracks) == 1 and len(board_model(t2).tracks) == 1

@@ -95,7 +95,8 @@ archive — read the index there, open a file only when you touch that area.
 - Shaping commits only audit-clean copper; gates never relax to make a step fit. (0003, 0022)
 - Stage order is polish → lift → trim; relief is the terminal stage, tree-level, last; the
   redundant-loop trim is signal-only, island-gated, arc-anchored (never drops arcs, keeps
-  <0.5 mm stubs, skips ground/power). (0008, 0024, 0026)
+  <0.5 mm stubs, skips ground/power); a floating-signal-stub prune and a THT-terminal-to-center
+  feed run after trim, tree-level. (0008, 0024, 0026, 0027, 0028)
 - THT terminals are layer-agnostic; attachment pins are same-layer only. (0002, 0014)
 - Net order comes from the caller; the engine never hard-codes power → ground → signal. (0012)
 - Unjam is a hop inside the dynamics loop, never a post-pass teleport. (0018)
@@ -104,4 +105,7 @@ archive — read the index there, open a file only when you touch that area.
 - Connectivity joins copper on real contact (float-noise epsilon); shorts keep the conservative
   10 µm buffer, and every adopt/commit path shares the connectivity predicate. A floating
   signal stub (short track touching no own pad/via) is pruned last, island-gated. (0027)
+- THT terminals are driven to pad center (a plated barrel reads as landed); relief refits
+  collapse each chain independently, and only protect relief the chords actually reached
+  (a sub-rule corridor-bound net refits freely). (0028)
 - New ADRs: `Status: proposed` until Karl's line. `Date:`, `Implements:`, `Pinned by:` are mandatory.

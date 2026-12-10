@@ -33,6 +33,7 @@ line, so nothing in the repo records that Karl accepted it.
 | 0025 | Smooth the relief fan on the already-vetted centerline; never by relaxing the clearance relief bought. | unratified | **none named** |
 | 0026 | Redundant-loop trim is tree-level, island-gated, signal-only, after relief; arcs are anchors, short stubs kept. | unratified | `tests/test_flow.py` |
 | 0027 | Connectivity uses real copper contact (µm epsilon, float-noise only); shorts stay conservative. Floating signal stubs are pruned last, island-gated. | unratified | `tests/test_copper_integrity.py` |
+| 0028 | THT terminals are driven to pad center; relief refits collapse per-chain and only protect relief the chords actually achieved. | unratified | `tests/test_copper_integrity.py` |
 
 Maintenance rules for this series:
 

@@ -792,6 +792,132 @@ def prune_floating_stubs(tree, params, model, nets, extra_power=()):
     return tree, changed, round(saved, 3)
 
 
+_THt_SNAP_MM = 0.15        # a through-hole already has net copper within
+#                             this of its center — it reads as landed in the
+#                             barrel, so no feed is added. Below the pad
+#                             radius on every THT here, so it stays inside
+#                             the copper; only genuinely short terminals
+#                             (relief orphans stopping at the boundary) get
+#                             driven to center.
+_THt_ATTACH_MAX_MM = 0.6   # a terminal leg's free end counts as belonging
+#                             to a THT pad only when it is at most this far
+#                             from the pad copper; farther means the copper
+#                             never reached the pad (a split the audit owns,
+#                             not something to fake with a feed).
+
+
+def attach_tht_terminals_to_center(tree, params, model, nets, extra_power=()):
+    """Drive through-hole terminals to their pad center (ADR-0028).
+
+    The base router ends a net's copper at the pad center (the plated
+    barrel); relief, which displaces copper along a vector, can leave a
+    terminal leg stopping at the pad *boundary* — a THT feed that only
+    grazes the annulus and overlaps by the trace half-width. Electrically
+    that is a connection, but it looks and reads like a pin that was
+    missed, and a Gerber-independent solid join is what we want for a
+    through-hole. This terminal stage adds a short radial feed from the
+    nearest same-net free endpoint into each THT pad's center, on that
+    endpoint's layer.
+
+    Scope is deliberate: only pads ``is_through_hole`` (a plated barrel
+    has a true center to land on; SMD/edge pads keep their copper-only
+    attachment), only when a net endpoint is already attached to the pad
+    (within ``_THt_ATTACH_MAX_MM`` of its copper) but short of the center,
+    and never for a pad the net's copper never reached (that is a split,
+    the audit's job). The feed overlaps the net's own pad copper, so it
+    can neither split nor short the board. Returns ``(tree, changed,
+    added)``.
+    """
+    import math
+
+    from shapely.geometry import Point
+
+    from ..board_model import board_model
+    from ..board_model.copper import pad_copper_polygon
+
+    added_total = 0
+    changed: List[str] = []
+    out_extra: List[object] = []   # new feed tracks (net, layer, coords)
+    for net in sorted(n or "" for n in nets):
+        if not net:
+            continue
+        # Own THT pads: center + copper polygon.
+        ht_pads = []
+        for fp in getattr(model, "footprints", ()):
+            for pad in getattr(fp, "pads", ()):
+                if getattr(pad, "net_name", None) != net:
+                    continue
+                if not getattr(pad, "is_through_hole", False):
+                    continue
+                try:
+                    poly = pad_copper_polygon(pad)
+                except Exception:
+                    continue
+                if poly is None or poly.is_empty:
+                    continue
+                ht_pads.append((float(pad.position.x_mm),
+                                float(pad.position.y_mm), poly))
+        if not ht_pads:
+            continue
+        # Net free endpoints with layer + width (tracks both ends, arcs tips).
+        ends: List[tuple] = []   # (x, y, layer, width)
+        for t in getattr(model, "tracks", ()):
+            if getattr(t, "net_name", None) != net:
+                continue
+            w = float(t.width_mm)
+            lay = str(t.layer)
+            ends.append((float(t.start.x_mm), float(t.start.y_mm), lay, w))
+            ends.append((float(t.end.x_mm), float(t.end.y_mm), lay, w))
+        for a in getattr(model, "arcs", ()):
+            if getattr(a, "net_name", None) != net:
+                continue
+            w = float(a.width_mm)
+            lay = str(a.layer)
+            for ep in ((a.start.x_mm, a.start.y_mm), (a.end.x_mm, a.end.y_mm)):
+                ends.append((float(ep[0]), float(ep[1]), lay, w))
+        if not ends:
+            continue
+        used: set = set()
+        for cx, cy, poly in ht_pads:
+            c = Point(cx, cy)
+            # Already a net endpoint at the center? nothing to do.
+            if any(math.hypot(x - cx, y - cy) <= _THt_SNAP_MM
+                   for x, y, _l, _w in ends):
+                continue
+            # Nearest endpoint that is actually attached to THIS pad.
+            best = None
+            for x, y, lay, w in ends:
+                key = (round(x, 4), round(y, 4), lay)
+                if key in used:
+                    continue
+                try:
+                    d_pad = poly.distance(Point(x, y))
+                except Exception:
+                    continue
+                if d_pad > _THt_ATTACH_MAX_MM:
+                    continue   # copper never reached this pad: a split, not ours
+                d_c = math.hypot(x - cx, y - cy)
+                if best is None or d_c < best[0]:
+                    best = (d_c, x, y, lay, w)
+            if best is None:
+                continue
+            _d, ex, ey, lay, w = best
+            if math.hypot(ex - cx, ey - cy) <= _THt_SNAP_MM:
+                continue
+            used.add((round(ex, 4), round(ey, 4), lay))
+            out_extra.append(_OutTrack(
+                start=(ex, ey), end=(cx, cy),
+                width_mm=w, layer=lay, net_name=net))
+            added_total += 1
+            if net not in changed:
+                changed.append(net)
+    if not out_extra:
+        return tree, [], 0
+    tree = apply_routes_to_tree(rip_up_nets(tree, set(), set()),
+                                out_extra, [], [])
+    return tree, changed, added_total
+
+
 def shove_relax_board(
     tree,
     params: RoutingParams,
@@ -1442,6 +1568,42 @@ def run_product_flow(
                         pass
         except Exception:
             pass  # prune never fails the route; keep shaped copper
+    # THT-terminal-to-center (ADR-0028): drive through-hole feeds that
+    # relief (or any shaper) left at the pad boundary into the pad center,
+    # so a plated barrel reads as landed. Runs last, after the stub prune
+    # (so its own feeds are never pruned). Never fails the route.
+    _attach_nets: List[str] = []
+    if result is not None and getattr(result, "pcb_tree", None) is not None:
+        try:
+            _at, _attach_nets, _attach_added = attach_tht_terminals_to_center(
+                result.pcb_tree, params, board_model(result.pcb_tree),
+                list(net_names), extra_power=tuple(extra_power_nets))
+            if _attach_nets:
+                result = replace(result, pcb_tree=_at)
+                info["terminal_attach_report"] = {
+                    "changed": _attach_nets, "feeds": _attach_added}
+                _file_stage_tree(result, "terminal_attached")
+                if info.get("polish_writeback") is not None:
+                    try:
+                        _att_union = sorted(
+                            set(info.get("polish_changed") or [])
+                            | set(_attach_nets))
+                        _at2, _av2, _aa2 = model_copper_for_nets(
+                            board_model(result.pcb_tree), _att_union)
+                        _prev_rep3 = info.get("polish_report")
+                        info["polish_changed"] = _att_union
+                        info["polish_writeback"] = PolishWriteback(
+                            tree=result.pcb_tree, tracks=_at2, vias=_av2,
+                            arcs=_aa2,
+                            results=dict(
+                                getattr(result, "net_routes", None) or {}),
+                            report=(_prev_rep3
+                                    if isinstance(_prev_rep3, dict) else {}),
+                            changed=_att_union, result=result)
+                    except Exception:
+                        pass
+        except Exception:
+            pass  # terminal attach never fails the route; keep shaped copper
     # Final-copper sign-off: per-region connectivity + shorts over the
     # shipped tree (one shared helper, also used after shaping stages).
     # Split/shorted nets fail loudly; copper stays in the tree for review.

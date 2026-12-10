@@ -1487,6 +1487,7 @@ def _polish_payload(payload, chains, dense, model, net_name, grid_ctx,
         return False
     refit_tracks: List[Track] = []
     refit_arcs: List[ArcTrack] = []
+    refit_ok: List[int] = []
     for ci in sorted(moved_all):
         chain = chains[ci]
         mp = moved_all[ci]
@@ -1495,17 +1496,26 @@ def _polish_payload(payload, chains, dense, model, net_name, grid_ctx,
         refit = _refit_chain_copper(
             chain, mp, changed, grid_ctx,
             float(chain["width_mm"]), str(chain["layer"]), net_name)
+        # Per-chain adoption (ADR-0028): a chain whose refit is refused the
+        # arc gate keeps *its own* vetted chords; it no longer vetoes the
+        # whole net, which left a smooth multi-chain shoulder fanned into
+        # 0.2 mm chords because one awkward chain could not collapse.
         if refit is None:
-            return False  # one chain refused the arc gate -> all chords
+            continue
         t, a = refit
         if t is None:
-            return False
+            continue
         refit_tracks.extend(t)
         refit_arcs.extend(a)
-    # Rebuild the candidate with refit copper for the touched chains.
-    drop_t = {id(tr) for ci in moved_all for tr in chains[ci].get("tracks", ())}
+        refit_ok.append(ci)
+    if not refit_ok:
+        return False  # every chain refused -> chords stand
+    # Rebuild the candidate replacing only the refitted chains' chords with
+    # their refit copper; refused chains keep their chords untouched.
+    _ok = set(refit_ok)
+    drop_t = {id(tr) for ci in _ok for tr in chains[ci].get("tracks", ())}
     drop_a = set()
-    for ci in moved_all:
+    for ci in _ok:
         for s in chains[ci].get("segs", ()):
             if s["arc"] and s["arc_obj"] is not None:
                 drop_a.add(id(s["arc_obj"]))
@@ -1572,12 +1582,12 @@ def _polish_payload(payload, chains, dense, model, net_name, grid_ctx,
     _refit_turn = _candidate_max_turn(cand_model, net_name)
     if _refit_turn > _chord_turn + 1.0:
         if os.environ.get("SHOVE_DEBUG"):
-            print("shove-debug refit vetoed: sharper joint %.1f>%.1f" % (
+            print("shove-debug refit vetoed [%s]: sharper joint %.1f>%.1f" % (net_name,
                 _refit_turn, _chord_turn))
         return False
     if _refit_rough > _chord_rough - _ROUGHNESS_GAIN_DEG:
         if os.environ.get("SHOVE_DEBUG"):
-            print("shove-debug refit vetoed: roughness %.0f not < %.0f-%.0f" % (
+            print("shove-debug refit vetoed [%s]: roughness %.0f not < %.0f-%.0f" % (net_name,
                 _refit_rough, _chord_rough, _ROUGHNESS_GAIN_DEG))
         return False
     # Re-shove guard: a refit may trade a hair of rounding margin, but it
@@ -1592,13 +1602,20 @@ def _polish_payload(payload, chains, dense, model, net_name, grid_ctx,
                 step_mm=step_mm).get("min_margin_mm", float("inf")))
         except Exception:
             _chord_own = float("inf")
-        if _chord_own >= rule - _SECTION_TOL_MM and own < rule - _SECTION_TOL_MM:
+        # Only protect relief the chords actually *achieved*: the chord
+        # minimum must be at or above the rule. A chord still under the
+        # rule is a corridor-bound net that relief could only ease, not
+        # clear — the arc is worth its fraction-of-a-micron margin trade.
+        # Requiring only ">= rule - tol" wrongly counted a 6 um-sub-rule
+        # chord as relieved and vetoed a real smoothing win (C1TubeOut
+        # s25: 0.494->0.484 vs rule 0.500 shipped a 0.2 mm chord fan).
+        if _chord_own >= rule and own < rule - _SECTION_TOL_MM:
             if os.environ.get("SHOVE_DEBUG"):
-                print("shove-debug refit vetoed: un-relieved %.3f->%.3f under rule %.3f" % (
+                print("shove-debug refit vetoed [%s]: un-relieved %.3f->%.3f under rule %.3f" % (net_name,
                     _chord_own, own, rule))
             return False
     if os.environ.get("SHOVE_DEBUG"):
-        print("shove-debug refit adopted: %d arcs, rough %.0f->%.0f, max %.0f->%.0f" % (
+        print("shove-debug refit adopted [%s]: %d arcs, rough %.0f->%.0f, max %.0f->%.0f" % (net_name,
             len(refit_arcs), _chord_rough, _refit_rough,
             _chord_turn, _refit_turn))
     payload["candidate_model"] = cand_model
