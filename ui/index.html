@@ -169,13 +169,15 @@
       </span>
       <span class="top-group" title="View toggles — display only, never change the board">
         <label class="chk" title="Show the accepted proposal overlay (placement deltas on top of the committed board)"><input type="checkbox" id="overlay-toggle" checked> Show proposal</label>
-        <label class="chk" title="Show per-part force vectors in the board key colors (key floats top-left on the board)"><input type="checkbox" id="forces-toggle" checked> forces</label>
+        <label class="chk" title="Show per-part force vectors in the board key colors (key floats top-left on the board)"><input type="checkbox" id="forces-toggle"> forces</label>
         <label class="chk" id="cost-grid-label" hidden title="Show the routing cost-grid heatmap (needs Debug data from a route run)"><input type="checkbox" id="cost-grid-toggle"> Cost grid</label>
         <select id="cost-grid-net" hidden title="Per-net fanout halo overlay (soft/hard rings + terminal seals)">
           <option value="">occupancy only</option>
         </select>
-        <label class="chk" title="Show poured-zone outlines and fills"><input type="checkbox" id="zones-toggle" checked> Zones</label>
+        <label class="chk" title="Show poured-zone outlines and fills"><input type="checkbox" id="zones-toggle"> Zones</label>
+        <label class="chk" hidden title="Show footprint courtyard outlines"><input type="checkbox" id="courtyards-toggle" checked> Courtyards</label>
         <label class="chk" title="Show KiCad's cached zone fills (stale after edits; use --refill-zones to refresh)"><input type="checkbox" id="zones-fill-toggle"> Zone fills (cached)</label>
+        <label class="chk" title="Show power/ground net names on pads at close zoom (off by default)"><input type="checkbox" id="pad-net-labels-toggle"> Pad labels</label>
       </span>
       <span class="top-group" id="layer-toggles" title="Copper layer visibility (from the board stackup)">
         <label class="chk"><input type="checkbox" data-layer="F.Cu" checked> F.Cu</label>

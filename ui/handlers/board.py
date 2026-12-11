@@ -86,6 +86,8 @@ def handle_get(path, qs, handler):
             {
                 "loaded": model is not None,
                 "name": name,
+                "filename": getattr(STATE, "filename", ""),
+                "project": getattr(STATE, "project", ""),
                 "version": version,
                 "selection_version": STATE.get_selection_version(),
                 "has_sch": has_sch,
@@ -144,6 +146,7 @@ def _handle_board_svg(qs):
     forces_on = qs.get("forces", ["0"])[0] != "0"
     drc_on = qs.get("drc", ["0"])[0] != "0"
     fills_on = qs.get("fills", ["0"])[0] != "0"
+    courtyards_on = qs.get("courtyards", ["1"])[0] != "0"
     colors = qs.get("colors", ["net"])[0]
     if colors not in ("net", "layer"):
         colors = "net"
@@ -194,15 +197,16 @@ def _handle_board_svg(qs):
     _frames = getattr(_stored, "force_frames", None) or []
     include_force_markers = len(_frames) > 0
 
-    svg = render_board_svg(model, title=name, proposal=proposal,
+    svg = render_board_svg(model, title=STATE.filename, proposal=proposal,
                            pinned_uuids=pinned, selected_uuids=selected,
                            show_forces=forces_on,
                            drc_violations=drc_violations,
                            drc_stale=drc_stale,
                             include_force_markers=include_force_markers,
                             extra_power_nets=STATE.get_power_override_nets(),
-                            show_fills=fills_on,
-                            color_mode=colors).encode()
+                             show_fills=fills_on,
+                             color_mode=colors,
+                             show_courtyards=courtyards_on).encode()
     return 200, svg, "image/svg+xml"
 
 
@@ -219,7 +223,7 @@ def _handle_board_download():
         suffix = "-2layer.kicad_pcb"
     else:
         suffix = "-modified.kicad_pcb"
-    filename = _safe_filename(STATE.name, suffix)
+    filename = _safe_filename(STATE.filename, suffix)
     content = to_sexpr(tree) + "\n"
     # 4-tuple: (code, body, content_type, extra_headers). server.py's _send
     # accepts an optional headers dict.
@@ -249,26 +253,31 @@ def handle_post(path, qs, body, handler):
 
 def _handle_load(body, qs, handler):
     kind = "sch" if (qs.get("kind") or ["pcb"])[0] == "sch" else "pcb"
-    name = (qs.get("name") or ["board.kicad_pcb"])[0]
     path_q = (qs.get("path") or [None])[0]
     if path_q:
         full = (REPO_ROOT / path_q).resolve()
         if not full.is_relative_to(REPO_ROOT.resolve()) or not full.is_file():
             return 400, b"bad path", "text/plain"
         data = full.read_bytes()
+        # Path loads carry their own authoritative filename; ignore any name.
+        filename = full.name
     else:
         if len(body) <= 0:
             return 400, b"empty body", "text/plain"
         if len(body) > 32 * 1024 * 1024:
             return 400, b"board too large", "text/plain"
         data = body
+        # Uploads supply the source filename (client sends the File's own
+        # name); project is derived from its stem, never supplied raw.
+        filename = (qs.get("filename") or qs.get("name") or ["board.kicad_pcb"])[0]
     try:
-        version = STATE.load(data, name, kind)
+        version = STATE.load(data, filename, kind)
     except Exception as exc:
         return 400, f"parse error: {exc}".encode(), "text/plain"
     payload = {
         "ok": True,
-        "name": name,
+        "name": STATE.project,
+        "filename": STATE.filename,
         "kind": kind,
         "version": version,
         "board_version": STATE.board_version,

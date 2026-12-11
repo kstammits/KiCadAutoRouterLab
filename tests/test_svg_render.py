@@ -194,10 +194,10 @@ def test_mirrored_labels_render_upright():
     assert m.by_ref["R2"].label.mirrored is True
     assert m.by_ref["RV1"].label.mirrored is False
     r2 = re.search(
-        r'<text x="([\d.]+)" y="([\d.]+)"[^>]*>R2</text>', s)
+        r'<text x="([\d.]+)" y="([\d.]+)"[^>]*>(?:<title>[^<]*</title>)?R2</text>', s)
     assert r2 and "rotate(" not in r2.group(0)
     r16 = re.search(
-        r'<text[^>]*>R16</text>', s)
+        r'<text[^>]*>(?:<title>[^<]*</title>)?R16</text>', s)
     assert r16 and "rotate(90.000" in r16.group(0)
 
 
@@ -340,7 +340,7 @@ def test_ref_text_stroke_matches_fill():
     fp = make_fp("U1", "uuid-u1", 0.0, 0.0, ("N1", "N2"))
     model = _synthetic_model(fp)
     svg = render_board_svg(model)
-    fallback = re.search(r'<text[^>]*>U1</text>', svg)
+    fallback = re.search(r'<text[^>]*>(?:<title>[^<]*</title>)?U1</text>', svg)
     assert fallback, "no fallback ref text rendered"
     tag = fallback.group(0)
     assert 'paint-order="stroke"' in tag
@@ -350,7 +350,7 @@ def test_ref_text_stroke_matches_fill():
     assert stroke.group(1) == fill.group(1)
 
     labeled = render_board_svg(_tube111_model())
-    r2 = re.search(r'<text[^>]*>R2</text>', labeled)
+    r2 = re.search(r'<text[^>]*>(?:<title>[^<]*</title>)?R2</text>', labeled)
     assert r2, "no labeled ref text rendered"
     fill = re.search(r'fill="([^"]+)"', r2.group(0))
     stroke = re.search(r'stroke="([^"]+)"', r2.group(0))

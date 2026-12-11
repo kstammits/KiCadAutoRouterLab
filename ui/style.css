@@ -321,7 +321,7 @@
      contrasting halo that reads as a doubled outline. */
   .footprint.fp-locked text { fill: #e06c75; stroke: #e06c75; }
   .footprint.fp-pinned text { fill: #e0a458; stroke: #e0a458; }
-  .footprint.fp-selected text { fill: #7ee0a0; stroke: #7ee0a0; }
+  .footprint.fp-selected text:not(.pad-net-label) { fill: #7ee0a0; stroke: #7ee0a0; }
   .footprint.fp-movable text { fill: #8a93a0; stroke: #8a93a0; }
 
   /* Motion force vectors — single source of truth for per-cause paint.
@@ -348,9 +348,10 @@
   .footprint.fp-decap { /* marker class from server; halo paint is inline SVG */ }
 
   /* Close-zoom rail labels: server emits .pad-net-label text for power/
-     ground pads only (hidden default, shown when zoomed close). */
+     ground pads only. Shown when zoomed close AND the "Pad labels" view
+     toggle is on (viewport .show-padlabels); off by default. */
   .pad-net-label { display: none; }
-  .zoom-close .pad-net-label { display: block; }
+  .zoom-close.show-padlabels .pad-net-label { display: block; }
 
   /* Nets table power/decap badges (read-only flags from /api/nets). */
   .power-badge { display: inline-block; font-size: .58rem; font-weight: 700; border-radius: 3px; padding: 0 .3rem; margin-left: .35rem; vertical-align: middle; }

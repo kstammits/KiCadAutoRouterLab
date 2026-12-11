@@ -256,13 +256,10 @@ async function ctxLoadContextFile(file) {
       await fetchAndInjectSVG(lastVersion);
     }
     // 4. View-only replay through existing renderers (never writes copper).
-    // The cost raster only paints when the overlay flag is on — a fresh
-    // GUI has the box unticked, so tick it here like the user would.
-    if (bundle.attempt?.debug) {
-      const cgToggle = document.getElementById("cost-grid-toggle");
-      if (cgToggle) cgToggle.checked = true;
-      if (typeof costGridOverlay !== "undefined") costGridOverlay = true;
-    }
+    // The cost raster paints only when the user ticks "Cost grid" — do not
+    // auto-tick on restore, so a reopened session never paints the
+    // courtyard-gray overlay unprompted. showCostGridDebug below still
+    // un-hides the control so the user can opt in.
     const partials = bundle.attempt?.partials || [];
     if (typeof partialCopperData !== "undefined") {
       partialCopperData = partials.map(p => ({ net: p.net, tracks: p.tracks || [], vias: p.vias || [], arcs: p.arcs || [] }));

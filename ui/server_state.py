@@ -5,6 +5,7 @@ stack, routing caches) plus the STATE singleton. server.py re-exports STATE
 so existing imports keep working.
 """
 
+import os
 import threading
 import time
 from typing import Any, Dict, Optional, Set, Tuple
@@ -47,7 +48,9 @@ class BoardState:
         self.sch = None
         self.pcb_tree = None  # Original S-expression tree for writeback
         self.original_pcb_tree = None  # Original tree for reset
-        self.name = ""
+        self.name = ""       # display label (project stem)
+        self.filename = ""   # authoritative source basename (never spoofable)
+        self.project = ""    # friendly project name (filename stem)
         self.version = 0
         self.proposal = None
         self.forces: Dict[str, Tuple[float, float]] = {}  # Cached forces for display
@@ -104,11 +107,12 @@ class BoardState:
         # Presets apply as an in-memory overlay (never written to disk).
         self.mode: Optional[str] = None
 
-    def load(self, data: bytes, name: str, kind: str) -> int:
+    def load(self, data: bytes, filename: str, kind: str) -> int:
         tree = parse(data.decode("utf-8"))
         expected = "kicad_sch" if kind == "sch" else "kicad_pcb"
         if tree.head != expected:
             raise ValueError(f"expected ({expected} ...), got head {tree.head!r}")
+        project = os.path.splitext(os.path.basename(filename))[0]
         with self._lock:
             if kind == "sch":
                 self.sch = tree
@@ -118,7 +122,9 @@ class BoardState:
                 self.model = board_model(tree)
                 self.pcb_tree = tree
                 self.original_pcb_tree = tree
-                self.name = name
+                self.filename = os.path.basename(filename)
+                self.project = project
+                self.name = project
                 self.sch = None  # a new board invalidates any stale sibling
                 self.proposal = None  # a new board invalidates any stale proposal
                 self.forces.clear()  # clear cached forces

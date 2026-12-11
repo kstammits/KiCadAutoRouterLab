@@ -164,7 +164,17 @@ function renderLayerLegend(layers, mode) {
 
 const zonesToggle = el("zones-toggle");
 const zonesFillToggle = el("zones-fill-toggle");
+const courtyardsToggle = el("courtyards-toggle");
+const padNetLabelsToggle = el("pad-net-labels-toggle");
 const fitBtn = el("fit-btn");
+
+// Pad net labels: pure view toggle (CSS class on the viewport), off by
+// default. Labels also require zoom-close (see style.css gate).
+function applyPadNetLabels() {
+  viewport?.classList.toggle("show-padlabels", padNetLabelsToggle?.checked ?? false);
+}
+padNetLabelsToggle?.addEventListener("change", applyPadNetLabels);
+applyPadNetLabels();
 
 let lastVersion = 0;
 let viewBox = null; // [minX, minY, width, height]
@@ -177,12 +187,13 @@ function boardSrc(version) {
   const forcesOn = forcesToggle?.checked ?? false;
   const drcOn = drcToggle?.checked ?? false;
   const fillsOn = zonesFillToggle?.checked ?? false;
+  const courtyardsOn = courtyardsToggle?.checked ?? false;
   const colors = effectiveColorMode();
   const layers = layerToggleState();
   const fcuOn = layers.get("F.Cu") ?? true;
   const bcuOn = layers.get("B.Cu") ?? true;
   const visible = [...layers.entries()].filter(([, on]) => on).map(([l]) => l).join(",");
-  return `/api/board.svg?v=${version}&overlay=${overlayOn ? 1 : 0}&forces=${forcesOn ? 1 : 0}&drc=${drcOn ? 1 : 0}&fills=${fillsOn ? 1 : 0}&colors=${colors}&fcu=${fcuOn ? 1 : 0}&bcu=${bcuOn ? 1 : 0}&layers=${encodeURIComponent(visible)}`;
+  return `/api/board.svg?v=${version}&overlay=${overlayOn ? 1 : 0}&forces=${forcesOn ? 1 : 0}&drc=${drcOn ? 1 : 0}&fills=${fillsOn ? 1 : 0}&courtyards=${courtyardsOn ? 1 : 0}&colors=${colors}&fcu=${fcuOn ? 1 : 0}&bcu=${bcuOn ? 1 : 0}&layers=${encodeURIComponent(visible)}`;
 }
 
 function updateZoomInfo() {
@@ -198,8 +209,8 @@ function applyViewBox() {
   if (!svg || !viewBox) return;
   svg.setAttribute("viewBox", viewBox.join(" "));
   // Close-zoom rail labels: show .pad-net-label text only when zoomed in
-  // (viewBox narrower than ~40mm board units).
-  viewport.classList.toggle("zoom-close", viewBox[2] < 40);
+  // far enough that a 1.0mm glyph is legible (viewBox narrower than ~15mm).
+  viewport.classList.toggle("zoom-close", viewBox[2] < 15);
   updateZoomInfo();
 }
 
@@ -274,9 +285,9 @@ function renderTerminalsOverlay() {
   makeSvgOverlay("terminals-overlay", terminalsOverlayData.length > 0, terminalsOverlayData, g => {
     for (const t of terminalsOverlayData) {
       const dot = svgEl("circle", {
-        cx: t.x_mm, cy: t.y_mm, r: 0.6,
+        cx: t.x_mm, cy: t.y_mm, r: 0.35,
         fill: TERMINAL_DOT_COLOR, "fill-opacity": "0.85", stroke: "#111",
-        "stroke-width": "0.15",
+        "stroke-width": "0.12",
       });
       dot.appendChild(svgTitle(`${t.net} ${t.ref}.${t.pad} — region ${t.region}`));
       g.appendChild(dot);

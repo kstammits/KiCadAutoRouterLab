@@ -51,7 +51,13 @@ async function poll() {
     if (boardEl) boardEl.hidden = false;
     if (sidePanel) sidePanel.hidden = false;
     if (dropZone) dropZone.hidden = true;
-    if (nameEl) nameEl.textContent = `${st.name} — v${st.version}`;
+    if (nameEl) {
+      const label = st.filename
+        ? `${st.project} · ${st.filename} — v${st.version}`
+        : `${st.name} — v${st.version}`;
+      nameEl.textContent = label;
+      nameEl.title = `project: ${st.project}\nfile: ${st.filename}`;
+    }
     if (schChip) schChip.hidden = st.has_sch;
     const dlBtn = el("download-btn");
     if (dlBtn) dlBtn.hidden = false;
@@ -254,6 +260,12 @@ function applyLayerVisibility() {
 layerTogglesEl?.addEventListener("change", applyLayerVisibility);
 
 zonesToggle.addEventListener("change", applyLayerVisibility);
+
+// Courtyards render server-side (embedded in footprint groups), so a
+// toggle re-fetches the SVG with the new courtyards param.
+el("courtyards-toggle")?.addEventListener("change", async () => {
+  await fetchAndInjectSVG(lastVersion);
+});
 
 zonesFillToggle.addEventListener("change", async () => {
   await fetchAndInjectSVG(lastVersion);

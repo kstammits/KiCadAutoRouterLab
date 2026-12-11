@@ -13,7 +13,7 @@ import html
 import math
 from typing import Collection, Dict, List, Optional, Set, Tuple
 
-from .board_model import BoardModel, Point, apply_deltas, is_ground_net, is_power_net_effective, sample_circular_arc
+from .board_model import BoardModel, DUMMY_NET_PREFIX, Point, apply_deltas, is_ground_net, is_power_net_effective, sample_circular_arc
 from .placement.proposal import PlacementProposal
 from .validate import DEFAULT_IGNORED_TYPES
 
@@ -164,7 +164,7 @@ def net_colors(
     """
     names = sorted(name for name in model.nets if name)
     colors = {
-        name: f"hsl({(i * 137.508) % 360:.0f}, 75%, 62%)"
+        name: f"hsl({(i * 137.508) % 360:.0f}, 48%, 52%)"
         for i, name in enumerate(names)
     }
     for name in names:
@@ -288,11 +288,11 @@ def _zones_svg(
         if not layer_zones:
             continue
         if layer == "F.Cu":
-            opacity = "0.08"
+            opacity = "0.55"
         elif layer == "B.Cu":
-            opacity = "0.06"
+            opacity = "0.45"
         else:
-            opacity = "0.07"
+            opacity = "0.5"
         out.append(f'<g id="layer-{layer}-zones">')
         for zone in layer_zones:
             if len(zone.polygon) < 3:
@@ -322,19 +322,28 @@ def _zones_svg(
                 # internal line.
                 layer_fill = _layer_fill_color(layer, layers)
                 fill_opacity = "0.28" if layer == "F.Cu" else "0.22"
+                fill_net = html.escape((zone.net_name or "unnetted") + " pour — " + layer)
                 for fp in layer_fills:
                     fpts = " ".join(f"{_fmt(p.x_mm)} {_fmt(p.y_mm)}" for p in fp.polygon)
                     out.append(
                         f'<polygon class="zone-fill" points="{fpts}" fill="{layer_fill}" '
-                        f'fill-opacity="{fill_opacity}" stroke="none"{net_attr}/>'
+                        f'fill-opacity="{fill_opacity}" stroke="none"{net_attr}>'
+                        f'<title>{fill_net}</title></polygon>'
                     )
                 continue
             pts = " ".join(f"{_fmt(p.x_mm)} {_fmt(p.y_mm)}" for p in zone.polygon)
-            # Outline wash (also the fallback when a zone has no cached
-            # fills on this layer, so the pour never vanishes from view).
+            # Outline-only (no slab fill): a full-area translucent rect reads
+            # as a gray/red block flooding the pads under it. The pour shows
+            # as its boundary; the accurate copper islands come from the
+            # cached-fill view ("Zone fills" toggle, show_fills above).
+            # Title so hovering the big region names it (net + layer) instead
+            # of falling back to the board-name root <title>.
+            zone_title = "keepout" if is_keepout else (zone.net_name or "unnetted")
+            zone_label = html.escape(zone_title + " pour — " + layer)
             out.append(
-                f'<polygon points="{pts}" fill="{fill}" fill-opacity="{opacity}" '
-                f'stroke="{fill}" stroke-width="0.2"{dash}{net_attr}/>'
+                f'<polygon points="{pts}" fill="none" '
+                f'stroke="{fill}" stroke-width="0.2" stroke-opacity="{opacity}"{dash}{net_attr}>'
+                f'<title>{zone_label}</title></polygon>'
             )
         out.append("</g>")
     return out
@@ -362,8 +371,11 @@ def _footprint_courtyard_svg(
     is_selected: bool,
     is_movable: bool,
     is_decap: bool = False,
+    show_courtyards: bool = True,
 ) -> str:
     """Generate courtyard lines for a single footprint with state-based styling."""
+    if not show_courtyards:
+        return ""
     if is_decap:
         stroke = DECAP_HALO_COLOR
         extras = ' stroke-width="0.15" stroke-dasharray="0.6 0.3" opacity="0.95"'
@@ -430,14 +442,29 @@ def _footprint_pads_svg(
         x, y = _fmt(px), _fmt(py)
         w, h = pad.size_mm
         label = ""
-        # Close-zoom net labels for rails only (bounds DOM growth):
-        # hidden by default, shown via .zoom-close on the viewport.
-        if net and (is_power_net_effective(net, extra_power) or is_ground_net(net)):
+        # Close-zoom net labels on every netted pad. Off by default
+        # (viewer "Pad labels" toggle + .zoom-close gate), so the DOM cost
+        # only lands when the user asks for them.
+        if net:
+            # Sit the label just outside the pad's rotated footprint: for a
+            # rect w×h at angle a, the world half-height is
+            # (h/2)|cos a| + (w/2)|sin a|, so vertical pads label above the
+            # true top edge (not the unrotated h/2, which lands on a neighbor).
+            rad = math.radians((-pad.angle_deg) % 360.0)
+            half_y = (h / 2.0) * abs(math.cos(rad)) + (w / 2.0) * abs(math.sin(rad))
+            # Censor unconnected pads: the parser dummies up a per-pad net
+            # name (``__UNNETTED__...``) and KiCad uses ``unconnected-...``,
+            # neither of which is a real net to show. Blank the visible text
+            # to a space, keeping data-net/title for identification.
+            unconnected = net.startswith(DUMMY_NET_PREFIX) or net.startswith("unconnected-")
+            shown = " " if unconnected else html.escape(net)
             label = (
                 f'<text class="pad-net-label" data-net="{html.escape(net)}" '
-                f'x="{x}" y="{_fmt(py - h / 2.0 - 0.4)}" text-anchor="middle" '
+                f'x="{x}" y="{_fmt(py - half_y - 0.15)}" text-anchor="middle" '
                 f'font-family="monospace" font-size="0.8" fill="{color}" '
-                f'pointer-events="none">{html.escape(net)}</text>'
+                f'stroke="#0e1216" stroke-width="0.05" paint-order="stroke" '
+                f'pointer-events="none"><title>{html.escape(net)}</title>'
+                f'{shown}</text>'
             )
 
         # Pad angle is the file's effective board orientation (pcbnew rewrites
@@ -530,7 +557,13 @@ def _footprint_ref_svg(fp) -> str:
             try:
                 thick = float(label.thickness_mm)
             except (TypeError, ValueError, AttributeError):
-                thick = 0.15
+                thick = 0.03
+            # Cap the ink fattening: the filed thickness paints a wide
+            # paint-order-stroke halo that, zoomed in, blurs monospace
+            # glyphs into gray blocks (reads as fab metadata). Keep the
+            # fill+stroke color pair (state-CSS invariant) but thin the
+            # stroke so labels read as text, not slabs.
+            thick = min(thick, 0.03)
             # KiCad plots the text em at 4/3 the font height (its own
             # SVG export writes font-size 1.3333 for a 1.0 font, 2.8
             # for 2.1, …), centers the advance on the anchor, and draws
@@ -547,26 +580,31 @@ def _footprint_ref_svg(fp) -> str:
             # DRC geometry (which keep the filed angle) still agree.
             ea = angle % 180.0 if getattr(label, "mirrored", False) else angle
             rot = f' transform="rotate({_fmt(ea)} {_fmt(cx)} {_fmt(cy)})"' if ea else ""
+            lbl_title = html.escape(label.text)
             return (
                 f'<text x="{_fmt(cx)}" y="{_fmt(cy)}" '
                 f'fill="{REF_TEXT}" stroke="{REF_TEXT}" '
                 f'stroke-width="{_fmt(thick)}" paint-order="stroke" '
                 f'font-family="monospace" font-size="{_fmt(fs)}" '
                 f'text-anchor="middle"{rot}>'
+                f'<title>{lbl_title}</title>'
                 f"{html.escape(label.text)}</text>"
             )
     label_text = fp.ref or (fp.uuid[:8] if fp.uuid else "")
     if not label_text:
         return ""
     cx, cy = _courtyard_centroid(fp)
-    # Same fill+stroke pair as the labeled path (default 0.15 mm filed
-    # thickness): a fill-only fallback renders visibly thinner than real
-    # refs and breaks the state-CSS invariant that stroke matches fill.
+    # Same fill+stroke pair as the labeled path, with the stroke capped at
+    # 0.06 mm so a fill-only-fallback ref reads as clean text, not a fattened
+    # gray block. Fill-only alone breaks the state-CSS invariant (stroke must
+    # match fill), so the thin stroke stays.
+    ref_title = html.escape(label_text)
     return (
         f'<text x="{_fmt(cx)}" y="{_fmt(cy - 0.5)}" '
-        f'fill="{REF_TEXT}" stroke="{REF_TEXT}" stroke-width="0.150" '
+        f'fill="{REF_TEXT}" stroke="{REF_TEXT}" stroke-width="0.03" '
         f'paint-order="stroke" font-family="monospace" font-size="1" '
         f'text-anchor="middle">'
+        f'<title>{ref_title}</title>'
         f"{html.escape(label_text)}</text>"
     )
 
@@ -579,6 +617,7 @@ def _footprints_svg(
     selected_uuids: Set[str],
     extra_power: Collection[str] = (),
     color_mode: str = "net",
+    show_courtyards: bool = True,
 ) -> List[str]:
     """Generate all footprint elements (courtyards, pads, refs) grouped by footprint.
 
@@ -623,9 +662,14 @@ def _footprints_svg(
         # Ref text rides in its own inner group so the motion player can
         # apply the per-frame label slide (ldx, ldy) without touching the
         # part transform. Pointer events stay on the footprint group.
+        # Hovering a title-less child (courtyard line, ref label) shows the
+        # footprint name, not the board-name root <title>.
+        fp_title = html.escape(fp.ref) if fp.ref else html.escape(fp.uuid)
         fp_group = [
             f'<g class="{cls}" data-fp-uuid="{fp.uuid}">',
-            _footprint_courtyard_svg(fp, is_locked, is_pinned, is_selected, is_movable, is_decap),
+            f'<title>{fp_title}</title>',
+            _footprint_courtyard_svg(fp, is_locked, is_pinned, is_selected, is_movable, is_decap,
+                                     show_courtyards=show_courtyards),
             _footprint_pads_svg(fp, colors, flip, fp.angle_deg, extra_power,
                                 color_mode=color_mode, layers=layers),
             f'<g class="label" data-label-for="{fp.uuid}" pointer-events="none">'
@@ -663,7 +707,8 @@ def _ghost_footprints_svg(
         cls = "footprint fp-ghost" + (" fp-selected" if is_selected else "")
         # data-fp-uuid reuses the real-footprint client paths
         # (click-select, motion transforms, force vectors).
-        out.append(f'<g class="{cls}" data-fp-uuid="{fp.uuid or ""}">')
+        gtitle = html.escape((fp.ref or (fp.uuid or "")) + " (ghost)")
+        out.append(f'<g class="{cls}" data-fp-uuid="{fp.uuid or ""}"><title>{gtitle}</title>')
         # Courtyard lines
         for (x1, y1), (x2, y2) in _courtyard_edges(fp):
             out.append(
@@ -1026,11 +1071,18 @@ def _proposal_overlay(model: BoardModel, proposal: PlacementProposal) -> List[st
     for fp in model.footprints:
         if fp.uuid not in proposal.deltas:
             continue
+        # Per-part group with a title so the original-position courtyard
+        # names the part (e.g. "R9 (original)") instead of falling back to
+        # the board-name root <title>.
+        gtitle = html.escape((fp.ref or fp.uuid) + " (original)")
+        lines = []
         for (x1, y1), (x2, y2) in _courtyard_edges(fp):
-            out.append(
+            lines.append(
                 f'<line x1="{_fmt(x1)}" y1="{_fmt(y1)}" '
                 f'x2="{_fmt(x2)}" y2="{_fmt(y2)}"/>'
             )
+        out.append(f'<g data-fp-uuid="{fp.uuid}"><title>{gtitle}</title>'
+                   + "".join(lines) + "</g>")
     out.append("</g>")
     arrows = [f'<g stroke="{MOVE_ARROW}" stroke-width="0.2">']
     for fp in model.footprints:
@@ -1062,6 +1114,7 @@ def render_board_svg(
     extra_power_nets: Collection[str] = (),
     show_fills: bool = False,
     color_mode: str = "net",
+    show_courtyards: bool = True,
 ) -> str:
     """Build the full SVG document for ``model`` (millimeter user units).
 
@@ -1119,7 +1172,7 @@ def render_board_svg(
     parts.extend(_edge_cuts_svg(model))
     parts.extend(_zones_svg(model, extra_power_nets, show_fills=show_fills))
     parts.extend(_footprints_svg(view, colors, locked_uuids, pinned, selected, extra_power_nets,
-                                 color_mode=color_mode))
+                                 color_mode=color_mode, show_courtyards=show_courtyards))
     parts.extend(_ghost_footprints_svg(view, colors))
     parts.extend(_tracks_svg(model, colors, color_mode=color_mode))
     parts.extend(_vias_svg(model, colors, color_mode=color_mode))
