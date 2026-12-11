@@ -70,7 +70,7 @@ const PARAM_DESC = {
   friction_N: "Dry-friction deadband (newtons). Whole footprint freezes when all pad forces below this. Default 1e-6 N.",
   align_angle_k_N: "Manhattan-snap stiffness: constant-magnitude tangential couple (N), signed toward the nearest compass mode (0/90). Outliers rotate at a steady rate until inside the deadband; parts on a mode feel nothing. 0 = off. Tidy: 3e-3. Log scale.",
   align_pos_k_N_m: "Weak position leash (N/m) toward the pose held at the last align recompute — or the frozen row baseline/pitch frame for row-engaged parts — so rotating bodies settle instead of drifting. Anchors refresh as the board moves; wall pressure still ejects. 0 = off (also disables rows). Tidy: 0.5. Log scale.",
-  align_deadband_deg: "Consensus error below this (degrees) is not an outlier: no torque. Diagonals and neat neighborhoods are never churned. Tidy: 10.",
+  align_deadband_deg: "Consensus error below this (degrees) is not an outlier: no torque. Diagonals and neat neighborhoods are never churned. Tidy: 5.",
   align_radius_m: "Neighbor search radius for mode agreement. Shown in mm; stored in meters. Only the 6 nearest parts inside count as neighbors. Tidy: 20mm.",
 };
 
@@ -291,7 +291,7 @@ async function loadParams(defaultsOnly = false) {
 const REGIME_PRESETS = {
   cluster: { attraction_k_N: 0.05, wall_k_N: 0.025, damping_Ns_m: 0.08, dt_s: 2e-3, vmax_m_s: 1.0, friction_N: 1e-6, wall_halo_m: 0.001, cross_layer_pin_halo_m: 0.0007, wall_exponent: 1.0, convergence_eps_m: 2e-5, align_angle_k_N: 0, align_pos_k_N_m: 0, align_deadband_deg: 10, align_radius_m: 0.020, unjam_enabled: false },
   legalize: { attraction_k_N: 0.004, wall_k_N: 0.1, damping_Ns_m: 0.12, dt_s: 1e-3, vmax_m_s: 1.0, friction_N: 1e-6, wall_halo_m: 0.0005, cross_layer_pin_halo_m: 0.0007, wall_exponent: 2.0, convergence_eps_m: 2e-5, align_angle_k_N: 0, align_pos_k_N_m: 0, align_deadband_deg: 10, align_radius_m: 0.020, unjam_enabled: true, unjam_hop_mm: 1.0, unjam_max_trips: 3 },
-  tidy: { attraction_k_N: 0.002, wall_k_N: 0.1, damping_Ns_m: 0.12, dt_s: 1e-3, vmax_m_s: 1.0, friction_N: 1e-4, wall_halo_m: 0.0005, cross_layer_pin_halo_m: 0.0007, wall_exponent: 2.0, convergence_eps_m: 2e-5, align_angle_k_N: 3e-3, align_pos_k_N_m: 0.5, align_deadband_deg: 10, align_radius_m: 0.020, contact_tangent_gamma: 0, max_iterations: 150, unjam_enabled: false },
+  tidy: { attraction_k_N: 0.002, wall_k_N: 0.1, damping_Ns_m: 0.12, dt_s: 1e-3, vmax_m_s: 1.0, friction_N: 1e-4, wall_halo_m: 0.0005, cross_layer_pin_halo_m: 0.0007, wall_exponent: 2.0, convergence_eps_m: 2e-5, align_angle_k_N: 3e-3, align_pos_k_N_m: 0.5, align_deadband_deg: 5, align_radius_m: 0.020, contact_tangent_gamma: 0, max_iterations: 150, unjam_enabled: false },
 };
 
 async function applyRegimePreset(name) {

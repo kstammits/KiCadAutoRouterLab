@@ -404,8 +404,8 @@ def apply_align_forces(
 # force term, and the wall law still vets every move the same iteration.
 _ROW_MIN_PARTS = 3
 _ROW_BAND_MM = 3.0
-_ROW_BASE_DEADBAND_MM = 1.0
-_ROW_PITCH_DEADBAND_MM = 1.5
+_ROW_BASE_DEADBAND_MM = 0.5
+_ROW_PITCH_DEADBAND_MM = 0.75
 
 
 def courtyard_half_extents(fp) -> Tuple[float, float]:

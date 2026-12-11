@@ -63,7 +63,7 @@ TIDY = {
     "wall_halo_m": 0.0005, "cross_layer_pin_halo_m": 0.0007,
     "wall_exponent": 2.0, "convergence_eps_m": 2e-5,
     "align_angle_k_N": 3e-3, "align_pos_k_N_m": 0.5,
-    "align_deadband_deg": 10, "align_radius_m": 0.020,
+    "align_deadband_deg": 5, "align_radius_m": 0.020,
     "contact_tangent_gamma": 0, "max_iterations": 150,
     "unjam_enabled": False,
 }
