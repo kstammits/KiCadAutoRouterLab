@@ -22,6 +22,7 @@ from kicad_autorouter.board_model import (
     Point,
     arcs,
     board_model,
+    sample_circular_arc,
     tracks,
 )
 from kicad_autorouter.io import parse_file as parse_tree
@@ -154,18 +155,26 @@ def test_tube111_c2tubeout_stays_inside_outline():
         ShapelyPolygon([(p.x_mm, p.y_mm) for p in r.polygon])
         for r in model.board_regions
     ]
+    # Emitted copper = tracks AND arcs (ADR-0016); smoothing can render
+    # a short net entirely as arcs, so a track-only scan is blind copper.
+    def _samples(seg) -> list[ShapelyPoint]:
+        if hasattr(seg, "mid"):
+            return [ShapelyPoint(x, y) for x, y in sample_circular_arc(
+                (seg.start.x_mm, seg.start.y_mm),
+                (seg.mid.x_mm, seg.mid.y_mm),
+                (seg.end.x_mm, seg.end.y_mm), 8)]
+        return [ShapelyPoint((seg.start.x_mm + seg.end.x_mm) / 2.0,
+                             (seg.start.y_mm + seg.end.y_mm) / 2.0)]
+
     checked = 0
-    for tr in tracks(result.pcb_tree):
-        if tr.net_name != "C2TubeOut":
+    for seg in list(tracks(result.pcb_tree)) + list(arcs(result.pcb_tree)):
+        if seg.net_name != "C2TubeOut":
             continue
-        mid = ShapelyPoint(
-            (tr.start.x_mm + tr.end.x_mm) / 2.0,
-            (tr.start.y_mm + tr.end.y_mm) / 2.0,
-        )
-        assert any(p.covers(mid) for p in polys), (
-            f"C2TubeOut left board outline: {tr.start}-{tr.end}"
-        )
-        checked += 1
+        for pt in _samples(seg):
+            assert any(p.covers(pt) for p in polys), (
+                f"C2TubeOut left board outline: {seg.start}-{seg.end}"
+            )
+            checked += 1
     assert checked > 0, "expected C2TubeOut copper"
 
 
