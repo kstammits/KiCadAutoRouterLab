@@ -37,6 +37,7 @@ from kicad_autorouter.io import (  # noqa: E402
 from kicad_autorouter.placement.params import PlacementParams  # noqa: E402
 from kicad_autorouter.placement.legality import check_legality  # noqa: E402
 from kicad_autorouter.placement.runner import run_placement  # noqa: E402
+from kicad_autorouter.placement.tidy_metrics import tidy_summary  # noqa: E402
 from kicad_autorouter.sexpr import parse_file, to_sexpr  # noqa: E402
 
 FIXTURES = REPO / "tests" / "fixtures"
@@ -99,12 +100,29 @@ def _apply_stage(tree, model, proposal) -> tuple:
 
 def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
                 jitter_mm: float = 0.0, seed: int = 0,
-                extra_passes: int = 0, skip_tidy: bool = False) -> dict:
+                extra_passes: int = 0, skip_tidy: bool = False,
+                save_poses: bool = False) -> dict:
     src = BOARDS[board]
     model = board_model(parse_file(src))
     tree = parse_file(src)
     t0 = time.perf_counter()
     stages = []
+    pose_order = {"place": 1, "legalize": 2, "tidy": 3}
+
+    def _save_pose(tree, stage: str):
+        """Persist one intermediate pose so metric deltas have files.
+
+        Snapshots keep the tree's current copper (only footprints move
+        between stages), so a pose file scores identically to the
+        in-memory model logged for that stage.
+        """
+        if not save_poses:
+            return
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"{src.stem}_pose{pose_order[stage]}" \
+                         f"_{stage}_s{seed}.kicad_pcb"
+        out.write_text(to_sexpr(tree) + "\n", encoding="utf-8")
+        print(f"  pose saved: {out.name}", flush=True)
     # Seed jitter: perturb unlocked footprints with a seeded RNG before
     # stage 1 so the sim settles into a different basin (another view).
     # Ghosts are fixed anchors — never touched. jitter_mm=0 (default)
@@ -135,28 +153,38 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
     tree, applied, skipped = _apply_stage(tree, model, proposal)
     model = apply_deltas(model, proposal.deltas or {},
                          label_deltas=getattr(proposal, "label_deltas", None))
+    m = tidy_summary(model)
     stages.append({"stage": "place", "applied": applied, "skipped": skipped,
                    "stop": proposal.stop_reason,
                    "legal": bool(proposal.legality_is_legal),
                    "overlaps": len(proposal.overlapping_pairs or ()),
-                   "walls": len(proposal.wall_violations or ())})
+                   "walls": len(proposal.wall_violations or ()),
+                   "metrics": m})
     print(f"  place: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
-          f"nudged={applied} skipped={skipped}", flush=True)
+          f"nudged={applied} skipped={skipped} "
+          f"m_orient={m['m_orient']:.3f} m_row={m['m_row']:.3f} m_col={m['m_col']:.3f} "
+          f"fill={m['fill']:.3f} m_gap={m['m_gap']:.3f}", flush=True)
+    _save_pose(tree, "place")
     # Stage 2: legalize (deterministic unjam: same board = identical hops).
     params = PlacementParams.from_dict(dict(LEGALIZE))
     proposal = run_placement(model, params)
     tree, applied, skipped = _apply_stage(tree, model, proposal)
     model = apply_deltas(model, proposal.deltas or {},
                          label_deltas=getattr(proposal, "label_deltas", None))
+    m = tidy_summary(model)
     stages.append({"stage": "legalize", "applied": applied, "skipped": skipped,
                    "stop": proposal.stop_reason,
                    "legal": bool(proposal.legality_is_legal),
                    "overlaps": len(proposal.overlapping_pairs or ()),
                    "walls": len(proposal.wall_violations or ()),
-                   "unjam_trips": len(getattr(proposal, "unjam_trips", ()) or ())})
+                   "unjam_trips": len(getattr(proposal, "unjam_trips", ()) or ()),
+                   "metrics": m})
     print(f"  legalize: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
           f"nudged={applied} skipped={skipped} "
-          f"unjam={len(getattr(proposal, 'unjam_trips', ()) or ())}", flush=True)
+          f"unjam={len(getattr(proposal, 'unjam_trips', ()) or ())} "
+          f"m_orient={m['m_orient']:.3f} m_row={m['m_row']:.3f} m_col={m['m_col']:.3f} "
+          f"fill={m['fill']:.3f} m_gap={m['m_gap']:.3f}", flush=True)
+    _save_pose(tree, "legalize")
     # Stage 3: tidy (skipped with skip_tidy — legalize pose ships as-is).
     if skip_tidy:
         print("  tidy: skipped", flush=True)
@@ -166,13 +194,18 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
         tree, applied, skipped = _apply_stage(tree, model, proposal)
         model = apply_deltas(model, proposal.deltas or {},
                              label_deltas=getattr(proposal, "label_deltas", None))
+        m = tidy_summary(model)
         stages.append({"stage": "tidy", "applied": applied, "skipped": skipped,
                        "stop": proposal.stop_reason,
                        "legal": bool(proposal.legality_is_legal),
                        "overlaps": len(proposal.overlapping_pairs or ()),
-                       "walls": len(proposal.wall_violations or ())})
+                       "walls": len(proposal.wall_violations or ()),
+                       "metrics": m})
         print(f"  tidy: stop={proposal.stop_reason} legal={proposal.legality_is_legal} "
-              f"nudged={applied} skipped={skipped}", flush=True)
+              f"nudged={applied} skipped={skipped} "
+              f"m_orient={m['m_orient']:.3f} m_row={m['m_row']:.3f} m_col={m['m_col']:.3f} "
+              f"fill={m['fill']:.3f} m_gap={m['m_gap']:.3f}", flush=True)
+        _save_pose(tree, "tidy")
     # Extra passes: re-run legalize with a fat budget until the geometric
     # audit is clean (zero overlaps, zero wall violations). Default 0
     # leaves the classic 3-stage behavior untouched.
@@ -196,6 +229,17 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
         print(f"  separate{p}: stop={proposal.stop_reason} "
               f"legal={proposal.legality_is_legal} nudged={applied} "
               f"(pre-pass overlaps={n_ov} walls={n_w})", flush=True)
+    # Tidy success = pose deltas the tidy stage moved on its own account:
+    # legalize-pose -> tidy-pose metric shifts. A skipped tidy is a pure
+    # pass-through (zero deltas).
+    base = next((st.get("metrics") for st in stages if st.get("stage") == "legalize"), None)
+    end = next((st.get("metrics") for st in stages if st.get("stage") == "tidy"), base)
+    if base is not None and end is not None:
+        delta = {k: end[k] - base[k] for k in end}
+        stages.append({"stage": "tidy-delta", "metrics": delta})
+        print(f"  tidy-delta: m_orient{delta['m_orient']:+.3f} m_row{delta['m_row']:+.3f} "
+              f"m_col{delta['m_col']:+.3f} fill{delta['fill']:+.3f} "
+              f"m_gap{delta['m_gap']:+.3f}", flush=True)
     # Fresh routing start: rip up all copper (footprints moved).
     all_nets = {n for n, conns in model.nets.items() if conns}
     tree = rip_up_nets(tree, set(all_nets))
@@ -227,6 +271,9 @@ def main() -> int:
                          "geometric audit is clean. 0 = classic pipeline.")
     ap.add_argument("--no-tidy", action="store_true",
                     help="Skip the tidy stage; the legalize pose ships as-is.")
+    ap.add_argument("--save-poses", action="store_true",
+                    help="Write per-stage pose files (post-place/legalize/tidy) "
+                         "so tidy-metric deltas can be scored from disk.")
     args = ap.parse_args()
 
     boards = ["tube111", "dccf"] if args.board == "both" else [args.board]
@@ -235,7 +282,8 @@ def main() -> int:
     summary = [place_board(b, out_dir, args.max_iterations,
                            jitter_mm=args.jitter_mm, seed=args.seed,
                            extra_passes=args.extra_passes,
-                           skip_tidy=args.no_tidy)
+                           skip_tidy=args.no_tidy,
+                           save_poses=args.save_poses)
                for b in boards]
     (out_dir / "place_summary.json").write_text(json.dumps(summary, indent=2))
     print(f"wrote {out_dir / 'place_summary.json'}")

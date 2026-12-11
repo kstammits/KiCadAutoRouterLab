@@ -39,6 +39,7 @@ from kicad_autorouter.board_model import sample_circular_arc  # noqa: E402
 from kicad_autorouter.board_model.model import (  # noqa: E402
     seed_power_nets_from_netclasses,
 )
+from kicad_autorouter.placement.tidy_metrics import tidy_summary  # noqa: E402
 from kicad_autorouter.routing.flow import run_product_flow  # noqa: E402
 from kicad_autorouter.routing.params import RoutingParams  # noqa: E402
 from kicad_autorouter.routing.power import identify_power_nets  # noqa: E402
@@ -261,6 +262,9 @@ def main() -> int:
                                   {k: v for k, v in st.items() if k != "stage"}), flush=True)
     tree = parse_file(placed["out"])
     model = board_model(tree)
+    tm = tidy_summary(model)
+    print("tidy-metrics: m_orient=%.3f m_row=%.3f m_col=%.3f fill=%.3f m_gap=%.3f" % (
+        tm["m_orient"], tm["m_row"], tm["m_col"], tm["fill"], tm["m_gap"]), flush=True)
     extra = seed_power_nets_from_netclasses(model)
     nets = [n for n, conns in model.nets.items() if len(conns) >= 2]
     # Caller-side composition: power, then ground, then the rest in
@@ -352,10 +356,13 @@ def main() -> int:
         str(before_pcb), str(after_pcb), picks,
         "%s seed %d: all nets before/after" % (args.board, args.seed),
         "Placed (jitter %.2fmm, seed %d) then routed (before) vs shipped "
-        "copper (after) from one product run. Bright pink = F.Cu, bright "
+        "copper (after) from one product run. Placed-pose tidy metrics: "
+        "m_orient %.3f, m_row %.3f, m_col %.3f, fill %.3f, m_gap %.3f. "
+        "Bright pink = F.Cu, bright "
         "blue = B.Cu, dimmed full board behind. AUDIT-FAIL marks nets "
         "the final-copper audit rejected."
-        % (args.jitter_mm, args.seed)))
+        % (args.jitter_mm, args.seed, tm["m_orient"], tm["m_row"], tm["m_col"],
+           tm["fill"], tm["m_gap"])))
     print("wrote %s" % gallery_html, flush=True)
     return 0
 
