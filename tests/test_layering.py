@@ -73,3 +73,79 @@ def test_svg_render_leaf_deps():
     from kicad_autorouter.validate import DEFAULT_IGNORED_TYPES
 
     assert svg.DEFAULT_IGNORED_TYPES is DEFAULT_IGNORED_TYPES
+
+
+def _top_level_imports_of(src: str, modules) -> list:
+    """Top-level (unindented) imports of ``modules``.
+
+    Call-time lazy imports inside functions are allowed — they exist for
+    monkeypatching and to break cycles at import time — so indented lines
+    are skipped. Only module-level imports count as dependency edges.
+    """
+    hits = []
+    lines = src.splitlines()
+    for m in modules:
+        for line in lines:
+            if line.startswith((" ", "\t")):
+                continue
+            if (line.startswith(f"from .{m} import")
+                    or line.startswith(f"from kicad_autorouter.routing.{m} import")
+                    or line.startswith(f"import kicad_autorouter.routing.{m}")
+                    or line == f"from . import {m}"):
+                hits.append((m, line))
+    return hits
+
+
+def test_shove_measurement_modules_are_leaves():
+    """shove_propose / shove_measure measure; they must never reach the
+    commit paths (pipeline / router / flow) at top level (0003 / 0022)."""
+    from pathlib import Path
+
+    routing = (Path(__file__).resolve().parent.parent
+               / "src" / "kicad_autorouter" / "routing")
+    for name in ("shove_propose.py", "shove_measure.py"):
+        hits = _top_level_imports_of(
+            (routing / name).read_text(), ("pipeline", "router", "flow"))
+        assert hits == [], (name, hits)
+
+
+def test_connectivity_predicate_is_shared():
+    """Invariant 0027: every adopt/commit path shares the connectivity
+    predicate. shove_propose must use verify's, never a re-implementation."""
+    from kicad_autorouter.routing import shove_propose, verify
+
+    assert shove_propose.net_copper_islands is verify.net_copper_islands
+    assert shove_propose.net_shorts is verify.net_shorts
+
+
+def test_shove_family_has_no_back_edges():
+    """The family edge is one-way: measurement (propose/measure) sits below
+    commit (reconnect/evict/retry). A measurement module importing a commit
+    module would close a cycle."""
+    from pathlib import Path
+
+    routing = (Path(__file__).resolve().parent.parent
+               / "src" / "kicad_autorouter" / "routing")
+    for name in ("shove_propose.py", "shove_measure.py"):
+        hits = _top_level_imports_of(
+            (routing / name).read_text(),
+            ("shove_reconnect", "shove_evict", "retry"))
+        assert hits == [], (name, hits)
+
+
+def test_routing_stages_do_not_import_flow():
+    """flow.py is the orchestrator; stages and shove modules are imported BY
+    flow, never the reverse. A top-level ``from .flow import`` downstream
+    would invert the dependency."""
+    from pathlib import Path
+
+    routing = (Path(__file__).resolve().parent.parent
+               / "src" / "kicad_autorouter" / "routing")
+    offenders = []
+    for f in sorted(routing.glob("*.py")):
+        if f.name == "flow.py":
+            continue
+        hits = _top_level_imports_of(f.read_text(), ("flow",))
+        if hits:
+            offenders.append((f.name, hits))
+    assert offenders == [], offenders

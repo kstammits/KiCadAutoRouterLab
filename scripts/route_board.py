@@ -24,6 +24,7 @@ from kicad_autorouter.board_model import board_model  # noqa: E402
 from kicad_autorouter.board_model.model import (  # noqa: E402
     seed_power_nets_from_netclasses,
 )
+from kicad_autorouter.routing.diagnostics import write_diagnostics  # noqa: E402
 from kicad_autorouter.routing.flow import run_product_flow  # noqa: E402
 from kicad_autorouter.routing.pipeline import RoutingParams  # noqa: E402
 from kicad_autorouter.sexpr import parse_file, to_sexpr  # noqa: E402
@@ -48,6 +49,8 @@ def main() -> int:
                     help="single pass only (retry_stages=False)")
     ap.add_argument("--drc", action="store_true",
                     help="run kicad-cli DRC on the written board")
+    ap.add_argument("--no-diagnostics", action="store_true",
+                    help="skip the <out>.diagnostics.json sidecar")
     args = ap.parse_args()
 
     board = Path(args.board)
@@ -92,6 +95,13 @@ def main() -> int:
     if result.failed_reasons:
         for net, reason in sorted(result.failed_reasons.items()):
             print(f"  FAILED {net}: {reason}")
+    if not args.no_diagnostics:
+        diag_path = out.with_name(f"{out.stem}.diagnostics.json")
+        try:
+            wrote = write_diagnostics(result, info, diag_path, model)
+            print(f"diagnostics -> {wrote}")
+        except Exception as exc:  # noqa: BLE001 — diagnostics never fail the run
+            print(f"diagnostics skipped: {exc}")
     if args.drc:
         from kicad_autorouter.validate import validate_pcb  # noqa: E402
         rep = validate_pcb(out)
