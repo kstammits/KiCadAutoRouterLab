@@ -340,17 +340,6 @@ placed boards — use two stages):
   job), `max_iterations` 150 — weak enough that the wall still wins
   every shove.
 
-Sanity anchor: an 0805 (2.5 mm² courtyard, ~8 mg) at `k_attr = 50 µN`
-accelerates at ~6 m/s² — brisk but sub-ballistic at 1 ms steps
-(`v·dt ≈ 6 µm/step`).
-
-Known residual: DCCF keeps locked source overlaps (e.g. D5/Q2), and longer
-legalize budgets can regrow attraction-dominated squeezes (e.g. C10/U2). The
-equilibrium is stiffness-independent; resolving it needs anchor-side or
-placement-level work, not a stiffer wall. Honest stopping means wedge depth
-can grow with longer budgets on attraction-dominated traps, so depth is not
-progress.
-
 ## 4. Mass model
 
 `data/footprint_mass.json`: exact `footprint_id` → keyword substring →

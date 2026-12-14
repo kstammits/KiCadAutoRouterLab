@@ -2,8 +2,7 @@
 
 Upstream sources for the guidance in
 [`autorouting_glossary.md`](autorouting_glossary.md). Local KiCad manuals and
-Wikipedia copies are not vendored; use the links below or restore copies with
-the recipes at the end.
+Wikipedia copies are not vendored; use the links below.
 
 ## KiCad documentation
 
@@ -40,40 +39,3 @@ the recipes at the end.
     on stderr.
   - `--exit-code-violations` makes the exit code reflect DRC/ERC violations
     instead of only load failures.
-- **kicad-cli location on this machine:**
-  `/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli` (not on PATH).
-
-## Restoring local copies
-
-KiCad manuals (requires `markdownify`):
-
-```sh
-PYTHONPATH=$(mktemp -d) python3 - <<'EOF'
-from markdownify import MarkdownConverter
-import pathlib
-src = pathlib.Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/help/en")
-dst = pathlib.Path("docs/kicad")
-dst.mkdir(parents=True, exist_ok=True)
-conv = MarkdownConverter(heading_style="ATX", bullets="-")
-for name in ["pcbnew.html", "kicad.html", "cli.html", "eeschema.html"]:
-    (dst / name.replace(".html", ".md")).write_text(
-        conv.convert((src / name).read_text()), encoding="utf-8"
-    )
-EOF
-```
-
-Wikipedia articles (example for A*):
-
-```sh
-TMP=$(mktemp -d)
-curl -sf "https://en.wikipedia.org/api/rest_v1/page/mobile-html/A*_search_algorithm" \
-  -o "$TMP/page.html"
-PYTHONPATH="$TMP/py" python3 -c '
-from markdownify import MarkdownConverter
-import pathlib, sys
-conv = MarkdownConverter(heading_style="ATX", bullets="-")
-pathlib.Path("docs/wikipedia/a_star_search_algorithm.md").write_text(
-    conv.convert(pathlib.Path(sys.argv[1]).read_text()), encoding="utf-8"
-)
-' "$TMP/page.html"
-```
