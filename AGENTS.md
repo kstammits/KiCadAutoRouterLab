@@ -113,4 +113,8 @@ archive — read the index there, open a file only when you touch that area.
 - THT terminals are driven to pad center (a plated barrel reads as landed); relief refits
   collapse each chain independently, and only protect relief the chords actually reached
   (a sub-rule corridor-bound net refits freely). (0028)
+- Shipped copper respects the minimum curve size: a fillet arc below the floor (1 mm default) never
+  emits, a corner that cannot afford a floor-sized curve keeps its sharp joint, and human-scale
+  straight runs merge into long chords at tree emission. One knob in `SmoothingCfg`, read by every
+  smoothing, refit, and fillet-emitting call site. (0031)
 - New ADRs: `Status: proposed` until Karl's line. `Date:`, `Implements:`, `Pinned by:` are mandatory.

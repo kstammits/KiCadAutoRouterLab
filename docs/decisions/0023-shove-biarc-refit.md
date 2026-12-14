@@ -1,5 +1,8 @@
 # 0023 — Relief-shove refits its own tent through the biarc fitter
 
+
+Date: 2026-12-09 (recorded 2026-12-13 from git add commit 6b4f2ce)
+Status: unratified (no Karl line on record; index row agrees, awaiting Karl)
 The relief tent manufactures clearance but ships the shoulder as a fan
 of dense chords (tube111 s1 `Net-(R40-Pad1)`: 11→31 track pieces, a
 visible zigzag). ADR-0022's measure-then-vet chose the step; this

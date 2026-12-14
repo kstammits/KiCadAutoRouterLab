@@ -1,5 +1,8 @@
 # 0019 — Leaf types break import cycles; copper lives in board_model
 
+
+Date: 2026-12-07 (recorded 2026-12-13 from git add commit 444d25a)
+Status: unratified (no Karl line on record; index row agrees, awaiting Karl)
 Three import cycles made correctness fragile: `pipeline <-> finish_routes`,
 `pipeline <-> refine` (both via `RoutingResult` bound before submodule
 imports), and the logical `smooth <-> biarc` loop (biarc imported walkability

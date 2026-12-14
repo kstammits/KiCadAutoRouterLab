@@ -1,5 +1,8 @@
 # 0022 — Measure the step, then vet it (measure-then-vet)
 
+
+Date: 2026-12-09 (recorded 2026-12-13 from git add commit 6b4f2ce)
+Status: unratified (no Karl line on record; index row agrees, awaiting Karl)
 Supersedes the ladder-order step choice (keep the ladder, change
 what it tries first). The ladder's largest-first order adopted the
 biggest rung that passed the gates — frequently a leapfrog to a

@@ -1,5 +1,8 @@
 # 0024 — Relief shove ships inside the product flow, tree is the writeback truth
 
+
+Date: 2026-12-09 (recorded 2026-12-13 from git add commit 6b4f2ce)
+Status: unratified (no Karl line on record; index row agrees, awaiting Karl)
 ADRs 0020–0023 built `propose_shove`/`shove_relax_board` as a standalone
 relief engine (UI Shove button, study galleries). Nothing in the shipped
 pipeline used it: `run_product_flow` routed → polished → lifted → groomed

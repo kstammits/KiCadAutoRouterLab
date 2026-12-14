@@ -1,5 +1,8 @@
 # 0018 — In-loop unjam hop for locked-trapped parts
 
+
+Date: 2026-12-05 (recorded 2026-12-13 from git add commit 1aa97cd)
+Status: unratified (no Karl line on record; index row agrees, awaiting Karl)
 Seeded high-jitter placements (`scripts/place_board.py --jitter-mm`) drop
 movables into locked pockets where local forces equilibrate at nonzero
 overlap: the run reports `stalled` + illegal and extra legalize passes

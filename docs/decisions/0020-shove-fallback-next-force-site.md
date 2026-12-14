@@ -1,5 +1,8 @@
 # 0020 — Shove falls back to the next-force site when the worst is unfixable
 
+
+Date: 2026-12-09 (recorded 2026-12-13 from git add commit 6b4f2ce)
+Status: superseded by 0021 (0021's header supersedes 0020's sequential fallback)
 A net's worst squeeze can be unfixable in the single-push model
 (both-walls sandwich, frozen-pin apex) while a fixable secondary
 with room sits elsewhere on the same net. Observed on tube111 s1

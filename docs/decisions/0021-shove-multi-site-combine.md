@@ -1,5 +1,8 @@
 # 0021 — Shove tries every independent run per call and combines disjoint winners
 
+
+Date: 2026-12-09 (recorded 2026-12-13 from git add commit 6b4f2ce)
+Status: unratified (no Karl line on record; index row agrees, awaiting Karl)
 Supersedes 0020's sequential fallback (try worst, recurse on
 failure). A net's pressured samples cluster into contiguous
 per-chain runs, ranked by summed force; each run gets its own

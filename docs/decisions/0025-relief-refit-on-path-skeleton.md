@@ -1,5 +1,8 @@
 # 0025 — Relief refits its fan to an on-path skeleton, smoothed at the rule
 
+
+Date: 2026-12-09 (recorded 2026-12-13 from git add commit 6b4f2ce)
+Status: unratified (no Karl line on record; index row agrees, awaiting Karl)
 ADR-0024 shipped relief in the product flow, but the shove-then-refit
 output was rough: the tent displaces copper along a smooth cosine blend
 that is **resampled at the 0.2 mm spark step** before emission, so a
