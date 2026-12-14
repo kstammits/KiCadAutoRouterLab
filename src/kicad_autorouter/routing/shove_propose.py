@@ -109,6 +109,14 @@ _SHOVE_REFIT_MAX_R_MM = 4.0
 # A couple of collapsed shoulder steps already clear tens of degrees, so
 # this floor rejects genuine no-ops without rejecting real smoothing.
 _ROUGHNESS_GAIN_DEG = 8.0
+# Concentration allowance divisor (deg) for the refit no-worsen guard: RDP
+# can fold a distributed bend — spread across many chord joints — into one
+# skeleton joint that reads sharper at the same spot while the copper is
+# strictly smoother. The sharper-joint tolerance grows by one degree per
+# this many degrees of roughness gain the refit earned, so a genuine
+# fan-collapse cleanup is adopted while a small-gain refit that sharpens a
+# joint is still vetoed.
+_SHOVE_CONCENTRATION_GAIN_DIV = 8.0
 # Independent pressured runs attempted per call: the worst site no
 # longer has to fail before a fixable secondary is tried — every
 # distinct run gets its own ladder, and chain-disjoint winners ship
@@ -401,6 +409,8 @@ def _build_grid_ctx(model, net_name, params, clearance_mm: float = 0.5):
             "origin": tuple(grid.origin_mm),
             "layer_idx": {name: i for i, name in enumerate(layers)},
             "n_layers": len(layers),
+            "min_radius_cells": float(
+                getattr(params, "arc_min_radius_mm", 0.0) or 0.0) / res,
         }
     except Exception:
         return None
@@ -498,7 +508,8 @@ def _refit_chain_copper(chain, moved_pts, changed, grid_ctx, width, layer,
             hard_radius=None, max_radius_cells=_SHOVE_REFIT_MAX_R_MM / res,
             min_leg_cells=3.0,
             sample_spacing_cells=0.5, broad_min_radius_cells=0.0,
-            end_leg_scale=1.0, exempt_ends=False, moved=None)
+            end_leg_scale=1.0, exempt_ends=False, moved=None,
+            min_radius_cells=grid_ctx.get("min_radius_cells", 0.0))
     except Exception:
         return None
     if not pieces:
@@ -1580,10 +1591,14 @@ def _polish_payload(payload, chains, dense, model, net_name, grid_ctx,
     _refit_rough = _candidate_roughness(cand_model, net_name)
     _chord_turn = _candidate_max_turn(_chord_model, net_name)
     _refit_turn = _candidate_max_turn(cand_model, net_name)
-    if _refit_turn > _chord_turn + 1.0:
+    # Concentration allowance: a collapsed fan folds a distributed bend into
+    # one joint that can read sharper while the copper is strictly smoother,
+    # so the no-worsen tolerance widens by the roughness gain the refit earned.
+    _concentration_tol = _refit_no_worsen_tol(_chord_rough, _refit_rough)
+    if _refit_turn > _chord_turn + _concentration_tol:
         if os.environ.get("SHOVE_DEBUG"):
-            print("shove-debug refit vetoed [%s]: sharper joint %.1f>%.1f" % (net_name,
-                _refit_turn, _chord_turn))
+            print("shove-debug refit vetoed [%s]: sharper joint %.1f>%.1f (tol %.1f)" % (net_name,
+                _refit_turn, _chord_turn, _concentration_tol))
         return False
     if _refit_rough > _chord_rough - _ROUGHNESS_GAIN_DEG:
         if os.environ.get("SHOVE_DEBUG"):
@@ -1682,6 +1697,19 @@ def _candidate_roughness(model, net_name) -> float:
     if turns is None:
         return float("inf")
     return sum(turns)
+
+
+def _refit_no_worsen_tol(chord_rough, refit_rough):
+    """Sharper-joint tolerance (deg) for the relief-refit adoption gate.
+
+    A collapsed fan folds a distributed bend into one joint that can read
+    sharper at the same spot while the copper is strictly smoother, so the
+    no-worsen tolerance widens by one degree per
+    _SHOVE_CONCENTRATION_GAIN_DIV degrees of roughness gain the refit
+    earned. Zero or negative gain keeps the base 1.0 deg cell-rounding
+    tolerance, so a small-gain refit that sharpens a joint is still vetoed.
+    """
+    return 1.0 + max(0.0, chord_rough - refit_rough) / _SHOVE_CONCENTRATION_GAIN_DIV
 
 
 def _combine_payloads(payloads, chains, dense, spans, model, net_name,

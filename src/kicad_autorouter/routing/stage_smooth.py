@@ -135,6 +135,7 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
                    min_leg_mm: float = 0.3, sample_mm: float = 0.05,
                    keep_min_radius_mm: float = 0.0,
                    end_leg_scale: float = 1.0,
+                   min_radius_mm: float = 0.0,
                    timings=None):
     """String-pull a successful route before corridor reservation.
 
@@ -192,6 +193,7 @@ def _smooth_result(result, cost_grid, routing_grid, corridor: int, blocked_thres
                 sample_spacing_cells=max(sample_mm / res_mm, 0.25),
                 keep_min_radius_cells=(keep_min_radius_mm / res_mm
                                         if res_mm > 0 else 0.0),
+                min_radius_cells=(min_radius_mm / res_mm if res_mm > 0 else 0.0),
                 timings=timings,
                 end_leg_scale=float(1.0 if end_leg_scale is None else end_leg_scale),
             )

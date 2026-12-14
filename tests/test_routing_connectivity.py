@@ -397,16 +397,20 @@ def test_audit_routed_tree_flags_edge_overhang():
     west = BoardRegion(uuid="w", polygon=(
         Point(0, 0), Point(10, 0), Point(10, 10), Point(0, 10),
         Point(0, 0)), bbox=(0, 10, 0, 10))
-    fps = (_pad("R1", "1", 5, 5, net="X1"),
-           _pad("R2", "1", 8, 5, net="X1"))
 
-    def tree_with(tracks):
+    def tree_with(tracks, north_x):
+        # R3 lands the north track on a pad so the fixture is a clean
+        # terminal-to-terminal trace; only the edge overhang is at issue.
+        fps = (_pad("R1", "1", 5, 5, net="X1"),
+               _pad("R2", "1", 8, 5, net="X1"),
+               _pad("R3", "1", north_x, 8, net="X1"))
         return SimpleNamespace(
             tracks=tuple(tracks), arcs=(), vias=(), footprints=fps,
             copper_layers=("F.Cu", "B.Cu"), zones=(),
             board_regions=(west,),
             nets={"X1": [NetConnection(ref="R1", pad_number="1"),
-                         NetConnection(ref="R2", pad_number="1")]},
+                         NetConnection(ref="R2", pad_number="1"),
+                         NetConnection(ref="R3", pad_number="1")]},
             by_ref={f.ref: f for f in fps},
         )
 
@@ -418,13 +422,13 @@ def test_audit_routed_tree_flags_edge_overhang():
                       width_mm=0.5, layer="F.Cu", net_name="X1")]
 
     # Centerline at x=9.9 (inside) but copper to x=10.15: overhang.
-    out = audit_routed_tree(tree_with(_wide_path(9.9)), {"X1": object()})
+    out = audit_routed_tree(tree_with(_wide_path(9.9), 9.9), {"X1": object()})
     assert set(out["copper_edge"]) == {"X1"}
     assert out["copper_edge"]["X1"]["worst_mm"] > 0.1
     assert "X1" in out["failed_reasons"]
     assert out["connectivity_splits"] == {}
 
     # Pulled inside (copper to x=9.85): clean on all three audits.
-    out = audit_routed_tree(tree_with(_wide_path(9.6)), {"X1": object()})
+    out = audit_routed_tree(tree_with(_wide_path(9.6), 9.6), {"X1": object()})
     assert out["copper_edge"] == {}
     assert out["failed_reasons"] == {}

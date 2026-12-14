@@ -481,6 +481,8 @@ def _egress_attempt(exit_cand: dict, current: NetRouteResult,
         fit_cfg.get("end_leg_scale", 1.0),
         False,
         changed,
+        min_radius_cells=(fit_cfg.get("min_radius_mm", 0.0) / res_mm
+                          if res_mm > 0 else 0.0),
     )
     if pieces_bi is None:
         return "gate", None, math.inf

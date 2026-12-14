@@ -359,7 +359,7 @@ def _route_chunk(
     router, term_set, region_secondary, progress_cb, should_cancel,
     seed_cells, cost_grid, routing_grid, corridor, soft_mask,
     clearance_radius, region_blocked_mask, fit_arcs, max_radius_mm,
-    min_leg_mm, sample_mm, keep_min_radius_mm, params, model, timings,
+    min_leg_mm, sample_mm, keep_min_radius_mm, min_radius_mm, params, model, timings,
     net_name, tag="", width_mm=None, verify_share=None, trunk_root=None,
     region_idx=None, chunk_idx=None, n_chunks=None,
 ):
@@ -489,6 +489,7 @@ def _route_chunk(
                 min_leg_mm=cfg["min_leg_mm"],
                 sample_mm=cfg["sample_mm"],
                 keep_min_radius_mm=cfg["keep_min_radius_mm"],
+                min_radius_mm=cfg["min_radius_mm"],
                 **smooth_cfg_kwargs(cfg),
                 timings=timings,
             )
@@ -582,7 +583,8 @@ def _route_chunk(
                             max_radius_mm=_cfg2["max_radius_mm"],
                             min_leg_mm=_cfg2["min_leg_mm"],
                             sample_mm=_cfg2["sample_mm"],
-                        keep_min_radius_mm=_cfg2["keep_min_radius_mm"],
+                            min_radius_mm=_cfg2["min_radius_mm"],
+                            keep_min_radius_mm=_cfg2["keep_min_radius_mm"],
                         **_sckw(_cfg2),
                         timings=timings,
                     )
@@ -828,7 +830,8 @@ def route_gap_terminals(
         seed or None, cost_grid, routing_grid, setup.corridor,
         setup.soft_mask, setup.clearance_radius, region_blocked,
         params.arc_fillets, params.arc_max_radius_mm, params.arc_min_leg_mm,
-        params.arc_sample_mm, params.arc_keep_min_radius_mm, params, model,
+        params.arc_sample_mm, params.arc_keep_min_radius_mm,
+        params.arc_min_radius_mm, params, model,
         timings, net_name, "gap ", setup.width_mm,
         verify_share=setup.verify_share_for(region_idx),
         trunk_root=None, region_idx=region_idx, chunk_idx=0, n_chunks=1,

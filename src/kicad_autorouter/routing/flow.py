@@ -25,9 +25,14 @@ from dataclasses import dataclass, field, fields, replace
 from typing import Collection, Dict, List, Optional, Tuple
 
 import numpy as np
+import tempfile
+from pathlib import Path
 
 from ..board_model import BoardModel, board_model
+from ..drc import run_drc_on_tree
 from ..io import rip_up_nets
+from ..sexpr import parse_file, to_sexpr
+from ..validate import refill_zones
 from .grid import RoutingGrid, create_grid_from_model
 from .groom import groom_routes
 from .obstacles import build_occupancy_grid
@@ -708,6 +713,33 @@ def prune_floating_stubs(tree, params, model, nets, extra_power=()):
                     continue
         return False
 
+    def _endpoint_shared(pt: Tuple[float, float], net: str,
+                         excluded: set) -> bool:
+        """True if ``pt`` coincides with another track/arc endpoint of net
+        (within contact epsilon), excluding tracks/arcs in ``excluded``."""
+        px, py = pt
+        for tr in getattr(model, "tracks", ()):
+            if getattr(tr, "net_name", None) != net:
+                continue
+            if id(tr) in excluded:
+                continue
+            if (math.hypot(px - float(tr.start.x_mm),
+                           py - float(tr.start.y_mm)) <= _CONTACT_EPS_MM or
+                    math.hypot(px - float(tr.end.x_mm),
+                               py - float(tr.end.y_mm)) <= _CONTACT_EPS_MM):
+                return True
+        for ar in getattr(model, "arcs", ()):
+            if getattr(ar, "net_name", None) != net:
+                continue
+            if id(ar) in excluded:
+                continue
+            if (math.hypot(px - float(ar.start.x_mm),
+                           py - float(ar.start.y_mm)) <= _CONTACT_EPS_MM or
+                    math.hypot(px - float(ar.end.x_mm),
+                               py - float(ar.end.y_mm)) <= _CONTACT_EPS_MM):
+                return True
+        return False
+
     changed: List[str] = []
     saved = 0.0
     for net in sorted(n or "" for n in nets):
@@ -735,6 +767,12 @@ def prune_floating_stubs(tree, params, model, nets, extra_power=()):
         for t in sorted(short, key=_len):
             if _touches_terminal(t, polys):
                 continue  # pad/via connector, not a dead spur: keep
+            s = (float(t.start.x_mm), float(t.start.y_mm))
+            e = (float(t.end.x_mm), float(t.end.y_mm))
+            excluded = drop_ids | {id(t)}
+            if _endpoint_shared(s, net, excluded) and _endpoint_shared(e, net,
+                                                                       excluded):
+                continue  # both ends terminated: removing t would create gaps
             keep = [x for x in all_net_tracks
                     if id(x) not in drop_ids and id(x) != id(t)]
             trial = replace(
@@ -804,6 +842,11 @@ _THt_ATTACH_MAX_MM = 0.6   # a terminal leg's free end counts as belonging
 #                             from the pad copper; farther means the copper
 #                             never reached the pad (a split the audit owns,
 #                             not something to fake with a feed).
+_GRAZE_BAND_MM = 0.8       # an endpoint the dangling audit (ADR 0032) flags
+#                             stops at most this far from the copper it was
+#                             routed to reach — a pad, a via, or a same-net
+#                             joint — so it is a grid-quantization graze worth
+#                             closing with a feed, not a genuine air gap.
 
 
 def attach_tht_terminals_to_center(tree, params, model, nets, extra_power=()):
@@ -815,15 +858,15 @@ def attach_tht_terminals_to_center(tree, params, model, nets, extra_power=()):
     grazes the annulus and overlaps by the trace half-width. Electrically
     that is a connection, but it looks and reads like a pin that was
     missed, and a Gerber-independent solid join is what we want for a
-    through-hole. This terminal stage adds a short radial feed from the
-    nearest same-net free endpoint into each THT pad's center, on that
-    endpoint's layer.
+    through-hole. This terminal stage adds a short radial feed from every
+    same-net free endpoint that is attached to the pad but short of the
+    barrel into the pad's center, on that endpoint's layer.
 
     Scope is deliberate: only pads ``is_through_hole`` (a plated barrel
     has a true center to land on; SMD/edge pads keep their copper-only
-    attachment), only when a net endpoint is already attached to the pad
-    (within ``_THt_ATTACH_MAX_MM`` of its copper) but short of the center,
-    and never for a pad the net's copper never reached (that is a split,
+    attachment), only free endpoints already attached to the pad (within
+    ``_THt_ATTACH_MAX_MM`` of its copper) but short of the barrel, and
+    never for a pad the net's copper never reached (that is a split,
     the audit's job). The feed overlaps the net's own pad copper, so it
     can neither split nor short the board. Returns ``(tree, changed,
     added)``.
@@ -834,6 +877,7 @@ def attach_tht_terminals_to_center(tree, params, model, nets, extra_power=()):
 
     from ..board_model import board_model
     from ..board_model.copper import pad_copper_polygon
+    from .verify import _CONTACT_EPS_MM
 
     added_total = 0
     changed: List[str] = []
@@ -879,17 +923,22 @@ def attach_tht_terminals_to_center(tree, params, model, nets, extra_power=()):
             continue
         used: set = set()
         for cx, cy, poly in ht_pads:
-            c = Point(cx, cy)
-            # Already a net endpoint at the center? nothing to do.
-            if any(math.hypot(x - cx, y - cy) <= _THt_SNAP_MM
-                   for x, y, _l, _w in ends):
-                continue
-            # Nearest endpoint that is actually attached to THIS pad.
-            best = None
-            for x, y, lay, w in ends:
-                key = (round(x, 4), round(y, 4), lay)
-                if key in used:
-                    continue
+            # Every free leg attached to THIS pad but short of the barrel
+            # gets a radial feed to the center (ADR-0035): a pad can carry
+            # legs on several layers, or two on one, and feeding only the
+            # nearest leaves the others reading as a missed pin -- copper
+            # that stops inside the pad or grazes its boundary without
+            # reaching the barrel. Chain-internal joints are already
+            # connected through the chain, so they are not terminals.
+            # Nearest-first keeps the order deterministic; `used` still
+            # stops one endpoint feeding two pads.
+            cands: List[tuple] = []
+            for i, (x, y, lay, w) in enumerate(ends):
+                if any(j != i
+                       and math.hypot(x - ends[j][0], y - ends[j][1])
+                       <= _CONTACT_EPS_MM
+                       for j in range(len(ends))):
+                    continue   # chain-internal joint, not a free terminal
                 try:
                     d_pad = poly.distance(Point(x, y))
                 except Exception:
@@ -897,25 +946,267 @@ def attach_tht_terminals_to_center(tree, params, model, nets, extra_power=()):
                 if d_pad > _THt_ATTACH_MAX_MM:
                     continue   # copper never reached this pad: a split, not ours
                 d_c = math.hypot(x - cx, y - cy)
-                if best is None or d_c < best[0]:
-                    best = (d_c, x, y, lay, w)
-            if best is None:
-                continue
-            _d, ex, ey, lay, w = best
-            if math.hypot(ex - cx, ey - cy) <= _THt_SNAP_MM:
-                continue
-            used.add((round(ex, 4), round(ey, 4), lay))
-            out_extra.append(_OutTrack(
-                start=(ex, ey), end=(cx, cy),
-                width_mm=w, layer=lay, net_name=net))
-            added_total += 1
-            if net not in changed:
-                changed.append(net)
+                if d_c <= _THt_SNAP_MM:
+                    continue   # this leg already lands in the barrel: nothing to add
+                cands.append((d_c, x, y, lay, w))
+            for _d, ex, ey, lay, w in sorted(cands):
+                key = (round(ex, 4), round(ey, 4), lay)
+                if key in used:
+                    continue
+                used.add(key)
+                out_extra.append(_OutTrack(
+                    start=(ex, ey), end=(cx, cy),
+                    width_mm=w, layer=lay, net_name=net))
+                added_total += 1
+                if net not in changed:
+                    changed.append(net)
     if not out_extra:
         return tree, [], 0
     tree = apply_routes_to_tree(rip_up_nets(tree, set(), set()),
                                 out_extra, [], [])
     return tree, changed, added_total
+
+
+def close_terminal_gaps(tree, params, model, nets, extra_power=()):
+    """Close graze-level dangling endpoints on the final copper (terminal).
+
+    The dangling audit (ADR 0032) flags track/arc endpoints that land on
+    neither own terminal copper nor a shared same-net joint. Most are grid
+    quantization grazes: a leg stopping a fraction of a cell short of the
+    pad, via, or joint it was routed to reach. This terminal pass adds a
+    short feed from each such endpoint into its terminal — the same
+    additive mechanism as :func:`attach_tht_terminals_to_center`, extended
+    past THT to SMD pads and via discs, and past pads to same-net joint
+    voids. Unlike the THT stage, one feed per leg is allowed (Karl, 2026-12-14):
+    a pad carrying two graze legs gets both fed. Every feed overlaps the
+    net's own copper, so it can neither split nor short the board. Returns
+    ``(tree, changed, added)``.
+    """
+    import math
+
+    from shapely.geometry import Point
+    from shapely.ops import nearest_points
+
+    from ..board_model.copper import pad_copper_polygon
+    from .verify import _CONTACT_EPS_MM
+
+    added_total = 0
+    changed: List[str] = []
+    out_extra: List[object] = []
+    for net in sorted(n or "" for n in nets):
+        if not net:
+            continue
+        # Own terminal polygons: every pad (SMD + THT) and every via disc.
+        terms: List[object] = []
+        for fp in getattr(model, "footprints", ()):
+            for pad in getattr(fp, "pads", ()):
+                if getattr(pad, "net_name", None) != net:
+                    continue
+                try:
+                    poly = pad_copper_polygon(pad)
+                except Exception:
+                    continue
+                if poly is None or poly.is_empty:
+                    continue
+                terms.append(poly)
+        for v in getattr(model, "vias", ()):
+            if getattr(v, "net_name", None) != net:
+                continue
+            try:
+                pos = v.position
+                terms.append(Point(float(pos.x_mm), float(pos.y_mm)).buffer(
+                    float(v.size_mm) / 2.0))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        # Net endpoints with layer + width (tracks both ends, arc tips).
+        ends: List[tuple] = []   # (x, y, lay, w)
+        for t in getattr(model, "tracks", ()):
+            if getattr(t, "net_name", None) != net:
+                continue
+            w = float(t.width_mm)
+            lay = str(t.layer)
+            ends.append((float(t.start.x_mm), float(t.start.y_mm), lay, w))
+            ends.append((float(t.end.x_mm), float(t.end.y_mm), lay, w))
+        for a in getattr(model, "arcs", ()):
+            if getattr(a, "net_name", None) != net:
+                continue
+            w = float(a.width_mm)
+            lay = str(a.layer)
+            for ep in ((a.start.x_mm, a.start.y_mm),
+                       (a.end.x_mm, a.end.y_mm)):
+                ends.append((float(ep[0]), float(ep[1]), lay, w))
+        if not ends:
+            continue
+        eps = _CONTACT_EPS_MM
+        fed: set = set()   # endpoint indices that already received a bridge
+        for i, (x, y, lay, w) in enumerate(ends):
+            p = Point(x, y)
+            # Already terminated on own copper, or sharing a joint with
+            # another same-net endpoint? Not a graze — leave it alone.
+            if any(g.distance(p) <= eps for g in terms):
+                continue
+            if any(j != i
+                   and math.hypot(x - ends[j][0], y - ends[j][1]) <= eps
+                   for j in range(len(ends))):
+                continue
+            # A graze: feed it to the nearest terminal it was routed to
+            # reach, within the band; else bridge the nearest joint void.
+            best_term = None   # (d, poly)
+            for poly in terms:
+                try:
+                    d = float(poly.distance(p))
+                except Exception:
+                    continue
+                if d > _GRAZE_BAND_MM:
+                    continue
+                if best_term is None or d < best_term[0]:
+                    best_term = (d, poly)
+            if best_term is not None:
+                _d, poly = best_term
+                # Target: nearest pad point pushed strictly inside (groom's
+                # construction), not a center — ADR 0028 rejected SMD
+                # centers, and a via disc's "inside" is its own center.
+                try:
+                    _pa, pb = nearest_points(p, poly)
+                    bx, by = float(pb.x), float(pb.y)
+                    cx, cy = float(poly.centroid.x), float(poly.centroid.y)
+                    dx, dy = cx - bx, cy - by
+                    n = math.hypot(dx, dy)
+                    if n <= 1e-12:
+                        continue
+                    step = w / 2.0 + 0.1
+                    qx, qy = bx + dx / n * step, by + dy / n * step
+                    qpt = Point(qx, qy)
+                    if not bool(poly.contains(qpt)):
+                        continue
+                    out_extra.append(_OutTrack(
+                        start=(x, y), end=(qx, qy),
+                        width_mm=w, layer=lay, net_name=net))
+                    added_total += 1
+                    if net not in changed:
+                        changed.append(net)
+                except Exception:
+                    continue
+                continue
+            # No terminal in reach: bridge a joint void to the nearest
+            # same-net endpoint so the leg stops reading as a miss.
+            best_joint = None   # (d, x2, y2)
+            for j in range(len(ends)):
+                if j == i or j in fed:
+                    continue
+                x2, y2 = ends[j][0], ends[j][1]
+                d = math.hypot(x - x2, y - y2)
+                if d <= eps or d > _GRAZE_BAND_MM:
+                    continue
+                if best_joint is None or d < best_joint[0]:
+                    best_joint = (d, x2, y2)
+            if best_joint is not None:
+                _d, x2, y2 = best_joint
+                out_extra.append(_OutTrack(
+                    start=(x, y), end=(x2, y2),
+                    width_mm=w, layer=lay, net_name=net))
+                added_total += 1
+                fed.add(i)
+                if net not in changed:
+                    changed.append(net)
+    if not out_extra:
+        return tree, [], 0
+    tree = apply_routes_to_tree(rip_up_nets(tree, set(), set()),
+                                out_extra, [], [])
+    return tree, changed, added_total
+
+
+def apply_straight_merges(tree, params, model, nets, extra_power=()):
+    """Collapse grid-quantized straightaways into long chords (terminal).
+
+    The router + smoother leave a straight run as a ladder of grid-cell
+    chords drifting fractions of a cell and meeting at sub-width voids
+    (round caps overlap, centers do not touch — electrically one wire).
+    :func:`merge_straight_tracks` chains endpoint-sharing chords on the
+    same layer/net/width into a single chord, bridging those voids. This
+    runs on the FINAL copper, after trim/prune/attach, so no shaping
+    stage re-splits the result (the emission-point merge was undone by
+    polish/lift/trim).
+
+    A merged chord adds the drift sliver plus any bridged void: copper,
+    so it commits only audit-clean copper (ADR 0003/0022). Each merged
+    net is kept only if its copper stays short-free, single-island, and
+    its spark margins clear ``shove_pressure_mm`` on the emitted tree; a
+    net that would squeeze reverts to its unmerged ladder. Arc endpoints
+    are merge barriers, so a fillet that sweeps a pad keeps its entry/exit
+    legs distinct for the trim (which already ran). Returns ``(tree,
+    changed_nets, added_mm)``.
+    """
+    import math
+
+    from collections import defaultdict
+
+    from ..board_model import board_model
+    from .output import merge_straight_tracks
+    from .shove_measure import measure_spark
+    from .verify import net_copper_islands, net_shorts
+
+    tracks = [
+        _OutTrack(start=(t.start.x_mm, t.start.y_mm),
+                  end=(t.end.x_mm, t.end.y_mm), width_mm=float(t.width_mm),
+                  layer=str(t.layer), net_name=str(t.net_name))
+        for t in getattr(model, "tracks", ())
+    ]
+    if len(tracks) < 2:
+        return tree, [], 0.0
+    merged = merge_straight_tracks(tracks, getattr(model, "arcs", ()))
+    if len(merged) >= len(tracks):
+        return tree, [], 0.0
+
+    m_by_net: dict = defaultdict(list)
+    o_by_net: dict = defaultdict(list)
+    for t in merged:
+        m_by_net[t.net_name].append(t)
+    for t in tracks:
+        o_by_net[t.net_name].append(t)
+    merged_nets = {n for n in m_by_net if len(m_by_net[n]) < len(o_by_net[n])}
+    if not merged_nets:
+        return tree, [], 0.0
+
+    rule = float(getattr(params, "shove_pressure_mm", 0.5) or 0.5)
+    cand = apply_routes_to_tree(rip_up_nets(tree, set(), set()), merged,
+                                [], list(getattr(model, "arcs", ())))
+    cmodel = board_model(cand)
+    clean_nets = set()
+    for net in merged_nets:
+        if measure_spark(cmodel, net, clearance_mm=rule)["n_pressured"]:
+            continue
+        if net_shorts(cmodel, net):
+            continue
+        if len(net_copper_islands(cmodel, net)) != 1:
+            continue
+        clean_nets.add(net)
+
+    chosen: List[_OutTrack] = []
+    keep_arcs, keep_vias = [], []
+    for net in clean_nets:
+        chosen.extend(m_by_net[net])
+    for a in getattr(model, "arcs", ()):
+        if str(a.net_name) in clean_nets:
+            keep_arcs.append(a)
+    for v in getattr(model, "vias", ()):
+        if str(v.net_name) in clean_nets:
+            keep_vias.append(v)
+    if not clean_nets:
+        return tree, [], 0.0
+    old_len = sum(len(o_by_net[n]) for n in clean_nets)
+    if len(chosen) >= old_len:
+        return tree, [], 0.0   # no net actually collapsed
+
+    out_tree = apply_routes_to_tree(
+        rip_up_nets(tree, clean_nets, set()),
+        chosen, keep_vias, keep_arcs)
+    changed = sorted(clean_nets)
+    added = sum(math.hypot(t.end[0] - t.start[0], t.end[1] - t.start[1])
+                for t in chosen) \
+        - sum(math.hypot(t.end[0] - t.start[0], t.end[1] - t.start[1])
+              for n in clean_nets for t in o_by_net[n])
+    return out_tree, changed, round(added, 3)
 
 
 def shove_relax_board(
@@ -1178,6 +1469,28 @@ def shove_relax_board(
     except Exception:
         pass
     return synth, info
+
+
+def _refill_and_drc_shipped(tree, params: RoutingParams):
+    """Refill copper pours via the kicad engine, then run kicad-cli DRC,
+    on a shipped tree. Returns ``(tree, refill_done, drc_result)`` where
+    ``tree`` is the kicad-cli-saved, re-parsed board when refill succeeded
+    (else the input tree unchanged). Pours go stale the moment copper moves,
+    so this re-anchors GND pours around the final copper before DRC."""
+    refill_done = False
+    drc_result = None
+    out_tree = tree
+    if bool(getattr(params, "refill_zones", False)):
+        with tempfile.TemporaryDirectory(prefix="refill_") as tmpdir:
+            tmp_path = Path(tmpdir) / "route_refill.kicad_pcb"
+            tmp_path.write_text(to_sexpr(out_tree) + "\n", encoding="utf-8")
+            report = refill_zones(tmp_path)
+            refill_done = report.loaded and not report.error
+            if refill_done:
+                out_tree = parse_file(tmp_path)
+    if bool(getattr(params, "run_drc", False)) and out_tree is not None:
+        drc_result = run_drc_on_tree(out_tree, prefix="route_")
+    return out_tree, refill_done, drc_result
 
 
 def run_product_flow(
@@ -1604,6 +1917,101 @@ def run_product_flow(
                         pass
         except Exception:
             pass  # terminal attach never fails the route; keep shaped copper
+    # Close graze-level dangling endpoints (terminal): feed SMD/via grazes
+    # into their pad/via copper and bridge same-net joint voids on the final
+    # copper. Runs after the THT attach (those feeds are already in) and
+    # before the straight merges (a collinear feed can be absorbed). Never
+    # fails the route.
+    _graze_nets: List[str] = []
+    if result is not None and getattr(result, "pcb_tree", None) is not None:
+        try:
+            _gct, _graze_nets, _graze_added = close_terminal_gaps(
+                result.pcb_tree, params, board_model(result.pcb_tree),
+                list(net_names), extra_power=tuple(extra_power_nets))
+            if _graze_nets:
+                result = replace(result, pcb_tree=_gct)
+                info["terminal_graze_report"] = {
+                    "changed": _graze_nets, "feeds": _graze_added}
+                _file_stage_tree(result, "grazes_closed")
+                if info.get("polish_writeback") is not None:
+                    try:
+                        _gz_union = sorted(
+                            set(info.get("polish_changed") or [])
+                            | set(_graze_nets))
+                        _gz2, _gv2, _ga2 = model_copper_for_nets(
+                            board_model(result.pcb_tree), _gz_union)
+                        _prev_rep_g = info.get("polish_report")
+                        info["polish_changed"] = _gz_union
+                        info["polish_writeback"] = PolishWriteback(
+                            tree=result.pcb_tree, tracks=_gz2, vias=_gv2,
+                            arcs=_ga2,
+                            results=dict(
+                                getattr(result, "net_routes", None) or {}),
+                            report=(_prev_rep_g
+                                    if isinstance(_prev_rep_g, dict) else {}),
+                            changed=_gz_union, result=result)
+                    except Exception:
+                        pass
+        except Exception:
+            pass  # graze close never fails the route; keep shaped copper
+    # Straightaway merge (ADR-0031, terminal): collapse grid-quantized
+    # straight runs into long chords on the FINAL copper, after every
+    # shaping stage, so nothing downstream re-splits them. Audit-gated per
+    # net (short-free, single-island, spark clear) so a merge never ships
+    # a squeeze. Never fails the route.
+    _merged_nets: List[str] = []
+    if (params.merge_straightaways
+            and result is not None
+            and getattr(result, "pcb_tree", None) is not None):
+        try:
+            _mt, _merged_nets, _merge_added = apply_straight_merges(
+                result.pcb_tree, params, board_model(result.pcb_tree),
+                list(net_names), extra_power=tuple(extra_power_nets))
+            if _merged_nets:
+                result = replace(result, pcb_tree=_mt)
+                info["straight_merge_report"] = {
+                    "changed": _merged_nets, "added_mm": _merge_added}
+                _file_stage_tree(result, "straight_merged")
+                if info.get("polish_writeback") is not None:
+                    try:
+                        _mg_union = sorted(
+                            set(info.get("polish_changed") or [])
+                            | set(_merged_nets))
+                        _mt2, _mv2, _ma2 = model_copper_for_nets(
+                            board_model(result.pcb_tree), _mg_union)
+                        _prev_rep4 = info.get("polish_report")
+                        info["polish_changed"] = _mg_union
+                        info["polish_writeback"] = PolishWriteback(
+                            tree=result.pcb_tree, tracks=_mt2, vias=_mv2,
+                            arcs=_ma2,
+                            results=dict(
+                                getattr(result, "net_routes", None) or {}),
+                            report=(_prev_rep4
+                                    if isinstance(_prev_rep4, dict) else {}),
+                            changed=_mg_union, result=result)
+                    except Exception:
+                        pass
+        except Exception:
+            pass  # merge never fails the route; keep shaped copper
+    # Post-merge pour refill + kicad-cli DRC on the final shipped tree.
+    # The terminal merge re-emits copper, and the attach/graze terminal
+    # stages append feeds, so pours go stale and the finish_routes DRC
+    # (pre-merge) no longer covers them. Refill via the kicad engine, then
+    # DRC, so shipped copper is kicad-clean before sign-off. Only re-run
+    # when a terminal stage actually changed copper.
+    if (_merged_nets or _graze_nets or _attach_nets) \
+            and result is not None \
+            and getattr(result, "pcb_tree", None) is not None:
+        _final_tree, _refill_done, _drc_result = _refill_and_drc_shipped(
+            result.pcb_tree, params)
+        _kw = {"pcb_tree": _final_tree}
+        if bool(getattr(params, "refill_zones", False)):
+            _kw["refill_zones_done"] = _refill_done
+        if _drc_result is not None:
+            _kw["drc_clean"] = _drc_result.clean
+            _kw["drc_violations"] = _drc_result.filtered_total_issues()
+            _kw["drc_result"] = _drc_result
+        result = replace(result, **_kw)
     # Final-copper sign-off: per-region connectivity + shorts over the
     # shipped tree (one shared helper, also used after shaping stages).
     # Split/shorted nets fail loudly; copper stays in the tree for review.
@@ -1633,6 +2041,7 @@ def run_product_flow(
                 _audit.get("connectivity_splits", {}))
             info["copper_shorts"] = dict(_audit.get("copper_shorts", {}))
             info["copper_edge"] = dict(_audit.get("copper_edge", {}))
+            info["copper_dangling"] = dict(_audit.get("copper_dangling", {}))
             # KiCad's own edge rule, surfaced next to the geometric
             # audit (reported, not failed: the rule value lives in
             # board setup, and pre-existing copper may trip it).

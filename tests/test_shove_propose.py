@@ -13,6 +13,7 @@ from kicad_autorouter.routing.shove_propose import (
     _candidate_roughness,
     _frozen_vertices,
     _rdp,
+    _refit_no_worsen_tol,
     propose_shove,
 )
 from kicad_autorouter.routing.verify import net_copper_islands, net_shorts
@@ -444,6 +445,24 @@ def test_refit_declines_when_it_would_unrelieve():
         # Whatever shipped must still be at/above rule (no re-pressurise).
         assert measure_spark(
             cand, "N1", clearance_mm=0.5)["min_margin_mm"] >= 0.5 - 1e-9
+
+
+def test_refit_no_worsen_tol_sees_concentration():
+    # tube111 s32 C1InCVLED: the relief refit folds a 69-joint 0.2 mm chord
+    # fan into 3 joints. The copper is strictly smoother (roughness 74.6 vs
+    # chord 148) but the single worst joint reads 2.8 deg sharper (53.4 vs
+    # 50.6) — the bend the chords spread out, concentrated into one joint.
+    # The no-worsen tolerance must open with the roughness gain the refit
+    # earned, or this cleanup is vetoed (it was, before the allowance).
+    _adopt_tol = _refit_no_worsen_tol(148.0, 74.6)
+    assert 50.6 + _adopt_tol >= 53.4
+    # A small-gain refit that sharpens a joint is NOT excused: 2 deg of gain
+    # opens only ~1.25 deg, so a 4 deg-sharper joint is still vetoed.
+    _veto_tol = _refit_no_worsen_tol(100.0, 98.0)
+    assert 50.0 + _veto_tol < 54.0
+    # No roughness gain: the base cell-rounding window, no concentration slack.
+    assert _refit_no_worsen_tol(90.0, 90.0) == 1.0
+    assert _refit_no_worsen_tol(90.0, 120.0) == 1.0
 
 
 def _board_asymmetric_rails():

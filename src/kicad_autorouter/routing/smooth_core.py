@@ -100,6 +100,7 @@ def resolve_config(effort: float, params) -> dict:
         "fit_arcs": bool(getattr(params, "arc_fillets", False)) and e >= EFFORT_ARCS_ON,
         "max_radius_mm": float(getattr(params, "arc_max_radius_mm", 10.0)),
         "min_leg_mm": float(getattr(params, "arc_min_leg_mm", 0.3)),
+        "min_radius_mm": float(getattr(params, "arc_min_radius_mm", 0.0)),
         "sample_mm": sample_mm,
         "keep_min_radius_mm": keep_mm,
         "end_leg_scale": 0.5 if bool(getattr(params, "pad_entry_relax", False)) else 1.0,

@@ -1616,6 +1616,79 @@ def net_short_details(model, net_name) -> list:
     return [seen[k] for k in sorted(seen)]
 
 
+def _net_dangling_ends(model, nets, zone_outlines):
+    """Return {net: [(x, y), ...]} of track/arc endpoints that are neither
+    on own pad/via/zone copper nor coincident with another same-net
+    endpoint.
+
+    The cap-overlap island predicate (``net_copper_islands``) bridges real
+    centerline gaps with trace-width capsules, so a net can report one
+    island while its centerline is actually broken. This check catches
+    those gaps explicitly: every endpoint of a shipped route must land on
+    a terminal or at a joint shared with another same-net track/arc.
+    """
+    eps = _CONTACT_EPS_MM
+    result: dict = {}
+    from ..board_model.copper import pad_copper_polygon
+    for net in nets:
+        endpoints: list = []
+        for tr in getattr(model, "tracks", ()):
+            if getattr(tr, "net_name", None) != net:
+                continue
+            endpoints.append((float(tr.start.x_mm), float(tr.start.y_mm)))
+            endpoints.append((float(tr.end.x_mm), float(tr.end.y_mm)))
+        for ar in getattr(model, "arcs", ()):
+            if getattr(ar, "net_name", None) != net:
+                continue
+            endpoints.append((float(ar.start.x_mm), float(ar.start.y_mm)))
+            endpoints.append((float(ar.end.x_mm), float(ar.end.y_mm)))
+        if not endpoints:
+            continue
+        polys: list = []
+        for fp in getattr(model, "footprints", ()):
+            for pad in getattr(fp, "pads", ()):
+                if getattr(pad, "net_name", None) != net:
+                    continue
+                try:
+                    g = pad_copper_polygon(pad)
+                except Exception:
+                    continue
+                if g is not None and not g.is_empty:
+                    polys.append(g)
+        for v in getattr(model, "vias", ()):
+            if getattr(v, "net_name", None) != net:
+                continue
+            try:
+                pos = v.position
+                polys.append(
+                    Point(float(pos.x_mm), float(pos.y_mm)).buffer(
+                        float(v.size_mm) / 2.0))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        for poly in zone_outlines.get(net, ()):
+            try:
+                polys.append(Polygon(poly))
+            except Exception:
+                continue
+
+        def _terminated(x: float, y: float) -> bool:
+            p = Point(x, y)
+            return any(g.distance(p) <= eps for g in polys)
+
+        dangling: list = []
+        for i, (x, y) in enumerate(endpoints):
+            shared = any(
+                j != i
+                and math.hypot(x - endpoints[j][0], y - endpoints[j][1]) <= eps
+                for j in range(len(endpoints)))
+            if shared or _terminated(x, y):
+                continue
+            dangling.append((round(x, 3), round(y, 3)))
+        if dangling:
+            result[net] = dangling
+    return result
+
+
 def audit_routed_tree(pcb_tree, net_routes) -> dict:
     """Final-copper sign-off over a routed tree (route output or shaped).
 
@@ -1727,6 +1800,21 @@ def audit_routed_tree(pcb_tree, net_routes) -> dict:
                 f"{_net} copper {_hit.get('worst_mm', 0.0):.3f}mm past "
                 f"the board edge on the final board — routed copper "
                 f"must stay inside the outline")
+    # Dangling-end continuity: centerline gaps are invisible to the
+    # cap-overlap island predicate, so check them explicitly. Every
+    # shipped endpoint must land on a terminal or at a shared joint.
+    try:
+        _dangling = _net_dangling_ends(model, set(routes), zone_outlines)
+    except Exception:
+        _dangling = {}
+    for _net, _pts in _dangling.items():
+        if _pts:
+            out.setdefault("copper_dangling", {})[_net] = len(_pts)
+            if _net not in out["failed_reasons"]:
+                out["failed_reasons"][_net] = (
+                    f"{_net} copper has {len(_pts)} dangling end(s) not "
+                    f"on a terminal or joint — routed net must be "
+                    f"continuous terminal-to-terminal")
     return out
 
 

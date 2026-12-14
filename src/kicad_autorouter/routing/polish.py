@@ -663,6 +663,7 @@ def _polish_one(
                 min_leg_mm=_scfg["min_leg_mm"],
                 sample_mm=_scfg["sample_mm"],
                 keep_min_radius_mm=_scfg["keep_min_radius_mm"],
+                min_radius_mm=_scfg["min_radius_mm"],
                 **_sckw0(_scfg),
             )
             if not fitted_pieces_violate(
@@ -705,6 +706,7 @@ def _polish_one(
                 min_leg_mm=cfg["min_leg_mm"],
                 sample_mm=cfg["sample_mm"],
                 keep_min_radius_mm=cfg["keep_min_radius_mm"],
+                min_radius_mm=cfg["min_radius_mm"],
                 **_sckw(cfg),
             )
             if fitted_pieces_violate(

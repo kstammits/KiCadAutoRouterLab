@@ -45,6 +45,23 @@ def _dist(a: Tuple[float, float], b: Tuple[float, float]) -> float:
     return math.hypot(b[0] - a[0], b[1] - a[1])
 
 
+def _arc_radius_cells(p0: Tuple[float, float], p1: Tuple[float, float],
+                      p2: Tuple[float, float]) -> float:
+    """Circumradius (grid cells) of the arc through the three points.
+
+    Collinear/degenerate triples report an infinite radius — they never
+    produce a fillet, so they cannot violate a radius floor.
+    """
+    a = _dist(p1, p2)
+    b = _dist(p0, p2)
+    c = _dist(p0, p1)
+    area2 = abs((p1[0] - p0[0]) * (p2[1] - p0[1])
+                - (p2[0] - p0[0]) * (p1[1] - p0[1]))
+    if area2 < 1e-12:
+        return math.inf
+    return a * b * c / (2.0 * area2)
+
+
 def simplify_waypoints(
     pts: List[Tuple[float, float]],
     pinned: Set[Tuple[float, float]],
@@ -322,6 +339,8 @@ def fit_branch_arcs(
         if arc is None:
             continue
         t1, mid, t2 = arc
+        if min_radius_cells > 0.0 and _arc_radius_cells(t1, mid, t2) < min_radius_cells:
+            continue
         if not _arc_walkable(
             t1, mid, t2, cost_layer, soft_layer, blocked_threshold,
             corridor_radius, blocked_layer, hard_radius, sample_spacing_cells,
@@ -663,6 +682,7 @@ def fit_branch_arcs_with_sweeps(
     broad_min_radius_cells: float = 0.0,
     end_leg_scale: float = 1.0,
     exempt_ends: bool = True,
+    corner_min_radius_cells: float = 0.0,
 ) -> List[tuple]:
     """Smooth-branch fitter: broad sweeps first, tangent fillets second.
 
@@ -733,6 +753,9 @@ def fit_branch_arcs_with_sweeps(
         if arc is None:
             continue
         t1, mid, t2 = arc
+        if (corner_min_radius_cells > 0.0
+                and _arc_radius_cells(t1, mid, t2) < corner_min_radius_cells):
+            continue
         if not _arc_walkable(
             t1, mid, t2, cost_layer, soft_layer, blocked_threshold,
             corridor_radius, blocked_layer, hard_radius, sample_spacing_cells,

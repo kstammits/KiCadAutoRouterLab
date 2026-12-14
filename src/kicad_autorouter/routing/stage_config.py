@@ -62,6 +62,10 @@ class SmoothingCfg:
     # R = t / tan(phi/2). API/POST accepts larger (e.g. 25.4 for a full inch); radii
     # sliders stay hidden, set-and-forget at calibrated default.
     arc_min_leg_mm: float = 0.3  # Corners with a shorter leg keep the sharp joint
+    arc_min_radius_mm: float = 1.0  # Minimum curve size: fillets/sweeps whose fitted
+    # radius is below this millimeter floor stay sharp joints (chords meeting at the
+    # corner point, real contact). Sub-millimeter fillets buy nothing and multiply
+    # piece counts; curves are for real corners, not grid-scale wobble. 0 = no floor.
     arc_sample_mm: float = 0.05  # Arc clearance-gate sample spacing
     arc_keep_min_radius_mm: float = 0.0  # Spare open corners admitting >= this fillet
     # radius from the pull-string (same pass, same clearance gate — kept corners always

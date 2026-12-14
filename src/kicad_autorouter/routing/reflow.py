@@ -287,6 +287,7 @@ def _reflow_one(
                 min_leg_mm=cfg["min_leg_mm"],
                 sample_mm=cfg["sample_mm"],
                 keep_min_radius_mm=keep_mm,
+                min_radius_mm=cfg["min_radius_mm"],
                 end_leg_scale=_post["end_leg_scale"],
             )
             if fitted_pieces_violate(

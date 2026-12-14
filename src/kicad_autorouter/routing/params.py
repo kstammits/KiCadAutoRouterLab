@@ -163,6 +163,12 @@ class RoutingParams:
     # loops are intentional and left untouched.
     trim_redundant_loops: bool = True
 
+    # Straightaway merge (terminal, ADR-0031): collapse grid-quantized
+    # straight runs into long chords on the final copper, after every
+    # shaping stage. Audit-gated per net (short-free, single-island,
+    # spark clear) so a merge never ships a squeeze.
+    merge_straightaways: bool = True
+
     # Grouped configs (leaf types in ``stage_config.py``). Search budgets and
     # smoothing knobs live there; the flat names below stay as delegating
     # properties so stages, ``to_dict``/``from_dict``, the UI sliders and the
@@ -293,6 +299,14 @@ class RoutingParams:
         self.smoothing.arc_min_leg_mm = value
 
     @property
+    def arc_min_radius_mm(self) -> float:
+        return self.smoothing.arc_min_radius_mm
+
+    @arc_min_radius_mm.setter
+    def arc_min_radius_mm(self, value: float) -> None:
+        self.smoothing.arc_min_radius_mm = value
+
+    @property
     def arc_sample_mm(self) -> float:
         return self.smoothing.arc_sample_mm
 
@@ -364,6 +378,7 @@ class RoutingParams:
             "arc_fillets": self.arc_fillets,
             "arc_max_radius_mm": self.arc_max_radius_mm,
             "arc_min_leg_mm": self.arc_min_leg_mm,
+            "arc_min_radius_mm": self.arc_min_radius_mm,
             "arc_sample_mm": self.arc_sample_mm,
             "arc_keep_min_radius_mm": self.arc_keep_min_radius_mm,
             "smooth_effort": self.smooth_effort,
@@ -394,6 +409,7 @@ class RoutingParams:
             "shove_passes": self.shove_passes,
             "shove_pressure_mm": self.shove_pressure_mm,
             "trim_redundant_loops": self.trim_redundant_loops,
+            "merge_straightaways": self.merge_straightaways,
         }
 
     @classmethod
@@ -411,6 +427,7 @@ class RoutingParams:
             "window_margin_cells", "window_growth", "window_retries",
             "corridor", "refill_zones", "allowed_layers",
             "arc_fillets", "arc_max_radius_mm", "arc_min_leg_mm",
+            "arc_min_radius_mm",
             "arc_sample_mm", "arc_keep_min_radius_mm", "smooth_effort",
             "fanout_planes", "fanout_plane_vias_max",
             "refine_seeds", "refine_seed", "retry_stages",
@@ -426,7 +443,7 @@ class RoutingParams:
             "lift_wire_tolerance",
             "lift_include_ground",
             "shove_relief", "shove_passes", "shove_pressure_mm",
-            "trim_redundant_loops",
+            "trim_redundant_loops", "merge_straightaways",
         }
         unknown = sorted(k for k in d if k not in valid_keys)
         if strict and unknown:
@@ -464,7 +481,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "clearance_mm", "via_size_mm", "via_drill_mm", "heuristic_weight",
         "stitch_bridge_max_mm", "stitch_bridge_width_mm", "stitch_min_island_mm2",
         "pour_severance_weight", "fanout_margin_mm",
-        "arc_max_radius_mm", "arc_min_leg_mm", "arc_sample_mm",
+        "arc_max_radius_mm", "arc_min_leg_mm", "arc_min_radius_mm", "arc_sample_mm",
         "arc_keep_min_radius_mm",
         "shove_pressure_mm",
     )
@@ -560,6 +577,7 @@ def _validate_routing_params(params: "RoutingParams") -> None:
         "corridor", "refill_zones", "fanout_planes", "arc_fillets",
         "retry_stages", "pad_entry_relax",
         "lift_include_ground", "shove_relief", "trim_redundant_loops",
+        "merge_straightaways",
     ):
         if not isinstance(getattr(params, name), bool):
             raise ValueError(f"{name} must be a boolean")

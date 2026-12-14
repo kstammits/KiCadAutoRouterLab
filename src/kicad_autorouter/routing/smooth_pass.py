@@ -634,6 +634,7 @@ def smooth_branch_pieces(
     keep_min_radius_cells: float = 0.0,
     timings: Optional[Dict[str, float]] = None,
     end_leg_scale: float = 1.0,
+    min_radius_cells: float = 0.0,
 ) -> Tuple[List[Tuple[int, int, int]], List[tuple]]:
     """Smooth one branch and fillet its runs: the single gate, where runs live.
 
@@ -690,11 +691,13 @@ def smooth_branch_pieces(
                                        rank_radius_cells,
                                        keep_min_radius_cells, max_radius_cells,
                                        min_leg_cells, sample_spacing_cells)
+                sweep_floor = max(keep_min_radius_cells, min_radius_cells, 0.0)
                 run_pieces = fit_branch_arcs_with_sweeps(
                     new_run, cost_layer, soft_layer, blocked_threshold,
                     corridor_c, blocked_layer, hard_c,
                     pinned, max_radius_cells, min_leg_cells, sample_spacing_cells,
-                    keep_min_radius_cells, end_leg_scale,
+                    sweep_floor, end_leg_scale, True,
+                    corner_min_radius_cells=min_radius_cells,
                 )
             else:
                 t0 = time.perf_counter()
@@ -706,11 +709,13 @@ def smooth_branch_pieces(
                 timings["smooth_pull_s"] = timings.get("smooth_pull_s", 0.0) + (
                     time.perf_counter() - t0)
                 t0 = time.perf_counter()
+                sweep_floor = max(keep_min_radius_cells, min_radius_cells, 0.0)
                 run_pieces = fit_branch_arcs_with_sweeps(
                     new_run, cost_layer, soft_layer, blocked_threshold,
                     corridor_c, blocked_layer, hard_c,
                     pinned, max_radius_cells, min_leg_cells, sample_spacing_cells,
-                    keep_min_radius_cells, end_leg_scale,
+                    sweep_floor, end_leg_scale, True,
+                    corner_min_radius_cells=min_radius_cells,
                 )
                 timings["smooth_fit_s"] = timings.get("smooth_fit_s", 0.0) + (
                     time.perf_counter() - t0)
@@ -737,6 +742,7 @@ def fit_branch_runs(
     end_leg_scale: float = 1.0,
     exempt_ends: bool = True,
     moved: Optional[Collection[int]] = None,
+    min_radius_cells: float = 0.0,
 ) -> Optional[List[tuple]]:
     """Refit one branch through the biarc gate: the layer-split contract, in one place.
 
@@ -820,6 +826,7 @@ def fit_branch_runs(
             corridor_c, blocked_layer, hard_c,
             pin, max_radius_cells, min_leg_cells, sample_spacing_cells,
             broad_min_radius_cells, end_leg_scale, exempt_ends,
+            corner_min_radius_cells=min_radius_cells,
         )
         pieces.extend(run_pieces)
     return pieces

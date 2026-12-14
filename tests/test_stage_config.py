@@ -20,12 +20,12 @@ pytestmark = pytest.mark.unit
 # pre-grouping commit; the list is the contract, not an implementation detail).
 WIRE_KEYS = {
     "allowed_layers", "arc_fillets", "arc_keep_min_radius_mm", "arc_max_radius_mm",
-    "arc_min_leg_mm", "arc_sample_mm", "clearance_mm", "congestion_weight", "corridor",
+    "arc_min_leg_mm", "arc_min_radius_mm", "arc_sample_mm", "clearance_mm", "congestion_weight", "corridor",
     "debug", "egress_dist_mm", "egress_max_exits", "egress_wire_tolerance",
     "fanout_margin_mm", "fanout_plane_vias_max", "fanout_planes", "grid_resolution_mm",
     "heuristic_weight", "lift_dist_mm", "lift_include_ground", "lift_max_joints",
     "lift_wire_tolerance", "margin_mm", "max_attempts_per_net", "max_expansions",
-    "max_expansions_per_net", "max_terminals_per_net", "net_widths",
+    "max_expansions_per_net", "max_terminals_per_net", "merge_straightaways", "net_widths",
     "pad_entry_relax", "piecemeal_chunk_terminals", "polish_wire_tolerance",
     "pour_severance_weight", "power_width_mm",
     "refill_zones",
@@ -79,8 +79,8 @@ def test_grouped_configs_own_their_keys():
                            "window_margin_cells", "window_growth",
                            "window_retries"}
     assert smoothing_keys == {"arc_fillets", "arc_max_radius_mm", "arc_min_leg_mm",
-                              "arc_sample_mm", "arc_keep_min_radius_mm", "pad_entry_relax",
-                              "smooth_effort"}
+                              "arc_min_radius_mm", "arc_sample_mm", "arc_keep_min_radius_mm",
+                              "pad_entry_relax", "smooth_effort"}
     params = RoutingParams()
     assert isinstance(params.search, SearchCfg) and isinstance(params.smoothing, SmoothingCfg)
     params_keys = {f.name for f in dataclasses.fields(RoutingParams)}

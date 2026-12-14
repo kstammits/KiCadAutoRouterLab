@@ -504,6 +504,7 @@ def _viajog_one(
     min_leg_cells = cfg["min_leg_mm"] / res_mm if res_mm > 0 else 0.0
     sample_cells = max(cfg["sample_mm"] / res_mm, 0.25) if res_mm > 0 else 0.25
     keep_cells = cfg["keep_min_radius_mm"] / res_mm if res_mm > 0 else 0.0
+    min_r_cells = cfg["min_radius_mm"] / res_mm if res_mm > 0 else 0.0
 
     branches = [list(b) for b in (getattr(current, "branches", ()) or ())]
     old_pieces = [list(p) for p in (getattr(current, "arc_pieces", ()) or ())]
@@ -605,6 +606,7 @@ def _viajog_one(
                     min_leg_cells=min_leg_cells,
                     sample_spacing_cells=sample_cells,
                     keep_min_radius_cells=keep_cells,
+                    min_radius_cells=min_r_cells,
                     end_leg_scale=_post["end_leg_scale"],
                 )
             except Exception:
@@ -671,6 +673,7 @@ def _viajog_one(
                     set(term_cells),
                     max_r_cells, min_leg_cells, sample_cells,
                     keep_cells, _post["end_leg_scale"],
+                    corner_min_radius_cells=min_r_cells,
                 )
             except Exception:
                 ok_fit = False

@@ -347,9 +347,15 @@ def _reconnect_victim_gaps(
             return False, model, tree, (
                 f"gap reconnect failed for {victim}: "
                 f"gap: fewer than 2 terminals")
+        # Ends snap onto their cuts exactly (same rule as the GND
+        # bridge): cell-center emission stops up to half a grid diagonal
+        # short of the cut, leaving cap-thin contacts that read
+        # connected only because track ends round out to their
+        # halfwidth. Landing on the cut is the repair, not proximity.
+        snap_tol = float(params.grid_resolution_mm) * 0.71 + 1e-3
         ok, model, tree, why = _fly_one_gap(
             model, tree, ev, victim, terms, params, clearance_mm,
-            edge_mm, extra_power, snap_tol_mm=0.0, skip_coverage=False,
+            edge_mm, extra_power, snap_tol_mm=snap_tol, skip_coverage=False,
             progress_cb=progress_cb, should_cancel=should_cancel)
         if not ok:
             return False, model, tree, why

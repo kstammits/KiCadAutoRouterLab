@@ -207,6 +207,153 @@ def routes_to_tracks_vias(
     return tracks, vias, arcs_out
 
 
+_STRAIGHT_ANGLE_SIN = math.sin(math.radians(3.0))  # bridge void direction tolerance
+_STRAIGHT_RATIO = 0.04          # chain drift vs span: a 10 mm run may wander 0.4 mm
+_STRAIGHT_SAGITTA_CAP_MM = 0.4  # absolute drift cap on any merged chain
+_STRAIGHT_DEG_AMB = 1e-6        # 180° fold: no copper added
+
+
+def merge_straight_tracks(tracks: List[Track], arcs=()) -> List[Track]:
+    """Collapse human-scale straight runs into single chords (tree emission).
+
+    Endpoint-sharing chains on the same layer/net/width merge while every
+    constituent endpoint stays within the drift slack — 4% of the chain
+    span, capped at 0.4 mm — of the proposed chord: the grid-quantized
+    pull ladder (chords drifting fractions of a cell) collapses to one
+    long chord, while real corners (deviation = the turn's lever arm) and
+    broad sweeps (sagitta far over the slack) never qualify. Bridgeable voids (endpoint gap up to
+    the track width, where round caps already overlap) are bridged by the
+    merged chord; added copper is the drift sliver plus those gaps, and
+    the stage/flow audits vet it on the emitted tree. An exact 180°
+    reversal is folded (union of overlapping collinear copper, zero added).
+    Endpoints are rounded to emission precision (3 decimals) before
+    chaining, so the merged line is exactly the shipped geometry.
+    T-junction spokes share a node with no qualifying direction and stay.
+
+    ``arcs`` (model ``ArcTrack`` or output tuples): an arc's endpoints are
+    barriers — a merged chord never chains through an arc endpoint, so a
+    fillet that sweeps an intermediate pad keeps the pad's entry/exit legs
+    as distinct chords for the redundant-loop trim (ADR 0026) to judge.
+    """
+    if not tracks:
+        return []
+
+    def _r(p):
+        return (round(float(p[0]), 3), round(float(p[1]), 3))
+
+    arc_nodes: set = set()
+    for a in arcs:
+        s = a.start if hasattr(a, "start") else a[0]
+        e = a.end if hasattr(a, "end") else a[2]
+        sx = (s.x_mm, s.y_mm) if hasattr(s, "x_mm") else s
+        ex = (e.x_mm, e.y_mm) if hasattr(e, "x_mm") else e
+        arc_nodes.add(_r(sx))
+        arc_nodes.add(_r(ex))
+
+    groups: dict = {}
+    for t in tracks:
+        a, b = _r(t.start), _r(t.end)
+        if abs(a[0] - b[0]) < 1e-9 and abs(a[1] - b[1]) < 1e-9:
+            continue  # zero-length: no copper
+        groups.setdefault((t.layer, t.net_name, round(float(t.width_mm), 3)),
+                          []).append((a, b))
+
+    def _dev(p, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        n = math.hypot(dx, dy)
+        if n < 1e-12:
+            return math.hypot(p[0] - a[0], p[1] - a[1])
+        return abs((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / n
+
+    def _ang_sin(a0, a1, b0, b1):
+        d0x, d0y = a1[0] - a0[0], a1[1] - a0[1]
+        d1x, d1y = b1[0] - b0[0], b1[1] - b0[1]
+        n0, n1 = math.hypot(d0x, d0y), math.hypot(d1x, d1y)
+        if n0 < 1e-12 or n1 < 1e-12:
+            return 0.0
+        return abs(d0x * d1y - d0y * d1x) / (n0 * n1)
+
+    out: List[Track] = []
+    for (layer, net, w), segs in groups.items():
+        n = len(segs)
+        pts = [p for ab in segs for p in ab]
+        npts = len(pts)
+        used = [False] * n
+        chain_pts: set = set()   # points claimed by the current chain only
+        for start in range(n):
+            if used[start]:
+                continue
+            used[start] = True
+            chain_pts = {2 * start, 2 * start + 1}
+            tail, head = segs[start][0], segs[start][1]  # chain line anchors
+            for side in (0, 1):
+                grow = True
+                while grow:
+                    grow = False
+                    anchor = head if side == 0 else tail
+                    best = None  # (gap, j, far, far_idx)
+                    for k in range(npts):
+                        if k in chain_pts:
+                            continue
+                        p = pts[k]
+                        if p in arc_nodes:
+                            continue  # arc endpoint owns the node: legs stay distinct
+                        gap = math.hypot(p[0] - anchor[0], p[1] - anchor[1])
+                        if gap > w:
+                            continue  # caps do not overlap: not bridgeable copper
+                        j = k // 2
+                        if used[j]:
+                            continue
+                        far = segs[j][0] if segs[j][1] == p else segs[j][1]
+                        far_idx = 2 * j if segs[j][1] == p else 2 * j + 1
+                        line_a, line_b = (tail, far) if side == 0 else (head, far)
+                        slack = min(_STRAIGHT_SAGITTA_CAP_MM,
+                                    _STRAIGHT_RATIO
+                                    * math.hypot(line_b[0] - line_a[0],
+                                                 line_b[1] - line_a[1]))
+                        ok = True
+                        j_used = [m for m in chain_pts] + [far_idx]
+                        if gap > 0.0:
+                            # Bridge: the void vector must continue the
+                            # chain's slope (a curve's quantized voids
+                            # rotate per step: those are sweeps, not
+                            # straightaways), and the far end must stay
+                            # on the established chain line.
+                            if _ang_sin(tail, head, p, far) > _STRAIGHT_ANGLE_SIN:
+                                ok = False
+                            if ok and _dev(far, tail, head) > _STRAIGHT_SAGITTA_CAP_MM:
+                                ok = False
+                        if ok:
+                            for m in j_used:
+                                if _dev(pts[m], line_a, line_b) > slack:
+                                    ok = False
+                                    break
+                            if _dev(p, line_a, line_b) > slack:
+                                ok = False
+                        if not ok:
+                            continue
+                        if best is None or gap < best[0]:
+                            best = (gap, j, far, far_idx)
+                    if best is None:
+                        break
+                    gap, j, far, far_idx = best
+                    used[j] = True
+                    chain_pts.add(far_idx)
+                    chain_pts.add(2 * j)
+                    chain_pts.add(2 * j + 1)
+                    if side == 0:
+                        head = far
+                    else:
+                        tail = far
+                    grow = True
+            span = math.hypot(head[0] - tail[0], head[1] - tail[1])
+            if span < _STRAIGHT_DEG_AMB:
+                continue  # 180-degree fold: copper is the overlap union, covered
+            out.append(Track(start=tail, end=head, width_mm=w,
+                             layer=layer, net_name=net))
+    return out
+
+
 def _merge_collinear_tracks(tracks: List[Track], tolerance: float = 1e-6) -> List[Track]:
     """Merge collinear track segments sharing an endpoint (same layer/net).
 
@@ -294,8 +441,13 @@ def apply_routes_to_tree(
     ``arcs`` accepts model ``ArcTrack`` (``start``/``mid``/``end`` Points)
     or output-style tuples. Returns a new tree (SExpr is immutable).
     """
+    return _emit_tree(tree, tracks, vias, arcs)
+
+
+def _emit_tree(tree, tracks: List[Track], vias: List[Via], arcs=()):
+    """Append track/arc/via nodes to a copy of ``tree`` (no merge, no gate)."""
     from ..sexpr import SExpr
-    
+
     new_args = list(tree.args)
     
     # Add track segments
@@ -340,6 +492,6 @@ def apply_routes_to_tree(
             SExpr("net", (v.net_name,)),
         ))
         new_args.append(via)
-    
+
     # Create new tree with updated args
     return SExpr(tree.head, tuple(new_args))
