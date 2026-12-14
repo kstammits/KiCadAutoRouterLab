@@ -44,7 +44,7 @@
 <p class="lede">A short, code-generated guide to the force-spring placement workflow.
 Every board below is rendered by the current engine; there are no screenshots.</p>
 <p class="muted">Placement only — routing, GND stitch/pour repair, power integrity,
-and DRC/export live in the app's Route tab and top bar. Generated 2026-12-05 20:06 UTC (dcb1e80).</p>
+and DRC/export live in the app's Route tab and top bar. Generated 2026-12-14 22:17 UTC (6fa719a).</p>
 
 <h2>Start here</h2>
 <pre><code>./start_server.sh
@@ -108,22 +108,28 @@ Each example asserts its own invariant; generation fails if the engine drifts.</
 <line x1="-24.000" y1="24.000" x2="-24.000" y2="-24.000"/>
 </g>
 <g class="footprint fp-locked" data-fp-uuid="uuid-a">
+<title>A</title>
 <line x1="-5.000" y1="-2.000" x2="-11.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-11.000" y1="-2.000" x2="-11.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-11.000" y1="2.000" x2="-5.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-5.000" y1="2.000" x2="-5.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <circle cx="-9.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="SIG" data-ref="A" data-pad="1" data-uuid="uuid-a"><title>SIG</title></circle>
+<text class="pad-net-label" data-net="SIG" x="-9.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>SIG</title>SIG</text>
 <circle cx="-7.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-A2" data-ref="A" data-pad="2" data-uuid="uuid-a"><title>N-A2</title></circle>
-<g class="label" data-label-for="uuid-a" pointer-events="none"><text x="-8.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">A</text></g>
+<text class="pad-net-label" data-net="N-A2" x="-7.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-A2</title>N-A2</text>
+<g class="label" data-label-for="uuid-a" pointer-events="none"><text x="-8.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>A</title>A</text></g>
 </g>
 <g class="footprint fp-movable" data-fp-uuid="uuid-b">
+<title>B</title>
 <line x1="11.000" y1="-2.000" x2="5.000" y2="-2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="5.000" y1="-2.000" x2="5.000" y2="2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="5.000" y1="2.000" x2="11.000" y2="2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="11.000" y1="2.000" x2="11.000" y2="-2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <circle cx="7.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="SIG" data-ref="B" data-pad="1" data-uuid="uuid-b"><title>SIG</title></circle>
+<text class="pad-net-label" data-net="SIG" x="7.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>SIG</title>SIG</text>
 <circle cx="9.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-B2" data-ref="B" data-pad="2" data-uuid="uuid-b"><title>N-B2</title></circle>
-<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="8.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">B</text></g>
+<text class="pad-net-label" data-net="N-B2" x="9.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-B2</title>N-B2</text>
+<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="8.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>B</title>B</text></g>
 </g>
 <g id="layer-vias">
 </g>
@@ -138,30 +144,33 @@ Each example asserts its own invariant; generation fails if the engine drifts.</
 <line x1="-24.000" y1="24.000" x2="-24.000" y2="-24.000"/>
 </g>
 <g class="footprint fp-locked" data-fp-uuid="uuid-a">
+<title>A</title>
 <line x1="-5.000" y1="-2.000" x2="-11.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-11.000" y1="-2.000" x2="-11.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-11.000" y1="2.000" x2="-5.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-5.000" y1="2.000" x2="-5.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <circle cx="-9.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="SIG" data-ref="A" data-pad="1" data-uuid="uuid-a"><title>SIG</title></circle>
+<text class="pad-net-label" data-net="SIG" x="-9.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>SIG</title>SIG</text>
 <circle cx="-7.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-A2" data-ref="A" data-pad="2" data-uuid="uuid-a"><title>N-A2</title></circle>
-<g class="label" data-label-for="uuid-a" pointer-events="none"><text x="-8.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">A</text></g>
+<text class="pad-net-label" data-net="N-A2" x="-7.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-A2</title>N-A2</text>
+<g class="label" data-label-for="uuid-a" pointer-events="none"><text x="-8.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>A</title>A</text></g>
 </g>
 <g class="footprint fp-movable" data-fp-uuid="uuid-b">
+<title>B</title>
 <line x1="1.821" y1="0.735" x2="-4.045" y2="-0.527" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-4.045" y1="-0.527" x2="-4.886" y2="3.383" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-4.886" y1="3.383" x2="0.979" y2="4.645" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="0.979" y1="4.645" x2="1.821" y2="0.735" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <circle cx="-2.510" cy="1.849" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="SIG" data-ref="B" data-pad="1" data-uuid="uuid-b"><title>SIG</title></circle>
+<text class="pad-net-label" data-net="SIG" x="-2.510" y="1.105" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>SIG</title>SIG</text>
 <circle cx="-0.555" cy="2.269" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-B2" data-ref="B" data-pad="2" data-uuid="uuid-b"><title>N-B2</title></circle>
-<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="-1.533" y="1.559" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">B</text></g>
+<text class="pad-net-label" data-net="N-B2" x="-0.555" y="1.525" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-B2</title>N-B2</text>
+<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="-1.533" y="1.559" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>B</title>B</text></g>
 </g>
 <g id="layer-vias">
 </g>
 <g stroke="#3d4a56" stroke-width="0.1" stroke-dasharray="0.3 0.2" opacity="0.9">
-<line x1="11.000" y1="-2.000" x2="5.000" y2="-2.000"/>
-<line x1="5.000" y1="-2.000" x2="5.000" y2="2.000"/>
-<line x1="5.000" y1="2.000" x2="11.000" y2="2.000"/>
-<line x1="11.000" y1="2.000" x2="11.000" y2="-2.000"/>
+<g data-fp-uuid="uuid-b"><title>B (original)</title><line x1="11.000" y1="-2.000" x2="5.000" y2="-2.000"/><line x1="5.000" y1="-2.000" x2="5.000" y2="2.000"/><line x1="5.000" y1="2.000" x2="11.000" y2="2.000"/><line x1="11.000" y1="2.000" x2="11.000" y2="-2.000"/></g>
 </g>
 <g stroke="#e0a458" stroke-width="0.2">
 <line x1="8.000" y1="0.000" x2="-1.533" y2="2.059" marker-end="url(#move-arrow)"/>
@@ -192,22 +201,28 @@ Each example asserts its own invariant; generation fails if the engine drifts.</
 <line x1="-24.000" y1="24.000" x2="-24.000" y2="-24.000"/>
 </g>
 <g class="footprint fp-movable" data-fp-uuid="uuid-a">
+<title>A</title>
 <line x1="3.000" y1="-2.000" x2="-3.000" y2="-2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-3.000" y1="-2.000" x2="-3.000" y2="2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-3.000" y1="2.000" x2="3.000" y2="2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="3.000" y1="2.000" x2="3.000" y2="-2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <circle cx="-1.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-A1" data-ref="A" data-pad="1" data-uuid="uuid-a"><title>N-A1</title></circle>
+<text class="pad-net-label" data-net="N-A1" x="-1.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-A1</title>N-A1</text>
 <circle cx="1.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-A2" data-ref="A" data-pad="2" data-uuid="uuid-a"><title>N-A2</title></circle>
-<g class="label" data-label-for="uuid-a" pointer-events="none"><text x="0.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">A</text></g>
+<text class="pad-net-label" data-net="N-A2" x="1.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-A2</title>N-A2</text>
+<g class="label" data-label-for="uuid-a" pointer-events="none"><text x="0.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>A</title>A</text></g>
 </g>
 <g class="footprint fp-movable" data-fp-uuid="uuid-b">
+<title>B</title>
 <line x1="4.000" y1="-2.000" x2="-2.000" y2="-2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-2.000" y1="-2.000" x2="-2.000" y2="2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-2.000" y1="2.000" x2="4.000" y2="2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="4.000" y1="2.000" x2="4.000" y2="-2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <circle cx="0.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-B1" data-ref="B" data-pad="1" data-uuid="uuid-b"><title>N-B1</title></circle>
+<text class="pad-net-label" data-net="N-B1" x="0.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-B1</title>N-B1</text>
 <circle cx="2.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-B2" data-ref="B" data-pad="2" data-uuid="uuid-b"><title>N-B2</title></circle>
-<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="1.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">B</text></g>
+<text class="pad-net-label" data-net="N-B2" x="2.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-B2</title>N-B2</text>
+<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="1.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>B</title>B</text></g>
 </g>
 <g id="layer-vias">
 </g>
@@ -222,34 +237,34 @@ Each example asserts its own invariant; generation fails if the engine drifts.</
 <line x1="-24.000" y1="24.000" x2="-24.000" y2="-24.000"/>
 </g>
 <g class="footprint fp-movable" data-fp-uuid="uuid-a">
+<title>A</title>
 <line x1="3.432" y1="-5.051" x2="-2.568" y2="-5.048" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-2.568" y1="-5.048" x2="-2.565" y2="-1.048" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-2.565" y1="-1.048" x2="3.435" y2="-1.051" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="3.435" y1="-1.051" x2="3.432" y2="-5.051" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <circle cx="-0.566" cy="-3.049" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-A1" data-ref="A" data-pad="1" data-uuid="uuid-a"><title>N-A1</title></circle>
+<text class="pad-net-label" data-net="N-A1" x="-0.566" y="-3.699" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-A1</title>N-A1</text>
 <circle cx="1.434" cy="-3.050" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-A2" data-ref="A" data-pad="2" data-uuid="uuid-a"><title>N-A2</title></circle>
-<g class="label" data-label-for="uuid-a" pointer-events="none"><text x="0.434" y="-3.549" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">A</text></g>
+<text class="pad-net-label" data-net="N-A2" x="1.434" y="-3.700" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-A2</title>N-A2</text>
+<g class="label" data-label-for="uuid-a" pointer-events="none"><text x="0.434" y="-3.549" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>A</title>A</text></g>
 </g>
 <g class="footprint fp-movable" data-fp-uuid="uuid-b">
+<title>B</title>
 <line x1="3.565" y1="1.048" x2="-2.435" y2="1.051" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-2.435" y1="1.051" x2="-2.432" y2="5.051" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-2.432" y1="5.051" x2="3.568" y2="5.048" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="3.568" y1="5.048" x2="3.565" y2="1.048" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <circle cx="-0.434" cy="3.050" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-B1" data-ref="B" data-pad="1" data-uuid="uuid-b"><title>N-B1</title></circle>
+<text class="pad-net-label" data-net="N-B1" x="-0.434" y="2.400" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-B1</title>N-B1</text>
 <circle cx="1.566" cy="3.049" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-B2" data-ref="B" data-pad="2" data-uuid="uuid-b"><title>N-B2</title></circle>
-<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="0.566" y="2.549" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">B</text></g>
+<text class="pad-net-label" data-net="N-B2" x="1.566" y="2.399" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-B2</title>N-B2</text>
+<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="0.566" y="2.549" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>B</title>B</text></g>
 </g>
 <g id="layer-vias">
 </g>
 <g stroke="#3d4a56" stroke-width="0.1" stroke-dasharray="0.3 0.2" opacity="0.9">
-<line x1="3.000" y1="-2.000" x2="-3.000" y2="-2.000"/>
-<line x1="-3.000" y1="-2.000" x2="-3.000" y2="2.000"/>
-<line x1="-3.000" y1="2.000" x2="3.000" y2="2.000"/>
-<line x1="3.000" y1="2.000" x2="3.000" y2="-2.000"/>
-<line x1="4.000" y1="-2.000" x2="-2.000" y2="-2.000"/>
-<line x1="-2.000" y1="-2.000" x2="-2.000" y2="2.000"/>
-<line x1="-2.000" y1="2.000" x2="4.000" y2="2.000"/>
-<line x1="4.000" y1="2.000" x2="4.000" y2="-2.000"/>
+<g data-fp-uuid="uuid-a"><title>A (original)</title><line x1="3.000" y1="-2.000" x2="-3.000" y2="-2.000"/><line x1="-3.000" y1="-2.000" x2="-3.000" y2="2.000"/><line x1="-3.000" y1="2.000" x2="3.000" y2="2.000"/><line x1="3.000" y1="2.000" x2="3.000" y2="-2.000"/></g>
+<g data-fp-uuid="uuid-b"><title>B (original)</title><line x1="4.000" y1="-2.000" x2="-2.000" y2="-2.000"/><line x1="-2.000" y1="-2.000" x2="-2.000" y2="2.000"/><line x1="-2.000" y1="2.000" x2="4.000" y2="2.000"/><line x1="4.000" y1="2.000" x2="4.000" y2="-2.000"/></g>
 </g>
 <g stroke="#e0a458" stroke-width="0.2">
 <line x1="0.000" y1="0.000" x2="0.434" y2="-3.049" marker-end="url(#move-arrow)"/>
@@ -281,49 +296,64 @@ Each example asserts its own invariant; generation fails if the engine drifts.</
 <line x1="-20.000" y1="20.000" x2="-20.000" y2="-20.000"/>
 </g>
 <g class="footprint fp-locked" data-fp-uuid="uuid-l">
+<title>L</title>
 <line x1="-4.000" y1="-2.000" x2="-10.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-10.000" y1="-2.000" x2="-10.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-10.000" y1="2.000" x2="-4.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-4.000" y1="2.000" x2="-4.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <circle cx="-8.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-L1" data-ref="L" data-pad="1" data-uuid="uuid-l"><title>N-L1</title></circle>
+<text class="pad-net-label" data-net="N-L1" x="-8.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-L1</title>N-L1</text>
 <circle cx="-6.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-L2" data-ref="L" data-pad="2" data-uuid="uuid-l"><title>N-L2</title></circle>
-<g class="label" data-label-for="uuid-l" pointer-events="none"><text x="-7.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">L</text></g>
+<text class="pad-net-label" data-net="N-L2" x="-6.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-L2</title>N-L2</text>
+<g class="label" data-label-for="uuid-l" pointer-events="none"><text x="-7.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>L</title>L</text></g>
 </g>
 <g class="footprint fp-locked" data-fp-uuid="uuid-r">
+<title>R</title>
 <line x1="10.000" y1="-2.000" x2="4.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="4.000" y1="-2.000" x2="4.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="4.000" y1="2.000" x2="10.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="10.000" y1="2.000" x2="10.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <circle cx="6.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-R1" data-ref="R" data-pad="1" data-uuid="uuid-r"><title>N-R1</title></circle>
+<text class="pad-net-label" data-net="N-R1" x="6.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-R1</title>N-R1</text>
 <circle cx="8.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-R2" data-ref="R" data-pad="2" data-uuid="uuid-r"><title>N-R2</title></circle>
-<g class="label" data-label-for="uuid-r" pointer-events="none"><text x="7.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">R</text></g>
+<text class="pad-net-label" data-net="N-R2" x="8.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-R2</title>N-R2</text>
+<g class="label" data-label-for="uuid-r" pointer-events="none"><text x="7.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>R</title>R</text></g>
 </g>
 <g class="footprint fp-locked" data-fp-uuid="uuid-t">
+<title>T</title>
 <line x1="3.000" y1="4.000" x2="-3.000" y2="4.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-3.000" y1="4.000" x2="-3.000" y2="8.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-3.000" y1="8.000" x2="3.000" y2="8.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="3.000" y1="8.000" x2="3.000" y2="4.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <circle cx="-1.000" cy="6.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-T1" data-ref="T" data-pad="1" data-uuid="uuid-t"><title>N-T1</title></circle>
+<text class="pad-net-label" data-net="N-T1" x="-1.000" y="5.350" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-T1</title>N-T1</text>
 <circle cx="1.000" cy="6.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-T2" data-ref="T" data-pad="2" data-uuid="uuid-t"><title>N-T2</title></circle>
-<g class="label" data-label-for="uuid-t" pointer-events="none"><text x="0.000" y="5.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">T</text></g>
+<text class="pad-net-label" data-net="N-T2" x="1.000" y="5.350" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-T2</title>N-T2</text>
+<g class="label" data-label-for="uuid-t" pointer-events="none"><text x="0.000" y="5.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>T</title>T</text></g>
 </g>
 <g class="footprint fp-locked" data-fp-uuid="uuid-b">
+<title>B</title>
 <line x1="3.000" y1="-8.000" x2="-3.000" y2="-8.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-3.000" y1="-8.000" x2="-3.000" y2="-4.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-3.000" y1="-4.000" x2="3.000" y2="-4.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="3.000" y1="-4.000" x2="3.000" y2="-8.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <circle cx="-1.000" cy="-6.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-B1" data-ref="B" data-pad="1" data-uuid="uuid-b"><title>N-B1</title></circle>
+<text class="pad-net-label" data-net="N-B1" x="-1.000" y="-6.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-B1</title>N-B1</text>
 <circle cx="1.000" cy="-6.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-B2" data-ref="B" data-pad="2" data-uuid="uuid-b"><title>N-B2</title></circle>
-<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="0.000" y="-6.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">B</text></g>
+<text class="pad-net-label" data-net="N-B2" x="1.000" y="-6.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-B2</title>N-B2</text>
+<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="0.000" y="-6.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>B</title>B</text></g>
 </g>
 <g class="footprint fp-movable" data-fp-uuid="uuid-m">
+<title>M</title>
 <line x1="3.000" y1="-2.000" x2="-3.000" y2="-2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-3.000" y1="-2.000" x2="-3.000" y2="2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-3.000" y1="2.000" x2="3.000" y2="2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="3.000" y1="2.000" x2="3.000" y2="-2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <circle cx="-1.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-M1" data-ref="M" data-pad="1" data-uuid="uuid-m"><title>N-M1</title></circle>
+<text class="pad-net-label" data-net="N-M1" x="-1.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-M1</title>N-M1</text>
 <circle cx="1.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-M2" data-ref="M" data-pad="2" data-uuid="uuid-m"><title>N-M2</title></circle>
-<g class="label" data-label-for="uuid-m" pointer-events="none"><text x="0.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">M</text></g>
+<text class="pad-net-label" data-net="N-M2" x="1.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-M2</title>N-M2</text>
+<g class="label" data-label-for="uuid-m" pointer-events="none"><text x="0.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>M</title>M</text></g>
 </g>
 <g id="layer-vias">
 </g>
@@ -337,49 +367,64 @@ Each example asserts its own invariant; generation fails if the engine drifts.</
 <line x1="-20.000" y1="20.000" x2="-20.000" y2="-20.000"/>
 </g>
 <g class="footprint fp-locked" data-fp-uuid="uuid-l">
+<title>L</title>
 <line x1="-4.000" y1="-2.000" x2="-10.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-10.000" y1="-2.000" x2="-10.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-10.000" y1="2.000" x2="-4.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-4.000" y1="2.000" x2="-4.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <circle cx="-8.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-L1" data-ref="L" data-pad="1" data-uuid="uuid-l"><title>N-L1</title></circle>
+<text class="pad-net-label" data-net="N-L1" x="-8.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-L1</title>N-L1</text>
 <circle cx="-6.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-L2" data-ref="L" data-pad="2" data-uuid="uuid-l"><title>N-L2</title></circle>
-<g class="label" data-label-for="uuid-l" pointer-events="none"><text x="-7.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">L</text></g>
+<text class="pad-net-label" data-net="N-L2" x="-6.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-L2</title>N-L2</text>
+<g class="label" data-label-for="uuid-l" pointer-events="none"><text x="-7.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>L</title>L</text></g>
 </g>
 <g class="footprint fp-locked" data-fp-uuid="uuid-r">
+<title>R</title>
 <line x1="10.000" y1="-2.000" x2="4.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="4.000" y1="-2.000" x2="4.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="4.000" y1="2.000" x2="10.000" y2="2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="10.000" y1="2.000" x2="10.000" y2="-2.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <circle cx="6.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-R1" data-ref="R" data-pad="1" data-uuid="uuid-r"><title>N-R1</title></circle>
+<text class="pad-net-label" data-net="N-R1" x="6.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-R1</title>N-R1</text>
 <circle cx="8.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-R2" data-ref="R" data-pad="2" data-uuid="uuid-r"><title>N-R2</title></circle>
-<g class="label" data-label-for="uuid-r" pointer-events="none"><text x="7.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">R</text></g>
+<text class="pad-net-label" data-net="N-R2" x="8.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-R2</title>N-R2</text>
+<g class="label" data-label-for="uuid-r" pointer-events="none"><text x="7.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>R</title>R</text></g>
 </g>
 <g class="footprint fp-locked" data-fp-uuid="uuid-t">
+<title>T</title>
 <line x1="3.000" y1="4.000" x2="-3.000" y2="4.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-3.000" y1="4.000" x2="-3.000" y2="8.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-3.000" y1="8.000" x2="3.000" y2="8.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="3.000" y1="8.000" x2="3.000" y2="4.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <circle cx="-1.000" cy="6.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-T1" data-ref="T" data-pad="1" data-uuid="uuid-t"><title>N-T1</title></circle>
+<text class="pad-net-label" data-net="N-T1" x="-1.000" y="5.350" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-T1</title>N-T1</text>
 <circle cx="1.000" cy="6.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-T2" data-ref="T" data-pad="2" data-uuid="uuid-t"><title>N-T2</title></circle>
-<g class="label" data-label-for="uuid-t" pointer-events="none"><text x="0.000" y="5.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">T</text></g>
+<text class="pad-net-label" data-net="N-T2" x="1.000" y="5.350" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-T2</title>N-T2</text>
+<g class="label" data-label-for="uuid-t" pointer-events="none"><text x="0.000" y="5.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>T</title>T</text></g>
 </g>
 <g class="footprint fp-locked" data-fp-uuid="uuid-b">
+<title>B</title>
 <line x1="3.000" y1="-8.000" x2="-3.000" y2="-8.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-3.000" y1="-8.000" x2="-3.000" y2="-4.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="-3.000" y1="-4.000" x2="3.000" y2="-4.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <line x1="3.000" y1="-4.000" x2="3.000" y2="-8.000" stroke="#e06c75" stroke-width="0.1" stroke-dasharray="2 2" opacity="0.8"/>
 <circle cx="-1.000" cy="-6.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-B1" data-ref="B" data-pad="1" data-uuid="uuid-b"><title>N-B1</title></circle>
+<text class="pad-net-label" data-net="N-B1" x="-1.000" y="-6.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-B1</title>N-B1</text>
 <circle cx="1.000" cy="-6.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-B2" data-ref="B" data-pad="2" data-uuid="uuid-b"><title>N-B2</title></circle>
-<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="0.000" y="-6.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">B</text></g>
+<text class="pad-net-label" data-net="N-B2" x="1.000" y="-6.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-B2</title>N-B2</text>
+<g class="label" data-label-for="uuid-b" pointer-events="none"><text x="0.000" y="-6.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>B</title>B</text></g>
 </g>
 <g class="footprint fp-movable" data-fp-uuid="uuid-m">
+<title>M</title>
 <line x1="3.000" y1="-2.000" x2="-3.000" y2="-2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-3.000" y1="-2.000" x2="-3.000" y2="2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="-3.000" y1="2.000" x2="3.000" y2="2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <line x1="3.000" y1="2.000" x2="3.000" y2="-2.000" stroke="#5b6b7a" stroke-width="0.1" opacity="0.45"/>
 <circle cx="-1.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-M1" data-ref="M" data-pad="1" data-uuid="uuid-m"><title>N-M1</title></circle>
+<text class="pad-net-label" data-net="N-M1" x="-1.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-M1</title>N-M1</text>
 <circle cx="1.000" cy="0.000" r="0.500" fill="#8a93a0" stroke="#0e1216" stroke-width="0.1" data-net="N-M2" data-ref="M" data-pad="2" data-uuid="uuid-m"><title>N-M2</title></circle>
-<g class="label" data-label-for="uuid-m" pointer-events="none"><text x="0.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.150" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle">M</text></g>
+<text class="pad-net-label" data-net="N-M2" x="1.000" y="-0.650" text-anchor="middle" font-family="monospace" font-size="0.8" fill="#8a93a0" stroke="#0e1216" stroke-width="0.05" paint-order="stroke" pointer-events="none"><title>N-M2</title>N-M2</text>
+<g class="label" data-label-for="uuid-m" pointer-events="none"><text x="0.000" y="-0.500" fill="#9fb0c0" stroke="#9fb0c0" stroke-width="0.03" paint-order="stroke" font-family="monospace" font-size="1" text-anchor="middle"><title>M</title>M</text></g>
 </g>
 <g id="layer-vias">
 </g>
