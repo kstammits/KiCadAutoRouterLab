@@ -8,7 +8,9 @@ import pytest
 
 pytestmark = [pytest.mark.structural, pytest.mark.unit]
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_REPO_ROOT))
+sys.path.insert(0, str(_REPO_ROOT / "scripts"))
 
 from shove_gallery import (  # noqa: E402
     _max_kink_deg,
@@ -71,7 +73,7 @@ def test_proposal_html_shared_crop_and_labels():
     from kicad_autorouter.sexpr import parse_file
 
     model = board_model(
-        parse_file(Path(__file__).parent / "fixtures" / "tube111.kicad_pcb"))
+        parse_file(_REPO_ROOT / "tests" / "fixtures" / "tube111.kicad_pcb"))
     rows = build_proposal_rows(model, ["outcv_curr", "Net-(J1-Pad5)"], 0.5)
     assert [r[0] for r in rows] == ["proposal", "hits"]
     page = proposal_pair_html(model, rows, "t", "s", 0.5)
