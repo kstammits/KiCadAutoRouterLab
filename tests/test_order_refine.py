@@ -131,6 +131,9 @@ def test_refine_refuses_protected_and_overcap():
         params=_params(refine_seeds=2, refine_seed=0),
         original_pcb_tree=tree)
     assert result.failed_reasons["X1"].startswith("protected")
+    # The refusal set rides on the result so adoption can carry the
+    # refused nets' incoming copper instead of destroying it.
+    assert result.refused == {"X1": result.failed_reasons["X1"]}
     # X2's diagonal used to die at the emit gate: the keep rule kinked a
     # walkable chord into foreign 0805 copper (smoother-manufactured trip).
     # Keep-cut kinks are walkability-gated now, so X2 routes cleanly alone
@@ -153,6 +156,9 @@ def test_refine_refuses_protected_and_overcap():
     assert set(result2.failed_reasons) == {"X1", "X2"}
     assert all("over max_terminals_per_net" in r
                for r in result2.failed_reasons.values())
+    assert set(result2.refused) == {"X1", "X2"}
+    assert all("over max_terminals_per_net" in r
+               for r in result2.refused.values())
     # Nothing routed, nothing committed: grids pass through untouched.
     assert cost_grid2 is None and routing_grid2 is None
 

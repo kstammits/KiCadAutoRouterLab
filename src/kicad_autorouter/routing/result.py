@@ -35,6 +35,7 @@ class RoutingResult:
     fanout_tracks_added: int = 0  # Stub tracks accompanying plane-tap vias
     failed_reasons: Dict[str, str] = field(default_factory=dict)  # net -> explicit failure reason
     failed_diagnostics: Dict[str, dict] = field(default_factory=dict)  # net -> chunk failure record (pins, seed, windows tried, retry hints)
+    refused: Dict[str, str] = field(default_factory=dict)  # net -> reason refine skipped re-routing it (protected / over max_terminals_per_net); adoption carries trial-0 copper for these
     partial_tracks: Tuple = ()  # Display-only copper from failed nets' routed chunks (never written back)
     partial_vias: Tuple = ()  # Display-only vias from failed nets' routed chunks (never written back)
     partial_arcs: Tuple = ()  # Display-only arcs ditto (overlay ignores them for now)

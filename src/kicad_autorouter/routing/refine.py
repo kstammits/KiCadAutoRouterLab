@@ -182,6 +182,7 @@ def refine_routing(
             tracks_added=0, vias_added=0, nets_routed=0,
             nets_failed=len(refused), drc_clean=True, drc_violations=0,
             pcb_tree=original_pcb_tree, failed_reasons=dict(refused),
+            refused=dict(refused),
             candidates=tuple(candidates), winner_seed=-1,
             cancelled=cancelled, expansions=best_expansions,
         )
@@ -199,6 +200,7 @@ def refine_routing(
     )
     final.failed_reasons.update(refused)
     final.nets_failed += len(refused)
+    final.refused = dict(refused)
     final.candidates = tuple(candidates)
     final.winner_seed = best_seed
     final.expansions = best_expansions
