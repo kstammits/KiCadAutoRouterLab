@@ -101,7 +101,8 @@ def _apply_stage(tree, model, proposal) -> tuple:
 def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
                 jitter_mm: float = 0.0, seed: int = 0,
                 extra_passes: int = 0, skip_tidy: bool = False,
-                save_poses: bool = False) -> dict:
+                save_poses: bool = False, legalize_passes: int = 1,
+                halo_mm: float = 0.0) -> dict:
     src = BOARDS[board]
     model = board_model(parse_file(src))
     tree = parse_file(src)
@@ -165,8 +166,16 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
           f"m_orient={m['m_orient']:.3f} m_row={m['m_row']:.3f} m_col={m['m_col']:.3f} "
           f"fill={m['fill']:.3f} m_gap={m['m_gap']:.3f}", flush=True)
     _save_pose(tree, "place")
+    # Legalize rounds run at 80% of the stage budget: consecutive rounds
+    # share the settle work, so each gets less than a full stage.
+    legalize_iters = max(0, int(0.8 * max_iterations))
+    # "Leave room" override: raise wall_halo_m on the scored legalize/tidy
+    # stages (filed presets pin it to 0.5 mm). Param is mm; the engine is
+    # SI, so convert. 0 = filed behavior.
+    halo_ov = {"wall_halo_m": halo_mm * 1e-3} if halo_mm > 0 else {}
     # Stage 2: legalize (deterministic unjam: same board = identical hops).
-    params = PlacementParams.from_dict(dict(LEGALIZE))
+    params = PlacementParams.from_dict(
+        dict(LEGALIZE, max_iterations=legalize_iters, **halo_ov))
     proposal = run_placement(model, params)
     tree, applied, skipped = _apply_stage(tree, model, proposal)
     model = apply_deltas(model, proposal.deltas or {},
@@ -185,11 +194,36 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
           f"m_orient={m['m_orient']:.3f} m_row={m['m_row']:.3f} m_col={m['m_col']:.3f} "
           f"fill={m['fill']:.3f} m_gap={m['m_gap']:.3f}", flush=True)
     _save_pose(tree, "legalize")
+    # Extra legalize rounds (legalize_passes > 1): re-run the same preset
+    # from the previous round's pose. Deterministic (same board + seed =
+    # identical hops), so paired runs stay comparable.
+    for p in range(max(0, legalize_passes - 1)):
+        params = PlacementParams.from_dict(
+            dict(LEGALIZE, max_iterations=legalize_iters, **halo_ov))
+        proposal = run_placement(model, params)
+        tree, applied, skipped = _apply_stage(tree, model, proposal)
+        model = apply_deltas(model, proposal.deltas or {},
+                             label_deltas=getattr(proposal, "label_deltas", None))
+        m = tidy_summary(model)
+        stages.append({"stage": "legalize%d" % (p + 2), "applied": applied,
+                       "skipped": skipped,
+                       "stop": proposal.stop_reason,
+                       "legal": bool(proposal.legality_is_legal),
+                       "overlaps": len(proposal.overlapping_pairs or ()),
+                       "walls": len(proposal.wall_violations or ()),
+                       "unjam_trips": len(getattr(proposal, "unjam_trips", ()) or ()),
+                       "metrics": m})
+        print(f"  legalize{p + 2}: stop={proposal.stop_reason} "
+              f"legal={proposal.legality_is_legal} "
+              f"nudged={applied} skipped={skipped} "
+              f"unjam={len(getattr(proposal, 'unjam_trips', ()) or ())} "
+              f"m_orient={m['m_orient']:.3f} m_row={m['m_row']:.3f} m_col={m['m_col']:.3f} "
+              f"fill={m['fill']:.3f} m_gap={m['m_gap']:.3f}", flush=True)
     # Stage 3: tidy (skipped with skip_tidy — legalize pose ships as-is).
     if skip_tidy:
         print("  tidy: skipped", flush=True)
     else:
-        params = PlacementParams.from_dict(TIDY)
+        params = PlacementParams.from_dict(dict(TIDY, **halo_ov))
         proposal = run_placement(model, params)
         tree, applied, skipped = _apply_stage(tree, model, proposal)
         model = apply_deltas(model, proposal.deltas or {},
@@ -217,7 +251,7 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
             stages.append({"stage": f"audit{p}", "overlaps": 0, "walls": 0})
             break
         params = PlacementParams.from_dict(
-            dict(LEGALIZE, max_iterations=2000))
+            dict(LEGALIZE, max_iterations=2000, **halo_ov))
         proposal = run_placement(model, params)
         tree, applied, skipped = _apply_stage(tree, model, proposal)
         model = apply_deltas(model, proposal.deltas or {},
@@ -252,7 +286,8 @@ def place_board(board: str, out_dir: Path, max_iterations: int = 1000,
     return {"board": board, "src": str(src), "out": str(out),
             "wall_s": round(wall, 1), "stages": stages,
             "jitter_mm": jitter_mm, "seed": seed, "jittered": jittered,
-            "extra_passes": extra_passes}
+            "extra_passes": extra_passes,
+            "legalize_passes": legalize_passes, "halo_mm": halo_mm}
 
 
 def main() -> int:
@@ -269,6 +304,13 @@ def main() -> int:
     ap.add_argument("--extra-passes", type=int, default=0,
                     help="Extra legalize passes (2000 iters each) until the "
                          "geometric audit is clean. 0 = classic pipeline.")
+    ap.add_argument("--legalize-passes", type=int, default=1,
+                    help="Legalize rounds before tidy (2 = place, legalize, "
+                         "legalize, tidy). 1 = classic pipeline.")
+    ap.add_argument("--halo-mm", type=float, default=0.0,
+                    help="Override wall_halo_m (in mm) on the legalize/tidy "
+                         "stages to leave more room between parts (0 = filed "
+                         "0.5 mm presets).")
     ap.add_argument("--no-tidy", action="store_true",
                     help="Skip the tidy stage; the legalize pose ships as-is.")
     ap.add_argument("--save-poses", action="store_true",
@@ -283,8 +325,10 @@ def main() -> int:
                            jitter_mm=args.jitter_mm, seed=args.seed,
                            extra_passes=args.extra_passes,
                            skip_tidy=args.no_tidy,
-                           save_poses=args.save_poses)
-               for b in boards]
+                           save_poses=args.save_poses,
+                           legalize_passes=args.legalize_passes,
+                           halo_mm=args.halo_mm)
+                 for b in boards]
     (out_dir / "place_summary.json").write_text(json.dumps(summary, indent=2))
     print(f"wrote {out_dir / 'place_summary.json'}")
     return 0

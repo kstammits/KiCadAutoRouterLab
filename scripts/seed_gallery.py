@@ -226,7 +226,14 @@ def main() -> int:
     ap.add_argument("--jitter-mm", type=float, default=1.0,
                     help="seeded pre-place footprint perturbation in mm (always on)")
     ap.add_argument("--max-iterations", type=int, default=1000,
-                    help="placement sim iterations per stage")
+                    help="place-stage sim iterations (legalize rounds run "
+                         "at 80%% of it)")
+    ap.add_argument("--legalize-passes", type=int, default=1,
+                    help="legalize rounds before tidy (2 = place, legalize, "
+                         "legalize, tidy)")
+    ap.add_argument("--halo-mm", type=float, default=0.0,
+                    help="override wall_halo_m (mm) on legalize/tidy to leave "
+                         "more room between parts (0 = filed 0.5 mm presets)")
     ap.add_argument("--outdir", default="/tmp")
     ap.add_argument("--prefix", default=None,
                     help="default: <board>_s<seed>")
@@ -253,10 +260,17 @@ def main() -> int:
     placed = place_board(args.board, outdir,
                          max_iterations=args.max_iterations,
                          jitter_mm=args.jitter_mm, seed=args.seed,
-                         skip_tidy=args.no_tidy)
+                         skip_tidy=args.no_tidy,
+                         legalize_passes=args.legalize_passes,
+                         halo_mm=args.halo_mm)
+    # Headline legality = the shipped pose: the last stage that reported
+    # it (tidy-delta / audit snapshots carry no "legal" key; stage 1
+    # ending illegal is by design — it's the wall-eviction trigger).
+    final = next((st for st in reversed(placed.get("stages", []))
+                  if "legal" in st), None)
     print("placed: %s (jitter=%.2fmm seed=%d legal=%s)" % (
         placed["out"], placed["jitter_mm"], placed["seed"],
-        all(st.get("legal", False) for st in placed.get("stages", []))), flush=True)
+        bool(final and final.get("legal"))), flush=True)
     for st in placed.get("stages", []):
         print("  place/%s: %s" % (st.get("stage"),
                                   {k: v for k, v in st.items() if k != "stage"}), flush=True)
