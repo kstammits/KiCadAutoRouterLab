@@ -1,7 +1,7 @@
 # 0039 — Shipped copper is graph-clean: rest splits and a terminal joint-hygiene pass
 
 Date: 2026-12-17
-Status: proposed (awaiting Karl's line)
+Status: accepted (ratified by Karl 2026-12-18)
 Implements: `routing/output.py` — `split_tracks_at_contacts`, called at the
 end of `merge_straight_tracks` and in `routes_to_tracks_vias` after
 `_merge_collinear_tracks`, so every emitted chord carries its interior

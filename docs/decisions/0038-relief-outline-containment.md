@@ -1,7 +1,7 @@
 # 0038 — Relief adoption is gated by outline containment
 
 Date: 2026-12-17
-Status: proposed (awaiting Karl's line)
+Status: accepted (ratified by Karl 2026-12-18)
 Implements: `routing/flow.py` — the Stage R adopt gate re-vets each relief
 candidate against the board outline (per-net edge-overhang audit) before the
 shoved tree is committed; a candidate that would move copper past the cuts is

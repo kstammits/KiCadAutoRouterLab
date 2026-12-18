@@ -1,7 +1,7 @@
 # 0043 — Nothing dangles at a free tip: arc-tip cuts and dangling-tip snaps formalize existing contacts as nodes
 
 Date: 2026-12-18
-Status: proposed (awaiting Karl's line)
+Status: accepted (ratified by Karl 2026-12-18)
 Implements: `routing/output.py` — `cut_arcs_at_tip_contacts` splits a
 same-net arc where a track tip rides its centerline (copper-identical;
 refuses degenerate circles, out-of-span projections, and sub-floor

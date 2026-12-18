@@ -1,7 +1,7 @@
 # 0036 — Emit gate degrades to raw copper before failing
 
 Date: 2026-12-16
-Status: proposed (awaiting Karl's line — he ratifies after the emit-gate fix board review)
+Status: accepted (ratified by Karl 2026-12-18)
 Implements: `routing/stage_smooth.py` (`_resolve_gate_trip` touch branch: on a touch,
 check the pre-smooth search path with `fitted_pieces_violate(raw)` and ship it when clean;
 fail loudly only when the raw path also trips). New tally key

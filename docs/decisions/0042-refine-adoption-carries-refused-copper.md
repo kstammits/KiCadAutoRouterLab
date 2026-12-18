@@ -1,7 +1,7 @@
 # 0042 — Refine adoption never destroys routed copper: carry refused nets' trial-0 copper
 
 Date: 2026-12-17
-Status: proposed (awaiting Karl's line)
+Status: accepted (ratified by Karl 2026-12-18)
 Implements: `routing/refine.py` — the refusal set (protected or over
 `max_terminals_per_net`) rides on `RoutingResult.refused`; `routing/retry.py`
 — on refine adoption, `_carry_refused_copper` folds trial-0 copper of

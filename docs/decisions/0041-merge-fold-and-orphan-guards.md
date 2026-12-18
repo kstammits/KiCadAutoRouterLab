@@ -1,7 +1,7 @@
 # 0041 — Merge chains never erode copper: fold guard and bridge orphan guard
 
 Date: 2026-12-17
-Status: proposed (awaiting Karl's line)
+Status: accepted (ratified by Karl 2026-12-18)
 Implements: `routing/output.py` — `merge_straight_tracks` chain growth:
 (1) a **fold guard** — a chain never grows backward along its own axis,
 so a near-collinear 180° fold can no longer chain and emit a chord that

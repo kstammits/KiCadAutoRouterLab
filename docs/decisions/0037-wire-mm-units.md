@@ -1,7 +1,7 @@
 # 0037 — RouteResult.wire_mm is millimeters at every boundary
 
 Date: 2026-12-16
-Status: proposed (awaiting Karl's line)
+Status: accepted (ratified by Karl 2026-12-18)
 Implements: `routing/router.py` — the net-level result reports the mm value already computed
 in the same function (`total_wire * resolution_mm`), not the raw grid-step count.
 Pinned by: `tests/test_routing_search.py::TestWireUnits::test_wire_mm_is_millimeters_on_fine_grid`

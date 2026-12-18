@@ -1,7 +1,7 @@
 # 0040 — The terminal merge converts vias at the boundary; emit takes both copper shapes
 
 Date: 2026-12-17
-Status: proposed (awaiting Karl's line)
+Status: accepted (ratified by Karl 2026-12-18)
 Implements: `routing/flow.py` — `apply_straight_merges` converts each
 clean net's model vias to output copper (`_OutVia`, the
 `model_copper_for_nets` shape) before the final `apply_routes_to_tree`
