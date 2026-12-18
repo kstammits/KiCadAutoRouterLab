@@ -32,7 +32,7 @@ from kicad_autorouter.board_model.query import apply_deltas  # noqa: E402
 from kicad_autorouter.io import nudge_footprint_by_uuid  # noqa: E402
 from kicad_autorouter.placement.params import PlacementParams  # noqa: E402
 from kicad_autorouter.placement.runner import run_placement  # noqa: E402
-from kicad_autorouter.placement.tidy_metrics import tidy_summary  # noqa: E402
+from kicad_autorouter.placement.tidy_metrics import tidy_summary, density_metrics  # noqa: E402
 from kicad_autorouter.sexpr import parse_file  # noqa: E402
 
 from place_board import LEGALIZE, TIDY, BOARDS  # noqa: E402
@@ -95,11 +95,14 @@ def _run_stage(model, params: PlacementParams) -> dict:
     model = apply_deltas(model, proposal.deltas or {},
                          label_deltas=getattr(proposal, "label_deltas", None))
     m = tidy_summary(model)
+    dens = density_metrics(model)
     rec = {"stop": proposal.stop_reason,
            "legal": bool(proposal.legality_is_legal),
            "overlaps": len(proposal.overlapping_pairs or ()),
            "walls": len(proposal.wall_violations or ()),
-           "metrics": m}
+           "metrics": m,
+           "gap_med_mm": dens["m_gap_median_mm"],
+           "gap_mad_mm": dens["m_gap_mad_mm"]}
     return model, rec
 
 
@@ -112,7 +115,32 @@ COMBOS_LEGAL = [
     ("lz_repel_2e-9", {"legalize": {"repulsion_k_N_m2": 2e-9}}),
 ]
 
-COMBO_SETS = {"coarse": COMBOS, "fine": COMBOS_FINE, "legal12": COMBOS_LEGAL}
+# "Leave room" via the spacing knob instead of ghost walls: wall_halo_m is
+# the near-miss reach parts push apart at. Legalize/tidy pin it to 0.5 mm
+# while the place stage and the engine default run 6 mm, so there is 12x
+# headroom to climb. The ladder is applied to both scored stages so the
+# extra room survives tidy (the shipped pose); scored on m_gap_median_mm
+# (room) + legality, not legality alone.
+COMBOS_HALO = [
+    ("base", {}),
+    ("halo_1mm", {"legalize": {"wall_halo_m": 0.001},
+                  "tidy": {"wall_halo_m": 0.001}}),
+    ("halo_1.5mm", {"legalize": {"wall_halo_m": 0.0015},
+                    "tidy": {"wall_halo_m": 0.0015}}),
+    ("halo_2mm", {"legalize": {"wall_halo_m": 0.002},
+                  "tidy": {"wall_halo_m": 0.002}}),
+    ("halo_2.5mm", {"legalize": {"wall_halo_m": 0.0025},
+                    "tidy": {"wall_halo_m": 0.0025}}),
+    ("halo_3mm", {"legalize": {"wall_halo_m": 0.003},
+                  "tidy": {"wall_halo_m": 0.003}}),
+    ("halo_4mm", {"legalize": {"wall_halo_m": 0.004},
+                  "tidy": {"wall_halo_m": 0.004}}),
+    ("halo_6mm", {"legalize": {"wall_halo_m": 0.006},
+                  "tidy": {"wall_halo_m": 0.006}}),
+]
+
+COMBO_SETS = {"coarse": COMBOS, "fine": COMBOS_FINE, "legal12": COMBOS_LEGAL,
+              "halo": COMBOS_HALO}
 
 
 def sweep(board: str, out_json: Path, combos: list, seeds: list) -> None:
@@ -152,8 +180,8 @@ def sweep(board: str, out_json: Path, combos: list, seeds: list) -> None:
                 m = ty_rec["metrics"]
                 print(f"s{seed} {combo:18s} tidy: legal={ty_rec['legal']} "
                       f"ovl={ty_rec['overlaps']} walls={ty_rec['walls']} "
-                      f"m_orient={m['m_orient']:.3f} m_row={m['m_row']:.3f} "
-                      f"m_col={m['m_col']:.3f} m_gap={m['m_gap']:.3f} "
+                      f"gap_med={ty_rec['gap_med_mm']:.2f}mm "
+                      f"m_gap={m['m_gap']:.3f} fill={m['fill']:.3f} "
                       f"({secs:.0f}s)", flush=True)
     print(f"sweep done in {time.perf_counter() - t_all:.0f}s", flush=True)
 
@@ -163,14 +191,20 @@ def main() -> None:
     ap.add_argument("--board", default="tube111")
     ap.add_argument("--out-json", required=True)
     ap.add_argument("--combos", default="coarse", choices=tuple(COMBO_SETS),
-                    help="coarse = round-1 OFAT grid; fine = repulsion "
-                         "ladder + structural probes; legal12 = legality "
-                         "resolution grid")
+                    help="coarse = OFAT grid; fine = repulsion ladder + "
+                         "structural probes; legal12 = legality resolution; "
+                         "halo = wall_halo_m spacing ladder (leave room)")
     ap.add_argument("--n-seeds", type=int, default=len(SEEDS),
                     help="seeds 31..31+n-1 (jitter 4 mm)")
+    ap.add_argument("--seeds", default=None,
+                    help="explicit comma-separated seed list, overrides "
+                         "--n-seeds; lets two instances split the seed set "
+                         "for 2-way parallel runs (placement is deterministic "
+                         "per seed, so split == sequential)")
     args = ap.parse_args()
-    sweep(args.board, Path(args.out_json), COMBO_SETS[args.combos],
-          list(range(31, 31 + args.n_seeds)))
+    seeds = ([int(s) for s in args.seeds.split(",")] if args.seeds
+             else list(range(31, 31 + args.n_seeds)))
+    sweep(args.board, Path(args.out_json), COMBO_SETS[args.combos], seeds)
 
 
 if __name__ == "__main__":

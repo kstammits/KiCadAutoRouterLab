@@ -11,8 +11,10 @@ import pytest
 
 
 pytestmark = pytest.mark.behavioral
+from dataclasses import replace
+
 import kicad_autorouter.routing.pipeline as pipeline
-from kicad_autorouter.board_model import board_model
+from kicad_autorouter.board_model import Point, Track, board_model
 from kicad_autorouter.io import rip_up_nets
 from kicad_autorouter.routing.flow import (
     apply_routes_to_tree,
@@ -28,8 +30,10 @@ from kicad_autorouter.routing.verify import net_copper_islands, net_shorts
 from ._shove_boards import (
     easy_board as _easy_board,
     shove_params as _params,
+    tree_for as _tree_for,
     wall_board as _wall_board,
 )
+from .helpers import make_board, make_fp
 
 
 @pytest.mark.unit
@@ -81,6 +85,22 @@ class TestPolishBoard:
             model, tree, ["S"], set(), _params())
         assert getattr(result, "reflow_report", None) is not None
         assert info["polish_report"] is not None
+
+    def test_joint_hygiene_report_always_present(self):
+        # ADR-0043: standalone polish gets the pipeline's terminal joint
+        # pass over its scope; the report key ships on every scope,
+        # empty included, and the writeback stays spliced to the result.
+        result = self._polishable()
+        out, info = polish_board(
+            result.pcb_tree, dict(result.net_routes),
+            dict(result.width_map), _params(), [])
+        assert isinstance(info["polish_joint_report"], dict)
+        out, info = polish_board(
+            result.pcb_tree, dict(result.net_routes),
+            dict(result.width_map), _params(), ["S"])
+        jr = info["polish_joint_report"]
+        assert {"arc_cuts", "tip_snaps"} <= set(jr)
+        assert out.pcb_tree is info["polish_writeback"].tree
 
 
 @pytest.mark.unit
@@ -360,4 +380,52 @@ class TestReliefShove:
         assert any(
             (p.get("skipped") or {}).get("S") == "already relieved this run"
             for p in later)
+
+    def _edge_hug_board(self, n1_x, n2_x):
+        """Bare vertical tracks near the east cut: N1 (the relief target)
+        hugs the outline, N2 runs parallel just west (0.3 gap -> N1 is
+        pressured, push direction east). Relief would move N1 past the
+        cuts. U1 sits far outside the board so pads never touch the
+        copper under test."""
+        fp = make_fp("U1", "uuid-u1", 50.0, nets=("N1",))
+        model = make_board([fp], edge=25.0)
+        model = replace(model, tracks=(
+            Track(start=Point(n2_x, -2.0), end=Point(n2_x, 2.0),
+                  width_mm=0.25, layer="F.Cu", net_name="N2"),
+            Track(start=Point(n1_x, -5.0), end=Point(n1_x, 5.0),
+                  width_mm=0.25, layer="F.Cu", net_name="N1"),
+        ))
+        return _tree_for(model, [(fp, "Test:R_0805")])
+
+    def test_relief_never_ships_copper_past_the_outline(self):
+        # Relief is outline-blind (propose carries no board knowledge):
+        # the east-hugging N1 gets proposed east, past the cuts. Sign-off
+        # audits edges but only reports -- the adopt gate must refuse the
+        # move (0003/0022: shaping commits only audit-clean copper), so
+        # N1 ships at its original position instead of dirty copper.
+        tree = self._edge_hug_board(24.6, 24.3)
+        res, info = shove_relax_board(
+            tree, _params(), ["N1"], passes=1, pressure_mm=0.5,
+            scope="all")
+        rep = info["shove_report"]
+        assert rep["adopted"] == 0
+        assert info["shove_changed"] == []
+        assert rep["passes"][0]["skipped"]["N1"] == (
+            "shove would move copper past the board outline")
+        xs = [t.end.x_mm for t in board_model(res.pcb_tree).tracks
+              if t.net_name == "N1"]
+        assert max(xs) == pytest.approx(24.6)  # copper never moved
+
+    def test_relief_adopts_an_interior_move(self):
+        # Same squeeze away from the edge: the gate lets the move through
+        # and the relieved copper ships (the refusal above is containment,
+        # not a blanket veto).
+        tree = self._edge_hug_board(20.0, 19.7)
+        res, info = shove_relax_board(
+            tree, _params(), ["N1"], passes=1, pressure_mm=0.5,
+            scope="all")
+        assert info["shove_changed"] == ["N1"]
+        xs = [t.end.x_mm for t in board_model(res.pcb_tree).tracks
+              if t.net_name == "N1"]
+        assert max(xs) > 20.5  # copper actually moved east
 

@@ -167,3 +167,8 @@ def test_real_board_straightaways_collapse_with_clean_audits():
     assert segs and segs[0] >= 2.5, f"C1TubeIn has no real chord: {segs}"
     ladder = sum(1 for L in segs if L < 0.5)
     assert ladder <= 6, f"C1TubeIn kept a grid ladder: {segs}"
+    # ADR-0040: the terminal merge commits on a real board. Pre-fix the
+    # via'd nets crashed the emit inside the caller's try/except, so the
+    # stage silently shipped nothing on every tube111 seed (report null).
+    rep = info.get("straight_merge_report")
+    assert rep and rep.get("changed"), rep

@@ -104,3 +104,7 @@ Interactive push-and-shove, diff-pair / length tuning, true pour-aware routing (
 ## License
 
 GPL-3.0-or-later. See [`LICENSE`](LICENSE).
+I mean what is authorship in the age of AI. Karl wrote some of it, but LLMs wrote most of the code.
+Humans are guiding still in 2026, and I have technical support from Nemotron and MuseSpark and Qwen. 
+Opencode Go and Turnstone, thanks to the Python foundation and macOS and UNIX.
+

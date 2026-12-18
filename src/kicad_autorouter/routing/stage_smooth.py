@@ -24,9 +24,13 @@ def _resolve_gate_trip(raw_res, smoothed_res, violations,
     """Decide a gate trip: rule-clear copper vs loud failure.
 
     ``is_touch`` (via :func:`gate_touch_margin`) means the emitted track
-    violates clearance → fail loudly. Otherwise, if :func:`dust_rescue_ok`
-    proves endpoint-local dust, keep the smoothed copper; else fall back
-    to the pre-smooth search path (re-gated, single fallback, no loops).
+    violates clearance against foreign pad/via copper. Both a touch and a
+    graze fall back to the pre-smooth search path — DRC-clean by
+    construction, since the occupancy grid stamps the clearance halos — so
+    a smoothing artifact never discards an otherwise routable net; the net
+    fails loudly only when the raw path trips too. On a non-touch trip,
+    :func:`dust_rescue_ok` may instead keep the smoothed copper when the
+    violation is endpoint-local raster dust. Single fallback, no loops.
     """
     _gate_tally("smooth_gate.trips")
     is_touch, margin = gate_touch_margin(
@@ -39,14 +43,25 @@ def _resolve_gate_trip(raw_res, smoothed_res, violations,
     else:
         margin_txt = f"min track-to-copper {margin:.3f}mm"
     if is_touch:
+        # Touch = real clearance violation, but the raw search path is
+        # DRC-clean by construction (occupancy stamps clearance halos);
+        # ship it when clean (ADR 0003/0031) and fail loudly only when
+        # the raw path trips too.
+        raw_violations = fitted_pieces_violate(
+            list(_branch_paths(raw_res)), (),
+            region_blocked_mask, routing_grid,
+        )
+        if not raw_violations:
+            _gate_tally("smooth_gate.touch_raw_fallback_adopted")
+            return raw_res, None, True
         detail = "; ".join(violations[:3])
         if len(violations) > 3:
             detail += f" (+{len(violations) - 3} more)"
         _gate_tally("smooth_gate.touch_loud_fail")
         return None, (
             f"emit gate: fitted copper crosses hard exclusion "
-            f"({detail}; {margin_txt}); failing loudly instead "
-            f"of writing DRC-dirty copper"
+            f"({detail}; {margin_txt}) but the raw search path also "
+            f"trips; failing loudly instead of writing DRC-dirty copper"
         ), False
     if not is_touch:
         cells: list = []

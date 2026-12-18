@@ -836,7 +836,7 @@ class SingleNetRouter:
 
         return RouteResult(
             path=union_path,
-            wire_mm=total_wire,
+            wire_mm=wire_mm,
             via_count=total_vias,
             cost=total_cost,
             success=True,

@@ -203,6 +203,14 @@ def routes_to_tracks_vias(
     
     # Merge collinear track segments
     tracks = _merge_collinear_tracks(tracks)
+    # Emission is tap-aware too: a merged chord (or a router segment) that
+    # spans another track's tip gets split at the tip, so the shared node
+    # survives into every downstream tree (ADR-0039).
+    tracks = split_tracks_at_contacts(tracks, arcs_out)
+    # A tip riding an arc's centerline is copper contact without a node:
+    # cut the arc at the contact so the joint ships as a real vertex
+    # (ADR-0043). Copper-identical; refusals keep the arc whole.
+    arcs_out = cut_arcs_at_tip_contacts(tracks, arcs_out)
 
     return tracks, vias, arcs_out
 
@@ -224,8 +232,9 @@ def merge_straight_tracks(tracks: List[Track], arcs=()) -> List[Track]:
     broad sweeps (sagitta far over the slack) never qualify. Bridgeable voids (endpoint gap up to
     the track width, where round caps already overlap) are bridged by the
     merged chord; added copper is the drift sliver plus those gaps, and
-    the stage/flow audits vet it on the emitted tree. An exact 180°
-    reversal is folded (union of overlapping collinear copper, zero added).
+    the stage/flow audits vet it on the emitted tree. A 180° reversal
+    (exact or near-collinear) never chains — a chord would skip the
+    outbound leg — so the fold's segments stay distinct.
     Endpoints are rounded to emission precision (3 decimals) before
     chaining, so the merged line is exactly the shipped geometry.
     T-junction spokes share a node with no qualifying direction and stay.
@@ -273,6 +282,15 @@ def merge_straight_tracks(tracks: List[Track], arcs=()) -> List[Track]:
             return 0.0
         return abs(d0x * d1y - d0y * d1x) / (n0 * n1)
 
+    def _seg_dist(q, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        n2 = dx * dx + dy * dy
+        if n2 < 1e-12:
+            return math.hypot(q[0] - a[0], q[1] - a[1])
+        t = ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / n2
+        t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+        return math.hypot(q[0] - (a[0] + t * dx), q[1] - (a[1] + t * dy))
+
     out: List[Track] = []
     for (layer, net, w), segs in groups.items():
         n = len(segs)
@@ -306,6 +324,18 @@ def merge_straight_tracks(tracks: List[Track], arcs=()) -> List[Track]:
                             continue
                         far = segs[j][0] if segs[j][1] == p else segs[j][1]
                         far_idx = 2 * j if segs[j][1] == p else 2 * j + 1
+                        # A chain never doubles back along its own axis:
+                        # deviation is perpendicular-only, so a
+                        # near-collinear fold would chain and emit a chord
+                        # that skips the outbound leg — copper erosion the
+                        # union-based gates cannot see. The fold's segments
+                        # stay distinct.
+                        cdx, cdy = head[0] - tail[0], head[1] - tail[1]
+                        proj = ((far[0] - anchor[0]) * cdx
+                                + (far[1] - anchor[1]) * cdy)
+                        regressing = proj < 0.0 if side == 0 else proj > 0.0
+                        if regressing:
+                            continue
                         line_a, line_b = (tail, far) if side == 0 else (head, far)
                         slack = min(_STRAIGHT_SAGITTA_CAP_MM,
                                     _STRAIGHT_RATIO
@@ -323,6 +353,23 @@ def merge_straight_tracks(tracks: List[Track], arcs=()) -> List[Track]:
                                 ok = False
                             if ok and _dev(far, tail, head) > _STRAIGHT_SAGITTA_CAP_MM:
                                 ok = False
+                            # Never bridge over unused same-net copper:
+                            # the chord would pass an endpoint joint by
+                            # (copper contact within the widths, no
+                            # shared vertex — the tap split only cuts
+                            # on-line contacts) and the dangling audit
+                            # flags both of its ends. The void corridor
+                            # is the copper-contact zone.
+                            if ok:
+                                for j2 in range(n):
+                                    if used[j2] or j2 == j:
+                                        continue
+                                    for q in segs[j2]:
+                                        if _seg_dist(q, anchor, p) <= w:
+                                            ok = False
+                                            break
+                                    if not ok:
+                                        break
                         if ok:
                             for m in j_used:
                                 if _dev(pts[m], line_a, line_b) > slack:
@@ -351,7 +398,10 @@ def merge_straight_tracks(tracks: List[Track], arcs=()) -> List[Track]:
                 continue  # 180-degree fold: copper is the overlap union, covered
             out.append(Track(start=tail, end=head, width_mm=w,
                              layer=layer, net_name=net))
-    return out
+    # Tap-aware: a chord that chains through another track's or arc's tip
+    # would eat the shared node — split the chord at every interior
+    # contact so each joint ships as a real vertex (copper-identical).
+    return split_tracks_at_contacts(out, arcs)
 
 
 def _merge_collinear_tracks(tracks: List[Track], tolerance: float = 1e-6) -> List[Track]:
@@ -430,6 +480,212 @@ def _union_segment(t1: Track, t2: Track) -> Track:
     )
 
 
+def split_tracks_at_contacts(
+    tracks: List[Track],
+    arcs=(),
+    eps: float = 1e-6,
+) -> List[Track]:
+    """Split tracks at interior same-net contact points (shared vertices).
+
+    A track endpoint (a spoke tip or an arc tip) that lies strictly inside
+    another same-net, same-layer track's span is copper contact without a
+    graph node: the dangling audit and pcbnew's connectivity both read the
+    resting end as an unterminated stub, because the spanned track was
+    chained through the contact point. Splitting the span at the tip gives
+    both tracks an exact shared vertex — copper-identical (two collinear
+    halves equal the original span) and node-clean.
+
+    Contacts are every track endpoint and arc tip of the same (layer, net)
+    group, rounded to emission precision (3 decimals) like the chords they
+    split. A tip that already coincides with the span's own end (within
+    ``eps``) is a joint, not a rest. Arc tips are split sources only — an
+    arc is never cut (its geometry is defined by start/mid/end).
+    """
+    if not tracks:
+        return []
+
+    def _r(p):
+        return (round(float(p[0]), 3), round(float(p[1]), 3))
+
+    def _arc_ends(a):
+        s = a.start if hasattr(a, "start") else a[0]
+        e = a.end if hasattr(a, "end") else a[2]
+        sx = (s.x_mm, s.y_mm) if hasattr(s, "x_mm") else s
+        ex = (e.x_mm, e.y_mm) if hasattr(e, "x_mm") else e
+        return _r(sx), _r(ex)
+
+    contacts: dict = {}
+    for t in tracks:
+        contacts.setdefault((t.layer, t.net_name), set()).update(
+            (_r(t.start), _r(t.end)))
+    for a in arcs:
+        lay = a.layer if hasattr(a, "layer") else a[4]
+        net = a.net_name if hasattr(a, "net_name") else a[5]
+        s, e = _arc_ends(a)
+        contacts.setdefault((lay, net), set()).update((s, e))
+
+    out: List[Track] = []
+    for t in tracks:
+        a, b = _r(t.start), _r(t.end)
+        span = math.hypot(b[0] - a[0], b[1] - a[1])
+        if span < 1e-9:
+            out.append(t)
+            continue
+        pts = contacts.get((t.layer, t.net_name), set())
+        cuts: List[tuple] = []
+        for p in pts:
+            if p == a or p == b:
+                continue  # already the span's own node
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            u = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (span * span)
+            if u * span <= eps or (1.0 - u) * span <= eps:
+                continue  # coincides with an end within eps: a joint
+            dev = abs((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / span
+            if dev > eps:
+                continue  # not on the span line
+            cuts.append((u, p))
+        if not cuts:
+            out.append(t)
+            continue
+        cuts.sort()
+        prev = a
+        for _u, p in cuts:
+            if p == prev:
+                continue
+            out.append(Track(start=prev, end=p, width_mm=t.width_mm,
+                             layer=t.layer, net_name=t.net_name))
+            prev = p
+        if prev != b:
+            out.append(Track(start=prev, end=b, width_mm=t.width_mm,
+                             layer=t.layer, net_name=t.net_name))
+    return out
+
+
+def cut_arcs_at_tip_contacts(tracks: List[Track], arcs,
+                             min_piece_mm: float = 0.02):
+    """Split same-net arcs where a track tip rides the arc's centerline.
+
+    A track tip landing on a same-net, same-layer arc is copper contact
+    without a graph node: the arc passes under the tip uncut, the tip
+    shares no vertex, and the dangling sign-off flags the net. Splitting
+    the arc at the projected contact point yields two arcs on the same
+    circumcircle — copper-identical, each piece a valid start/mid/end
+    triple — and the contact becomes a real joint vertex.
+
+    Refuses, keeping the arc whole (fail-closed): a degenerate
+    (collinear) three-point circle, a projection outside the arc's span,
+    or a piece shorter than ``min_piece_mm`` measured along the arc.
+    Overlap tolerance is the two half-widths summed — the distance at
+    which the tip's copper and the arc's copper already touch.
+
+    Accepts output-style ``Arc`` or model ``ArcTrack`` inputs and always
+    returns output-style ``Arc``. Tracks are never modified: a tip is a
+    vertex already; the arc is what needed the node.
+    """
+
+    def _pts(a):
+        out = []
+        for p in (a.start, a.mid, a.end):
+            if hasattr(p, "x_mm"):
+                out.append((float(p.x_mm), float(p.y_mm)))
+            else:
+                out.append((float(p[0]), float(p[1])))
+        return tuple(out)
+
+    def _mk(start, mid, end, a):
+        return Arc(
+            start=(round(start[0], 3), round(start[1], 3)),
+            mid=(round(mid[0], 3), round(mid[1], 3)),
+            end=(round(end[0], 3), round(end[1], 3)),
+            width_mm=float(getattr(a, "width_mm", 0.25) or 0.25),
+            layer=str(getattr(a, "layer", "") or ""),
+            net_name=str(getattr(a, "net_name", "") or ""),
+        )
+
+    # Tip contacts per (net, layer), each with its half-width.
+    tips = {}
+    for t in tracks:
+        key = (str(t.net_name), str(t.layer))
+        half = float(t.width_mm) / 2.0
+        tips.setdefault(key, []).append(
+            ((float(t.start[0]), float(t.start[1])), half))
+        tips.setdefault(key, []).append(
+            ((float(t.end[0]), float(t.end[1])), half))
+
+    two_pi = 2.0 * math.pi
+    out: List[Arc] = []
+    for a in arcs:
+        s, m, e = _pts(a)
+        base = _mk(s, m, e, a)
+        net = base.net_name
+        layer = base.layer
+        w = base.width_mm
+        den = 2.0 * (s[0] * (m[1] - e[1]) + m[0] * (e[1] - s[1])
+                     + e[0] * (s[1] - m[1]))
+        if abs(den) < 1e-12:
+            out.append(base)   # degenerate circle: refuse, keep whole
+            continue
+        cx = ((s[0] ** 2 + s[1] ** 2) * (m[1] - e[1])
+              + (m[0] ** 2 + m[1] ** 2) * (e[1] - s[1])
+              + (e[0] ** 2 + e[1] ** 2) * (s[1] - m[1])) / den
+        cy = ((s[0] ** 2 + s[1] ** 2) * (e[0] - m[0])
+              + (m[0] ** 2 + m[1] ** 2) * (s[0] - e[0])
+              + (e[0] ** 2 + e[1] ** 2) * (m[0] - s[0])) / den
+        r = math.hypot(s[0] - cx, s[1] - cy)
+        if r < 1e-9:
+            out.append(base)
+            continue
+        th_s = math.atan2(s[1] - cy, s[0] - cx)
+        th_m = math.atan2(m[1] - cy, m[0] - cx)
+        th_e = math.atan2(e[1] - cy, e[0] - cx)
+        a_sm = (th_m - th_s) % two_pi
+        a_se = (th_e - th_s) % two_pi
+        ccw = a_sm <= a_se
+        # Signed sweep from start to end through mid: CCW positive,
+        # CW negative (KiCad start/mid/end pins the arc's side).
+        total = a_se if ccw else a_se - two_pi
+
+        cuts = []
+        for (tx, ty), thalf in tips.get((net, layer), ()):
+            if (math.hypot(tx - s[0], ty - s[1]) <= 1e-6
+                    or math.hypot(tx - e[0], ty - e[1]) <= 1e-6):
+                continue   # already an end of this arc: a joint, not a rest
+            dx, dy = tx - cx, ty - cy
+            dist = math.hypot(dx, dy)
+            if dist < 1e-9 or abs(dist - r) > thalf + w / 2.0:
+                continue   # copper does not touch the arc
+            th_p = math.atan2(dy, dx)
+            if ccw:
+                sw = (th_p - th_s) % two_pi
+                if not (1e-9 < sw < total - 1e-9):
+                    continue   # projection outside the span
+            else:
+                sw = ((th_p - th_s) % two_pi) - two_pi
+                if not (total + 1e-9 < sw < -1e-9):
+                    continue
+            cuts.append(sw)
+        if not cuts:
+            out.append(base)
+            continue
+        cuts.sort()
+        bounds = [0.0] + cuts + [total]
+        # Sliver guard: every piece must clear the minimum arc length,
+        # or the whole cut is refused (fail closed — the arc keeps its
+        # original single node).
+        if any(abs(hi - lo) * r < min_piece_mm
+               for lo, hi in zip(bounds, bounds[1:])):
+            out.append(base)
+            continue
+
+        def _pt(sw):
+            th = th_s + sw
+            return (cx + r * math.cos(th), cy + r * math.sin(th))
+
+        out.extend(_mk(_pt(lo), _pt((lo + hi) / 2.0), _pt(hi), a)
+                   for lo, hi in zip(bounds, bounds[1:]))
+    return out
+
+
 def apply_routes_to_tree(
     tree,
     tracks: List[Track],
@@ -439,7 +695,9 @@ def apply_routes_to_tree(
     """Insert tracks, track arcs and vias into a PCB S-expression tree.
 
     ``arcs`` accepts model ``ArcTrack`` (``start``/``mid``/``end`` Points)
-    or output-style tuples. Returns a new tree (SExpr is immutable).
+    or output-style tuples; ``vias`` accepts model ``Via`` (``position`` a
+    Point) or output-style tuples (positions a pair). Returns a new tree
+    (SExpr is immutable).
     """
     return _emit_tree(tree, tracks, vias, arcs)
 
@@ -484,8 +742,13 @@ def _emit_tree(tree, tracks: List[Track], vias: List[Via], arcs=()):
 
     # Add vias
     for v in vias:
+        pos = v.position
+        if hasattr(pos, "x_mm"):
+            vx, vy = pos.x_mm, pos.y_mm
+        else:
+            vx, vy = pos[0], pos[1]
         via = SExpr("via", (
-            SExpr("at", (round(v.position[0], 3), round(v.position[1], 3))),
+            SExpr("at", (round(vx, 3), round(vy, 3))),
             SExpr("size", (round(v.size_mm, 3),)),
             SExpr("drill", (round(v.drill_mm, 3),)),
             SExpr("layers", tuple(v.layers)),

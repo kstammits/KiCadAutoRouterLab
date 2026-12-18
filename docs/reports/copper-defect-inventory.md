@@ -1,11 +1,12 @@
-# Copper defect inventory — tube111 seeds 31–36
+# Copper defect inventory
 
-Date: 2026-12-13
+Date: 2026-12-13; §4 added 2026-12-17
 Scope: defects surfaced while regenerating the before/after galleries for
 tube111 seeds 31–36 (`/tmp/galleries_merge/`, `route_ba.py`, seeds passed
-explicitly — the script defaults to 31–33). Each item records the measured
-facts, why it is deferred, and what closing it would take. This is a report,
-not a decision series entry (see `docs/decisions/README.md`).
+explicitly — the script defaults to 31–33), plus the 2026-12-17 DCCF
+stock-defaults product run (§4). Each item records the measured facts,
+why it is deferred, and what closing it would take. This is a report, not
+a decision series entry (see `docs/decisions/README.md`).
 
 ## 1. C1OutCV seed 32 — duplicate-corridor overlap (deferred)
 
@@ -164,3 +165,30 @@ Recorded here so the inventory covers everything this gallery work found.
   test_tht_pad_with_two_short_legs_on_two_layers_both_fed` (behavioral).
   Product outcome (the two s31 spots closing) confirmed by the gallery rerun
   with the fix.
+
+## 4. DCCF GND — piecemeal splice disconnect (deferred, benign)
+
+Measured 2026-12-17 on the stock-defaults product run that became the
+generic-path gate (`tests/test_dccf_product.py`; 819 s wall, wire
+2036.2 mm, 49/50 nets routed).
+
+- Symptom: GND fails — `region 1: piecemeal splice disconnected: 4
+  terminal(s) outside routed copper` — the only failed net on the board;
+  every signal and rail passes (+5V, −5V, VIN, 46 signals). Shipped
+  copper is audit-clean: no dangling ends, no splits, no shorts, zero
+  rests, and the terminal merge commits (24 nets, −1.7 mm).
+- Cause: DCCF's GND spans two board regions; the over-cap net chunks
+  into piecemeal pieces and the region-1 splice leaves 4 terminals
+  outside the routed copper. The coverage guard (`_check_chunk_coverage`)
+  fails the net rather than ship disconnected copper — the guard working
+  as designed, not a routing wall.
+- Why deferred: GND is pour-carried and not a target (Karl's bar,
+  2026-12-16); the pour picks the 4 terminals up. The finish stage's GND
+  stitch vias (10 on the shipped board) already tie the pour for layer
+  continuity. No product impact.
+- What closing it would take: the region-1 chunk splice reaching all GND
+  terminals — a chunk-boundary / region-split interaction on two-panel
+  boards. Only worth it if a real board needs routed GND (e.g. no pour).
+- Pinned by: `tests/test_dccf_product.py` (behavioral + slow + dccf;
+  pins the fail-closed artifact — 0 GND tracks committed — so a silent
+  change in failure mode, or a future full-GND route, both surface).

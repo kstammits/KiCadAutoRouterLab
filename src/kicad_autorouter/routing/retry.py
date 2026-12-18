@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import replace as _replace
 from typing import Collection, Dict, List, Optional, Tuple
 
-from ..board_model import BoardModel, board_model
+from ..board_model import BoardModel, board_model, _net_name
 from ..sexpr import SExpr
 from .pipeline import RoutingParams, RoutingResult, refine_routing, route_nets
 from .shove import (
@@ -25,6 +25,7 @@ from .shove import (
     retry_failed_with_shove,
     retry_failed_with_signal_shove,
 )
+from .verify import _net_dangling_ends, net_shorts
 
 
 def _adopt_shove_fixes(result: RoutingResult, tree: SExpr,
@@ -62,6 +63,76 @@ def _adopt_shove_fixes(result: RoutingResult, tree: SExpr,
                             if n not in set(fixed)},
         net_routes=merged_routes,
     )
+
+
+def _carry_refused_copper(
+    trial_result: RoutingResult,
+    refine_result: RoutingResult,
+    net_names: List[str],
+) -> Tuple[Optional[RoutingResult], List[str], str]:
+    """Fold trial-0 copper of refine-refused nets into the refine winner.
+
+    Refine never re-routes protected or over-cap nets, so its winner tree
+    ships without them even when trial 0 routed them cleanly — adopting on
+    a bare routed-count win would destroy those rails (tube111: +12V routed
+    in trial 0, killed by refine adoption, then reported as a cap refusal).
+    A net is carried only when trial 0 routed it (no failed_reasons);
+    failed nets keep their refusal and any partial copper stays display-only.
+
+    Carried copper is vetted with the shared short predicate before it
+    lands: carried tracks crossing winner copper (routed stamp-free) are a
+    real short, so a dirty carry is dropped and the caller decides between
+    plain adoption and keeping trial 0. Returns
+    ``(merged_or_None, carried_nets, vet)`` with ``vet`` one of
+    ``none`` / ``clean`` / ``dirty``.
+    """
+    refused = dict(getattr(refine_result, "refused", None) or {})
+    if (not refused or refine_result.pcb_tree is None
+            or trial_result.pcb_tree is None):
+        return None, [], "none"
+    trial_failed = set(trial_result.failed_reasons or {})
+    carry = [n for n in net_names if n in refused and n not in trial_failed]
+    if not carry:
+        return None, [], "none"
+    carry_set = set(carry)
+    nodes = [c for c in trial_result.pcb_tree.args
+             if c.head in ("segment", "arc", "via")
+             and _net_name(c.find("net")) in carry_set]
+    if not nodes:
+        return None, [], "none"
+    winner = refine_result.pcb_tree
+    merged_tree = _replace(winner, args=tuple(winner.args) + tuple(nodes))
+    merged_model = board_model(merged_tree)
+    for net in carry:
+        if net_shorts(merged_model, net):
+            return None, [], "dirty"
+    if _net_dangling_ends(merged_model, set(carry), {}):
+        return None, [], "dirty"
+    routes = dict(getattr(refine_result, "net_routes", None) or {})
+    trial_routes = dict(getattr(trial_result, "net_routes", None) or {})
+    widths = dict(getattr(refine_result, "width_map", None) or {})
+    trial_widths = dict(getattr(trial_result, "width_map", None) or {})
+    for net in carry:
+        if net in trial_routes:
+            routes[net] = trial_routes[net]
+        if net in trial_widths:
+            widths[net] = trial_widths[net]
+    merged = _replace(
+        refine_result,
+        pcb_tree=merged_tree,
+        nets_routed=refine_result.nets_routed + len(carry),
+        nets_failed=refine_result.nets_failed - len(carry),
+        failed_reasons={n: r for n, r in
+                        (refine_result.failed_reasons or {}).items()
+                        if n not in carry_set},
+        failed_diagnostics={n: d for n, d in
+                            (refine_result.failed_diagnostics or {}).items()
+                            if n not in carry_set},
+        net_routes=routes,
+        width_map=widths,
+        refused={n: r for n, r in refused.items() if n not in carry_set},
+    )
+    return merged, carry, "clean"
 
 
 def _repair_casualties(
@@ -134,10 +205,13 @@ def route_with_retry(
     failures and ``params.retry_stages`` is set (plus
     ``params.refine_seeds > 1`` for the relay), a ``refine_routing``
     retry follows (trial 0 redone plus failure-first relay trials);
-    the retry wins only on a strict routed-count win, so clean runs
-    cost one pass and ties keep trial 0. Nets the adoption broke
-    (routed in trial 0, failed in the winner) get one solo repair
-    pass each on the adopted board. Remaining failures then go
+    the retry wins on a strict routed-count win, or on a merged win:
+    copper trial 0 routed for nets refine refuses (protected or over
+    ``max_terminals_per_net``) is carried into the winner tree, vetted
+    with the shared short predicate, so adoption never destroys cleanly
+    routed rails. Clean runs cost one pass and ties keep trial 0. Nets the
+    adoption broke (routed in trial 0, failed in the winner) get one solo
+    repair pass each on the adopted board. Remaining failures then go
     through ``retry_failed_with_shove`` (GND sever plus partial-tolerant
     restore, strict-improvement-or-rollback per net) and finally
     ``retry_failed_with_signal_shove`` (signal sever plus restore or
@@ -147,7 +221,9 @@ def route_with_retry(
     where ``info``
     carries the trial-0 result (``info["trial_result"]``), the refine
     run (``info["refine_result"]``, None when skipped), whether the
-    refine run was adopted (``info["refine_adopted"]``), the per-net
+    refine run was adopted (``info["refine_adopted"]``), the carry
+    outcome (``info["refine_carry"]`` — carried nets plus
+    ``none``/``clean``/``dirty`` vet), the per-net
     ``info["repair_reports"]`` for adoption casualties, and the per-net
     ``info["shove_reports"]`` / ``info["signal_shove_reports"]`` for
     caller logging.
@@ -165,6 +241,7 @@ def route_with_retry(
     trial_result = result
     refine_result: Optional[RoutingResult] = None
     refine_adopted = False
+    carry_report: Dict[str, object] = {"carried": [], "vet": "none"}
     repair_reports: Dict[str, ShoveReport] = {}
     shove_reports: Dict[str, ShoveReport] = {}
     signal_shove_reports: Dict[str, ShoveReport] = {}
@@ -172,6 +249,7 @@ def route_with_retry(
         return result, {"trial_result": trial_result,
                         "refine_result": refine_result,
                         "refine_adopted": refine_adopted,
+                        "refine_carry": carry_report,
                         "repair_reports": repair_reports,
                         "shove_reports": shove_reports,
                         "signal_shove_reports": signal_shove_reports}
@@ -188,8 +266,24 @@ def route_with_retry(
             stage_cb=stage_cb,
         )
         if refine_result.nets_routed > result.nets_routed:
-            result = refine_result
+            # Routing-alone win: carry the refused nets' trial-0 copper
+            # when it vetted clean; a dirty carry adopts the winner as-is
+            # (still a strict win over trial 0).
+            merged, carried, vet = _carry_refused_copper(
+                result, refine_result, net_names)
+            carry_report = {"carried": list(carried), "vet": vet}
+            result = merged if merged is not None else refine_result
             refine_adopted = True
+        else:
+            # No routing-alone win, but the merged board (winner + carried
+            # copper) can still beat trial 0 — ties on stamps-free trials
+            # otherwise strand clean rails while the loser stands.
+            merged, carried, vet = _carry_refused_copper(
+                result, refine_result, net_names)
+            carry_report = {"carried": list(carried), "vet": vet}
+            if merged is not None and merged.nets_routed > result.nets_routed:
+                result = merged
+                refine_adopted = True
     if result.nets_failed and result.pcb_tree is not None:
         result, repair_reports = _repair_casualties(
             result, list(net_names), trial_result, set(protected_nets),
@@ -219,6 +313,7 @@ def route_with_retry(
     return result, {"trial_result": trial_result,
                      "refine_result": refine_result,
                      "refine_adopted": refine_adopted,
+                     "refine_carry": carry_report,
                      "repair_reports": repair_reports,
                      "shove_reports": shove_reports,
                      "signal_shove_reports": signal_shove_reports}

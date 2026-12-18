@@ -713,3 +713,46 @@ def test_polish_adopts_longer_only_with_fewer_sharps():
     assert entry["status"] == "kept"
     assert entry["wire_after_mm"] == pytest.approx(
         entry["wire_before_mm"])
+
+
+@pytest.mark.structural
+def test_emit_gate_touch_degrades_to_clean_raw():
+    """A touch violation falls back to the raw search path before failing.
+
+    The raw A* path is DRC-clean by construction (occupancy stamps the
+    clearance halos), so when smoothing touches foreign copper the gate
+    ships the pre-smooth path instead of discarding a routable net —
+    only failing loudly when the raw path trips too. Pins both halves.
+    """
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from kicad_autorouter.routing import stage_smooth
+
+    raw_res = SimpleNamespace(branches=[[(0, 0, 0), (10, 0, 0)]],
+                              arc_pieces=(), wire_mm=100.0)
+    smoothed_res = SimpleNamespace(branches=[[(0, 0, 0), (10, 1, 0)]],
+                                   arc_pieces=(), wire_mm=95.0)
+    violations = ["seg crosses foreign pad"]
+
+    def _run(raw_violations):
+        with mock.patch.object(stage_smooth, "gate_touch_margin",
+                               return_value=(True, 0.05)), \
+             mock.patch.object(stage_smooth, "fitted_pieces_violate",
+                               return_value=raw_violations), \
+             mock.patch.object(stage_smooth, "_gate_tally"):
+            return stage_smooth._resolve_gate_trip(
+                raw_res, smoothed_res, violations,
+                None, None, None, "NET", 0.125, 0.21, None)
+
+    # Touch + clean raw -> ship the raw path, no failure, fell_back=True.
+    chosen, failure, fell_back = _run([])
+    assert chosen is raw_res
+    assert failure is None
+    assert fell_back is True
+
+    # Touch + raw also trips -> fail loud, and say the raw path tripped.
+    chosen, failure, fell_back = _run(["raw seg crosses foreign pad"])
+    assert chosen is None
+    assert fell_back is False
+    assert "raw search path also trips" in failure

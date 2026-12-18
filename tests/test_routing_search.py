@@ -371,6 +371,26 @@ class TestNeighborJoins:
         assert (20, 5, 0) in cells and (18, 5, 0) in cells
 
 
+class TestWireUnits:
+
+    def test_wire_mm_is_millimeters_on_fine_grid(self):
+        """wire_mm converts grid steps to mm (0.1 mm/cell board).
+
+        The router counts steps; every consumer (smoothing deltas,
+        polish keep-if-better, reports) reads the field as mm. A
+        10 mm straight pair is 100 steps: the field must be ~10.0,
+        not 100.
+        """
+        grid = RoutingGrid(
+            resolution_mm=0.1, layers=("F.Cu", "B.Cu"),
+            origin_mm=(0.0, 0.0), width_cells=200, height_cells=40,
+        )
+        router, _ = _router(grid)
+        res = router.route([(20, 20, 0), (120, 20, 0)])
+        assert res.success
+        assert res.wire_mm == pytest.approx(10.0, rel=0.01)
+
+
 class TestFailureDiagnostics:
     def test_failed_route_names_its_window(self):
         """A sealed pair logs boxes + pin mm, and the diagnosis says sealed."""
