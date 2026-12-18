@@ -40,6 +40,7 @@ from .output import Arc as _OutArc
 from .output import Track as _OutTrack
 from .output import Via as _OutVia
 from .output import apply_routes_to_tree, routes_to_tracks_vias
+from .output import cut_arcs_at_tip_contacts, split_tracks_at_contacts
 from .params import RoutingParams
 from .pipeline import RoutingResult, route_nets
 from .polish import polish_routes
@@ -431,8 +432,8 @@ def polish_board(
     mean the input copper is never worsened. Returns ``(result, info)``
     where ``result`` is a minimal :class:`RoutingResult`-shaped carrier
     (tallies unused) and ``info`` carries ``polish_report`` /
-    ``polish_changed`` / ``connectivity_splits`` / ``copper_shorts`` /
-    ``failed_reasons``.
+    ``polish_changed`` / ``polish_joint_report`` /
+    ``connectivity_splits`` / ``copper_shorts`` / ``failed_reasons``.
     """
     info: dict = {
         "polish_report": None,
@@ -461,8 +462,31 @@ def polish_board(
         should_cancel=should_cancel,
     )
     info["polish_report"] = wb.report
-    info["polish_changed"] = list(wb.changed)
     info["polish_writeback"] = wb
+    # Joint hygiene on the polished copper (ADR-0043): re-smoothing can
+    # leave rests or free dangling tips on copper that already shipped,
+    # so the polished nets get the pipeline's terminal joint pass too.
+    # Hygiene never fails the polish: any exception keeps the pre-hygiene
+    # writeback intact.
+    try:
+        _jt, _jnets, _jrep = align_copper_joints(
+            wb.result.pcb_tree, params,
+            board_model(wb.result.pcb_tree),
+            list(todo or []),
+            extra_power=tuple(extra_power_nets or ()))
+        info["polish_joint_report"] = _jrep
+        if _jnets:
+            wb.tree = _jt
+            wb.result = replace(wb.result, pcb_tree=_jt)
+            wb.changed = sorted(set(wb.changed or ()) | set(_jnets))
+            try:
+                wb.tracks, wb.vias, wb.arcs = model_copper_for_nets(
+                    board_model(_jt), wb.changed)
+            except Exception:
+                pass
+    except Exception:
+        pass  # joint hygiene never fails the polish
+    info["polish_changed"] = list(wb.changed)
     try:
         from .verify import audit_routed_tree
         _audit = audit_routed_tree(
@@ -847,6 +871,14 @@ _GRAZE_BAND_MM = 0.8       # an endpoint the dangling audit (ADR 0032) flags
 #                             routed to reach — a pad, a via, or a same-net
 #                             joint — so it is a grid-quantization graze worth
 #                             closing with a feed, not a genuine air gap.
+_JOINT_CENTER_TOL_MM = 0.02  # a THT landing within this of the pad center
+#                             reads as aligned; the joint census counts landings
+#                             farther off as remaining (report-only).
+_JOINT_SNAP_MM = 0.15      # sub-grid nudge (ADR-0039): two same-net track
+#                             ends on one layer closer than this but not
+#                             coincident coalesce onto a single vertex, so
+#                             near-touching copper ships a real node instead
+#                             of a sub-cell overlap.
 
 
 def attach_tht_terminals_to_center(tree, params, model, nets, extra_power=()):
@@ -1191,7 +1223,14 @@ def apply_straight_merges(tree, params, model, nets, extra_power=()):
             keep_arcs.append(a)
     for v in getattr(model, "vias", ()):
         if str(v.net_name) in clean_nets:
-            keep_vias.append(v)
+            # Model vias carry Point positions; the emit boundary consumes
+            # output copper (the model_copper_for_nets shape).
+            keep_vias.append(_OutVia(
+                position=(float(v.position.x_mm), float(v.position.y_mm)),
+                size_mm=float(v.size_mm),
+                drill_mm=float(getattr(v, "drill_mm", 0.0) or 0.0),
+                layers=tuple(getattr(v, "layers", ()) or ()),
+                net_name=str(v.net_name)))
     if not clean_nets:
         return tree, [], 0.0
     old_len = sum(len(o_by_net[n]) for n in clean_nets)
@@ -1207,6 +1246,542 @@ def apply_straight_merges(tree, params, model, nets, extra_power=()):
         - sum(math.hypot(t.end[0] - t.start[0], t.end[1] - t.start[1])
               for n in clean_nets for t in o_by_net[n])
     return out_tree, changed, round(added, 3)
+
+
+def align_copper_joints(tree, params, model, nets, extra_power=()):
+    """Joint hygiene on the final copper (ADR-0039): every same-net joint
+    ships as a real graph node.
+
+    Three terminal defects, fixed after every shaping/merge stage so
+    nothing downstream re-splits or re-merges the result:
+
+    1. Rests — a track or arc tip lying strictly inside another same-net,
+       same-layer track's span is copper contact without a node (the span
+       was chained through the tip). The spanned track splits at the tip:
+       copper-identical, node-clean.
+
+    2. Off-center THT landings — a track end landing inside a through-hole
+       pad's copper but not at its center is driven to the exact pad
+       center, cluster-coherent: every end of the proximity cluster on
+       that pad moves together, so the pad's legs coalesce onto the
+       barrel. Clusters are skipped when an arc tip is coincident with a
+       member (arcs never move) or when the pad already carries a
+       centered end on the member's layer (the terminal-attach stage owns
+       that landing; moving more ends there would only duplicate the
+       feed's copper).
+
+    3. Sub-grid unaligned ends — same-net, same-layer track ends closer
+       than ``_JOINT_SNAP_MM`` but not coincident coalesce onto one
+       vertex (the cluster's deterministic representative), so
+       near-touching copper ships a shared node instead of a sub-cell
+       overlap. Clusters anchored by a coincident arc tip are skipped.
+
+    Every changed net is audited before it ships — short-free, no new
+    copper islands, and a *delta* gate on the net's own state: the move
+    may not increase sub-clearance pressure, island count, or outline
+    overhang relative to the input copper (the board's pre-existing
+    splits and tight margins are its accepted state; a new squeeze is
+    this step's failure), so a dirty net keeps its input copper. The
+    assembled tree is re-audited the same way, since per-net probes
+    cannot see changed nets interacting. The pass never fails the route.
+    Returns ``(tree, changed, report)``; the report is the joint census
+    (operations shipped + what remains unaligned, report-only).
+    """
+    import math
+    from collections import defaultdict
+
+    from shapely.geometry import Point
+
+    from ..board_model import board_model
+    from ..board_model.copper import pad_copper_polygon
+    from .shove_measure import measure_spark
+    from .verify import (_CONTACT_EPS_MM, _audit_board_edge_overhang,
+                         _net_dangling_ends, net_copper_islands,
+                         net_shorts)
+
+    snap_max = _JOINT_SNAP_MM
+    center_tol = _JOINT_CENTER_TOL_MM
+    from collections import Counter
+    # The ship clearance rule (RoutingParams.clearance_mm), not the
+    # shove-planning knob: a joint move must not tighten the board
+    # below its routing clearance, whatever pressure the board already
+    # carries legally.
+    rule = float(getattr(params, "clearance_mm", 0.21) or 0.21)
+
+    # Per-net copper as output tracks; arcs and vias stay untouched
+    # originals that ride along on every rip-and-splice.
+    net_tracks = defaultdict(list)
+    for t in getattr(model, "tracks", ()):
+        net = str(t.net_name or "")
+        if not net:
+            continue
+        net_tracks[net].append(_OutTrack(
+            start=(float(t.start.x_mm), float(t.start.y_mm)),
+            end=(float(t.end.x_mm), float(t.end.y_mm)),
+            width_mm=float(t.width_mm), layer=str(t.layer), net_name=net))
+    arcs_by_net = defaultdict(list)
+    for a in getattr(model, "arcs", ()):
+        arcs_by_net[str(a.net_name or "")].append(a)
+    vias_by_net = defaultdict(list)
+    for v in getattr(model, "vias", ()):
+        net = str(v.net_name or "")
+        if not net:
+            continue
+        # _emit_tree subscripts position as a tuple; the model's is a
+        # Point — convert exactly like model_copper_for_nets.
+        try:
+            pos = v.position
+            vias_by_net[net].append(_OutVia(
+                position=(float(pos.x_mm), float(pos.y_mm)),
+                size_mm=float(v.size_mm),
+                drill_mm=float(getattr(v, "drill_mm", 0.0) or 0.0),
+                layers=tuple(getattr(v, "layers", ()) or ()),
+                net_name=net))
+        except (TypeError, ValueError, AttributeError):
+            continue
+
+    # Delta gate: a candidate ships only when the move left the net's own
+    # state at least as good as the input copper. Shorts are absolute (a
+    # moved end may never short); island count, spark pressure count and
+    # outline overhang are deltas — the board's pre-existing splits,
+    # pressure and edge state are its accepted state (poured GND counts
+    # as many track islands; a rail legally rides at 0.209mm), and this
+    # step may not add to any of them. The spark delta only applies to
+    # nets whose ends actually moved: a copper-identical rest split
+    # cannot squeeze, and resampling a split run can flip the pressured
+    # count by one — noise, not a squeeze. Input-side measurements are
+    # cached per net and shared by the probe and assembled phases. An
+    # unmeasurable net fails closed.
+    orig_edge_gate = {}
+    orig_spark_gate = {}
+    orig_isl_gate = {}
+
+    def _gate_dirty(cmodel, net, use_spark=True):
+        o_edge = orig_edge_gate.get(net)
+        if o_edge is None:
+            try:
+                o_edge = _audit_board_edge_overhang(model, {net})
+            except Exception:
+                return True
+            orig_edge_gate[net] = o_edge
+        if net_shorts(cmodel, net):
+            return True
+        o_isl = orig_isl_gate.get(net)
+        if o_isl is None:
+            try:
+                o_isl = len(net_copper_islands(model, net))
+            except Exception:
+                return True
+            orig_isl_gate[net] = o_isl
+        try:
+            if len(net_copper_islands(cmodel, net)) > o_isl:
+                return True
+            if use_spark:
+                o_spark = orig_spark_gate.get(net)
+                if o_spark is None:
+                    o_spark = measure_spark(model, net, clearance_mm=rule)
+                    orig_spark_gate[net] = o_spark
+                c_spark = measure_spark(cmodel, net, clearance_mm=rule)
+                if c_spark["n_pressured"] > o_spark["n_pressured"]:
+                    return True
+            c_edge = _audit_board_edge_overhang(cmodel, {net})
+            o_worst = float((o_edge or {}).get(net, {}).get("worst_mm", 0.0))
+            c_worst = float((c_edge or {}).get(net, {}).get("worst_mm", 0.0))
+            return c_worst > o_worst + 1e-9
+        except Exception:
+            return True
+
+    report = {"splits": 0, "driven": 0, "snapped": 0, "dropped": 0,
+              "arc_cuts": 0, "tip_snaps": 0,
+              "rejected": [], "rests_remaining": 0,
+              "tht_off_center_remaining": 0, "smd_off_center": 0,
+              "near_pairs_remaining": 0}
+    replacement = {}       # net -> List[_OutTrack]
+    arcs_replacement = {}  # net -> cut arcs (ADR-0043)
+    net_ops = {}        # net -> (splits, driven, snapped, dropped, cuts, snaps)
+    net_moved = {}      # net -> bool (ends moved: spark delta applies)
+
+    for net in sorted(n for n in nets if n):
+        tracks = net_tracks.get(net)
+        if not tracks:
+            continue
+        # (0) Arc-tip contacts (ADR-0043): a track tip riding a same-net
+        # arc's centerline is copper contact without a node — cut the arc
+        # at the projection so the tip's contact ships as a real vertex.
+        arcs_in = arcs_by_net.get(net, ())
+        arcs_net = cut_arcs_at_tip_contacts(tracks, arcs_in)
+        n_cuts = len(arcs_net) - len(arcs_in)
+        tips_net = defaultdict(list)   # (net, layer) -> [(x, y)]
+        for a in arcs_net:
+            lay = str(a.layer)
+            tips_net[(net, lay)].append(
+                (float(a.start[0]), float(a.start[1])))
+            tips_net[(net, lay)].append(
+                (float(a.end[0]), float(a.end[1])))
+        # (1) Rests: split spanned tracks at interior tips (copper-identical).
+        split = split_tracks_at_contacts(tracks, arcs_net)
+        n_splits = max(0, len(split) - len(tracks))
+
+        # Ends with (track index, slot); proximity clusters per layer.
+        ends = []
+        for i, t in enumerate(split):
+            ends.append((t.start[0], t.start[1], t.layer, i, 0))
+            ends.append((t.end[0], t.end[1], t.layer, i, 1))
+        n_ends = len(ends)
+        parent = list(range(n_ends))
+
+        def _find(a, _p=parent):
+            while _p[a] != a:
+                _p[a] = _p[_p[a]]
+                a = _p[a]
+            return a
+
+        for i in range(n_ends):
+            xi, yi, li = ends[i][0], ends[i][1], ends[i][2]
+            for j in range(i + 1, n_ends):
+                if ends[j][2] != li:
+                    continue
+                if math.hypot(xi - ends[j][0], yi - ends[j][1]) <= snap_max:
+                    ri, rj = _find(i), _find(j)
+                    if ri != rj:
+                        parent[max(ri, rj)] = min(ri, rj)
+        clusters = defaultdict(list)
+        for i in range(n_ends):
+            clusters[_find(i)].append(i)
+
+        moves = {}   # (track_idx, slot) -> (x, y)
+        n_driven = n_snapped = 0
+        driven_roots = set()
+
+        # Own THT pads with copper polygons.
+        ht_pads = []
+        for fp in getattr(model, "footprints", ()):
+            for pad in getattr(fp, "pads", ()):
+                if getattr(pad, "net_name", None) != net:
+                    continue
+                if not getattr(pad, "is_through_hole", False):
+                    continue
+                try:
+                    poly = pad_copper_polygon(pad)
+                except Exception:
+                    continue
+                if poly is None or poly.is_empty:
+                    continue
+                ht_pads.append((float(pad.position.x_mm),
+                                float(pad.position.y_mm), poly))
+
+        def _arc_anchored(members, layer, tips):
+            for (x, y, _l, _i, _s) in members:
+                for (ax, ay) in tips.get((net, layer), ()):
+                    if math.hypot(x - ax, y - ay) <= _CONTACT_EPS_MM:
+                        return True
+            return False
+
+        # (2) THT center-drive: every cluster fully landing on one pad's
+        # copper, unanchored by an arc tip and not already fed there,
+        # moves to the exact center together.
+        for cx, cy, poly in ht_pads:
+            on_pad = []
+            for idx in range(n_ends):
+                try:
+                    if poly.distance(Point(ends[idx][0], ends[idx][1])) <= 1e-3:
+                        on_pad.append(idx)
+                except Exception:
+                    continue
+            if not on_pad:
+                continue
+            by_root = defaultdict(list)
+            for idx in on_pad:
+                by_root[_find(idx)].append(idx)
+            for root, members in sorted(by_root.items()):
+                if root in driven_roots:
+                    continue
+                # Cluster-coherent: every end of the cluster must land on
+                # this pad (a member off the pad means the cluster is a
+                # pad-to-copper joint, not a landing).
+                if any(_find(k) == root and k not in members
+                       for k in range(n_ends)):
+                    continue
+                layer = ends[members[0]][2]
+                if _arc_anchored([ends[i] for i in members], layer,
+                                 tips_net):
+                    continue
+                # Feed guard: a centered end already on this layer means
+                # the attach stage owns this landing.
+                if any(k not in members and ends[k][2] == layer
+                       and math.hypot(ends[k][0] - cx, ends[k][1] - cy)
+                       <= 1e-6
+                       for k in range(n_ends)):
+                    continue
+                moved = False
+                for idx in members:
+                    x, y = ends[idx][0], ends[idx][1]
+                    if math.hypot(x - cx, y - cy) > 1e-6:
+                        moves[(ends[idx][3], ends[idx][4])] = (cx, cy)
+                        moved = True
+                if moved:
+                    n_driven += 1
+                    driven_roots.add(root)
+
+        # (3) Sub-grid snap: clusters with more than one distinct position
+        # coalesce onto their deterministic representative.
+        for root, members in sorted(clusters.items()):
+            if root in driven_roots:
+                continue
+            positions = {(round(ends[i][0], 4), round(ends[i][1], 4))
+                         for i in members}
+            if len(positions) < 2:
+                continue   # coincident already: a node, nothing to do
+            layer = ends[members[0]][2]
+            if _arc_anchored([ends[i] for i in members], layer, tips_net):
+                continue   # an arc tip anchors the cluster: it never moves
+            rep = min(positions)
+            # Star-only: every member must already sit within the snap
+            # band of the representative. A chained cluster (A-B 0.14,
+            # B-C 0.14) would move an end farther than a sub-grid nudge
+            # allows — that is fan collapse, deliberately out of scope.
+            if any(math.hypot(ends[i][0] - rep[0], ends[i][1] - rep[1])
+                   > snap_max + 1e-9 for i in members):
+                continue
+            for idx in members:
+                if (round(ends[idx][0], 4), round(ends[idx][1], 4)) != rep:
+                    moves[(ends[idx][3], ends[idx][4])] = rep
+                    n_snapped += 1
+
+        # (3.5) Dangling-tip snap (ADR-0043): a free tip — sharing no
+        # vertex and landing on no own-terminal copper — that already
+        # overlaps same-net copper at a shared vertex retargets onto it,
+        # formalizing an existing contact as a real node. Only tips that
+        # would otherwise dangle move; arcs never move; the per-net gate
+        # requires the dangling set to shrink strictly.
+        n_tip_snaps = 0
+        ends_all = []   # (x, y, layer, move_slot, width, own_other)
+        for i, t in enumerate(split):
+            s_ = moves.get((i, 0), t.start)
+            e_ = moves.get((i, 1), t.end)
+            ends_all.append((s_[0], s_[1], t.layer, (i, 0), t.width_mm, e_))
+            ends_all.append((e_[0], e_[1], t.layer, (i, 1), t.width_mm, s_))
+        for a in arcs_net:
+            ends_all.append((float(a.start[0]), float(a.start[1]),
+                             str(a.layer), None, float(a.width_mm), None))
+            ends_all.append((float(a.end[0]), float(a.end[1]),
+                             str(a.layer), None, float(a.width_mm), None))
+        pos_count = Counter((round(x, 3), round(y, 3), lay)
+                            for x, y, lay, _slot, _w, _own in ends_all)
+        verts = {}   # (x, y, layer) -> (x, y, width) of a shared vertex
+        for x, y, lay, _slot, w, _own in ends_all:
+            key = (round(x, 3), round(y, 3), lay)
+            if pos_count[key] >= 2 and key not in verts:
+                verts[key] = (x, y, float(w))
+        term_polys = []
+        for fp in getattr(model, "footprints", ()):
+            for pad in fp.pads:
+                if getattr(pad, "net_name", None) != net:
+                    continue
+                try:
+                    g = pad_copper_polygon(pad)
+                except Exception:
+                    continue
+                if g is not None and not g.is_empty:
+                    term_polys.append(g)
+        for v in vias_by_net.get(net, ()):
+            try:
+                term_polys.append(
+                    Point(v.position[0], v.position[1]).buffer(
+                        float(v.size_mm) / 2.0))
+            except Exception:
+                continue
+        for x, y, lay, slot, w, own in ends_all:
+            if slot is None:
+                continue   # arcs never move
+            if pos_count[(round(x, 3), round(y, 3), lay)] >= 2:
+                continue   # already a shared vertex: not dangling
+            p = Point(x, y)
+            if any(g.distance(p) <= _CONTACT_EPS_MM for g in term_polys):
+                continue   # terminated on own copper: not dangling
+            best = None
+            for key, (vx, vy, vw) in verts.items():
+                if key[2] != lay:
+                    continue
+                if own is not None and (round(vx, 3), round(vy, 3)) \
+                        == (round(own[0], 3), round(own[1], 3)):
+                    continue   # snapping onto the track's own other end
+                               # only collapses it — pruning owns drops
+                d = math.hypot(x - vx, y - vy)
+                if d > (w + vw) / 2.0 + 1e-9:
+                    continue   # copper does not overlap at the vertex
+                if best is None or d < best[0]:
+                    best = (d, vx, vy)
+            if best is not None:
+                moves[slot] = (round(best[1], 3), round(best[2], 3))
+                n_tip_snaps += 1
+
+        # Rebuild: apply moves, drop tracks that collapsed to a point.
+        new_tracks = []
+        n_dropped = 0
+        for i, t in enumerate(split):
+            s = moves.get((i, 0), t.start)
+            e = moves.get((i, 1), t.end)
+            if (round(s[0], 3), round(s[1], 3)) == (round(e[0], 3),
+                                                    round(e[1], 3)):
+                n_dropped += 1
+                continue
+            new_tracks.append(_OutTrack(start=s, end=e, width_mm=t.width_mm,
+                                        layer=t.layer, net_name=net))
+        if not moves and not n_dropped and not n_splits and not n_cuts:
+            continue   # nothing happened to this net
+
+        # Audit gate on the net's own rip-and-splice candidate.
+        dirty = True
+        try:
+            cand = apply_routes_to_tree(
+                rip_up_nets(tree, {net}, set()),
+                new_tracks,
+                vias_by_net.get(net, []),
+                arcs_net)
+            cmodel = board_model(cand)
+            dirty = _gate_dirty(cmodel, net, use_spark=bool(moves))
+            if not dirty and n_tip_snaps:
+                # Strict improvement: a snap must actually clear the
+                # dangling tips it targeted (fail closed).
+                dirty = (len(_net_dangling_ends(cmodel, {net}, {})
+                             .get(net, ()))
+                         >= len(_net_dangling_ends(model, {net}, {})
+                             .get(net, ())))
+        except Exception:
+            dirty = True   # fail closed (ADR-0038)
+        if dirty:
+            report["rejected"].append(net)
+            continue
+        replacement[net] = new_tracks
+        if n_cuts:
+            arcs_replacement[net] = arcs_net
+        net_ops[net] = (n_splits, n_driven, n_snapped, n_dropped,
+                        n_cuts, n_tip_snaps)
+        net_moved[net] = bool(moves)
+
+    if not replacement:
+        _joint_census(model, report, snap_max, center_tol)
+        return tree, [], report
+
+    # Assemble the shipped tree and re-audit it as a whole: the per-net
+    # probes cannot see a changed net interacting with another changed
+    # net's new copper. A net failing the assembled gate keeps its input
+    # copper; the rest ship.
+    try:
+        whole = apply_routes_to_tree(
+            rip_up_nets(tree, set(replacement), set()),
+            [t for n in sorted(replacement) for t in replacement[n]],
+            [v for n in sorted(replacement) for v in vias_by_net.get(n, [])],
+            [a for n in sorted(replacement)
+             for a in arcs_replacement.get(n, arcs_by_net.get(n, ()))])
+        fmodel = board_model(whole)
+    except Exception:
+        _joint_census(model, report, snap_max, center_tol)
+        return tree, [], report
+    clean = []
+    for n in sorted(replacement):
+        if _gate_dirty(fmodel, n, use_spark=net_moved.get(n, False)):
+            report["rejected"].append(n)
+            continue
+        clean.append(n)
+    if not clean:
+        _joint_census(model, report, snap_max, center_tol)
+        return tree, [], report
+
+    out_tree = apply_routes_to_tree(
+        rip_up_nets(tree, set(clean), set()),
+        [t for n in clean for t in replacement[n]],
+        [v for n in clean for v in vias_by_net.get(n, [])],
+        [a for n in clean
+         for a in arcs_replacement.get(n, arcs_by_net.get(n, []))])
+    for n in clean:
+        s_, d_, sn_, dr_, ac_, ts_ = net_ops[n]
+        report["splits"] += s_
+        report["driven"] += d_
+        report["snapped"] += sn_
+        report["dropped"] += dr_
+        report["arc_cuts"] += ac_
+        report["tip_snaps"] += ts_
+    _joint_census(board_model(out_tree), report, snap_max, center_tol)
+    return out_tree, sorted(clean), report
+
+
+def _joint_census(model, report, snap_max, center_tol):
+    """Report-only joint census over a model (ADR-0039).
+
+    Counts what the hygiene pass left standing: rests still resting on a
+    span, THT landings off-center, SMD landings off-center (never moved —
+    standard practice), and same-net end pairs still inside the snap
+    band. O(ends^2) per net; board-scale boards are trivial.
+    """
+    import math
+    from collections import defaultdict
+
+    from shapely.geometry import Point
+
+    from ..board_model.copper import pad_copper_polygon
+    from .verify import _CONTACT_EPS_MM
+
+    tracks_by_net = defaultdict(list)
+    for t in getattr(model, "tracks", ()):
+        tracks_by_net[str(t.net_name or "")].append(t)
+    arcs_by_net = defaultdict(list)
+    for a in getattr(model, "arcs", ()):
+        arcs_by_net[str(a.net_name or "")].append(a)
+
+    rests = tht_off = smd_off = near = 0
+    for net in sorted(tracks_by_net):
+        tracks = tracks_by_net[net]
+        ot = [_OutTrack(
+            start=(float(t.start.x_mm), float(t.start.y_mm)),
+            end=(float(t.end.x_mm), float(t.end.y_mm)),
+            width_mm=float(t.width_mm), layer=str(t.layer), net_name=net)
+            for t in tracks]
+        rests += max(0, len(split_tracks_at_contacts(
+            ot, arcs_by_net.get(net, ()))) - len(ot))
+        ends = [(float(t.start.x_mm), float(t.start.y_mm), str(t.layer))
+                for t in tracks]
+        ends += [(float(t.end.x_mm), float(t.end.y_mm), str(t.layer))
+                 for t in tracks]
+        for i in range(len(ends)):
+            for j in range(i + 1, len(ends)):
+                if ends[i][2] != ends[j][2]:
+                    continue
+                d = math.hypot(ends[i][0] - ends[j][0],
+                               ends[i][1] - ends[j][1])
+                if _CONTACT_EPS_MM < d <= snap_max:
+                    near += 1
+        # Pad landings off center (own pads, any type).
+        for fp in getattr(model, "footprints", ()):
+            for pad in getattr(fp, "pads", ()):
+                if getattr(pad, "net_name", None) != net:
+                    continue
+                try:
+                    poly = pad_copper_polygon(pad)
+                except Exception:
+                    continue
+                if poly is None or poly.is_empty:
+                    continue
+                cx = float(pad.position.x_mm)
+                cy = float(pad.position.y_mm)
+                for (x, y, _lay) in ends:
+                    try:
+                        on = poly.distance(Point(x, y)) <= 1e-3
+                    except Exception:
+                        continue
+                    if not on:
+                        continue
+                    if math.hypot(x - cx, y - cy) <= center_tol:
+                        continue
+                    if getattr(pad, "is_through_hole", False):
+                        tht_off += 1
+                    else:
+                        smd_off += 1
+    report["rests_remaining"] = rests
+    report["tht_off_center_remaining"] = tht_off
+    report["smd_off_center"] = smd_off
+    report["near_pairs_remaining"] = near
 
 
 def shove_relax_board(
@@ -1374,6 +1949,25 @@ def shove_relax_board(
                 dirty = True
             if dirty:
                 sweep_skipped[net] = "revet failed after apply"
+                continue
+            # Outline containment: relief moves must not push the net's
+            # copper past the board outline. Sign-off audits edges but
+            # only reports, and propose/adopt are outline-blind
+            # (shove_propose carries no board knowledge) — without this
+            # check a pressured edge-hug net ships copper the final
+            # audit rejects, failing the net anyway (0003/0022: shaping
+            # commits only audit-clean copper). Fail closed like the
+            # shorts revet: a pressured net keeps its pressure rather
+            # than shipping dirty copper.
+            edge_dirty = False
+            try:
+                from .verify import _audit_board_edge_overhang
+                edge_dirty = bool(_audit_board_edge_overhang(cand, {net}))
+            except Exception:
+                edge_dirty = True
+            if edge_dirty:
+                sweep_skipped[net] = (
+                    "shove would move copper past the board outline")
                 continue
             scratch = cand
             if net not in changed:
@@ -1993,13 +2587,51 @@ def run_product_flow(
                         pass
         except Exception:
             pass  # merge never fails the route; keep shaped copper
+    # Joint hygiene (ADR-0039, terminal): every same-net joint on the
+    # shipped copper is a real graph node — rests split at their tip,
+    # off-center THT landings driven to the pad center, sub-grid ends
+    # coalesced. Runs after the straight merges (the last copper-shaping
+    # stage), so nothing downstream re-merges or re-splits the result.
+    # Audit-gated per net (short-free, single island, spark clear, inside
+    # the board outline); a dirty net reverts. Never fails the route.
+    _joint_nets: List[str] = []
+    if result is not None and getattr(result, "pcb_tree", None) is not None:
+        try:
+            _jt, _joint_nets, _joint_report = align_copper_joints(
+                result.pcb_tree, params, board_model(result.pcb_tree),
+                list(net_names), extra_power=tuple(extra_power_nets))
+            info["joint_report"] = _joint_report
+            if _joint_nets:
+                result = replace(result, pcb_tree=_jt)
+                _file_stage_tree(result, "joint_hygiene")
+                if info.get("polish_writeback") is not None:
+                    try:
+                        _jt_union = sorted(
+                            set(info.get("polish_changed") or [])
+                            | set(_joint_nets))
+                        _jt2, _jv2, _ja2 = model_copper_for_nets(
+                            board_model(result.pcb_tree), _jt_union)
+                        _prev_rep5 = info.get("polish_report")
+                        info["polish_changed"] = _jt_union
+                        info["polish_writeback"] = PolishWriteback(
+                            tree=result.pcb_tree, tracks=_jt2, vias=_jv2,
+                            arcs=_ja2,
+                            results=dict(
+                                getattr(result, "net_routes", None) or {}),
+                            report=(_prev_rep5
+                                    if isinstance(_prev_rep5, dict) else {}),
+                            changed=_jt_union, result=result)
+                    except Exception:
+                        pass
+        except Exception:
+            pass  # joint hygiene never fails the route; keep shaped copper
     # Post-merge pour refill + kicad-cli DRC on the final shipped tree.
     # The terminal merge re-emits copper, and the attach/graze terminal
     # stages append feeds, so pours go stale and the finish_routes DRC
     # (pre-merge) no longer covers them. Refill via the kicad engine, then
     # DRC, so shipped copper is kicad-clean before sign-off. Only re-run
     # when a terminal stage actually changed copper.
-    if (_merged_nets or _graze_nets or _attach_nets) \
+    if (_merged_nets or _graze_nets or _attach_nets or _joint_nets) \
             and result is not None \
             and getattr(result, "pcb_tree", None) is not None:
         _final_tree, _refill_done, _drc_result = _refill_and_drc_shipped(

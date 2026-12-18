@@ -25,11 +25,13 @@ sys.path.insert(0, str(REPO / "src"))
 
 from kicad_autorouter.board_model import board_model  # noqa: E402
 from kicad_autorouter.routing.flow import (  # noqa: E402
+    align_copper_joints,
     attach_tht_terminals_to_center,
     close_terminal_gaps,
     prune_floating_stubs,
 )
 from kicad_autorouter.routing.verify import (  # noqa: E402
+    _net_dangling_ends,
     audit_routed_tree,
     net_copper_islands,
 )
@@ -322,3 +324,360 @@ def test_attached_net_gets_no_terminal_feeds():
     t2, changed, added = close_terminal_gaps(tree, None, m, ["SIG"])
     assert changed == [] and added == 0
     assert len(board_model(t2).tracks) == len(m.tracks)
+
+
+# ---------------------------------------------------------------------------
+# Joint hygiene (ADR-0039): every same-net joint on shipped copper is a
+# real graph node — rests split at their tip, off-center THT landings
+# driven to the barrel, sub-grid ends coalesced — each gated so a dirty
+# net keeps its input copper.
+# ---------------------------------------------------------------------------
+
+_THT_OFFCENTER_BOARD = """\
+(kicad_pcb
+  (version 20240101) (generator "test")
+  (net 0 "")
+  (net 1 "SIG")
+  (footprint "test:fp"
+    (layer "F.Cu") (at 0 0 0)
+    (pad "1" thru_hole circle (at 10 10 0) (size 1.7 1.7) (drill 0.8)
+      (layers "*.Cu" "*.Mask") (net "SIG")))
+  (segment (start 0 10) (end 10.05 10) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start 0 11) (end 10.4 10.2) (width 0.25) (layer "F.Cu") (net "SIG"))
+)
+"""
+
+
+def _endpoints(m, net=None):
+    return [p
+            for t in m.tracks if net is None or str(t.net_name) == net
+            for p in ((round(float(t.start.x_mm), 3),
+                       round(float(t.start.y_mm), 3)),
+                      (round(float(t.end.x_mm), 3),
+                       round(float(t.end.y_mm), 3)))]
+
+
+def _graph_reach(m, from_key):
+    """pcbnew-style connectivity: exact shared vertices only, no copper
+    overlap merging. A tip resting mid-span is a break to this graph."""
+    def key(p):
+        if hasattr(p, "x_mm"):
+            return (round(float(p.x_mm), 3), round(float(p.y_mm), 3))
+        return (round(float(p[0]), 3), round(float(p[1]), 3))
+    adj = {}
+    for t in m.tracks:
+        a, b = key(t.start), key(t.end)
+        adj.setdefault(a, set()).add(b)
+        adj.setdefault(b, set()).add(a)
+    for a in m.arcs:
+        s, e = key(a.start), key(a.end)
+        adj.setdefault(s, set()).add(e)
+        adj.setdefault(e, set()).add(s)
+    for fp in m.footprints:
+        for pad in fp.pads:
+            adj.setdefault(key((pad.position.x_mm, pad.position.y_mm)),
+                           set())
+    seen, stack = {from_key}, [from_key]
+    while stack:
+        cur = stack.pop()
+        for nxt in adj.get(cur, ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return seen
+
+
+def test_rest_split_creates_shared_vertex():
+    # Spoke tip (5,0) rests inside the trunk span (0,0)-(10,0): copper
+    # contact, but no node — the dangling audit and pcbnew's graph both
+    # read the tip as an unterminated stub. The split makes the vertex
+    # exact and copper-identical.
+    tree = parse(_tree([((0, 0), (10, 0)), ((5, 0), (5, 2))], net="SIG"))
+    m = board_model(tree)
+    assert len(m.tracks) == 2
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == ["SIG"]
+    assert report["splits"] == 1 and report["rests_remaining"] == 0
+    m2 = board_model(out)
+    assert len(m2.tracks) == 3
+    assert sum(1 for p in _endpoints(m2) if p == (5.0, 0.0)) == 3
+    # Copper identity: the two halves still span 0..10 on y=0 (plus the
+    # spoke's own start at (5,0)).
+    spans = sorted((p[0], p[1]) for p in _endpoints(m2) if p[1] == 0.0)
+    assert spans == [(0.0, 0.0), (5.0, 0.0), (5.0, 0.0), (5.0, 0.0),
+                     (10.0, 0.0)]
+
+
+def test_arc_tip_rest_splits_trunk():
+    # The s32 survivor shape: an F.Cu arc tip resting mid-span on a
+    # chord. The chord splits at the tip; the arc itself never moves.
+    board = """\
+(kicad_pcb
+  (version 20240101) (generator "test")
+  (net 0 "")
+  (net 1 "SIG")
+  (segment (start 0 0) (end 10 0) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (arc (start 5 0) (mid 6.2 0.6) (end 7 2) (width 0.25) (layer "F.Cu") (net "SIG"))
+)
+"""
+    tree = parse(board)
+    m = board_model(tree)
+    assert len(m.arcs) == 1
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == ["SIG"]
+    assert report["splits"] == 1 and report["rests_remaining"] == 0
+    m2 = board_model(out)
+    assert len(m2.tracks) == 2 and len(m2.arcs) == 1
+    # The two trunk halves share the tip vertex (the arc tip itself is
+    # arc geometry, not a track endpoint).
+    assert sum(1 for p in _endpoints(m2) if p == (5.0, 0.0)) == 2
+    a = m2.arcs[0]
+    assert (round(float(a.start.x_mm), 3), round(float(a.start.y_mm), 3)) \
+        == (5.0, 0.0)  # the arc is untouched
+
+
+def test_tht_landings_driven_to_pad_center():
+    # The C1 shape: two track ends land inside the THT pad's copper but
+    # off center (0.05 and ~0.45 from the barrel). Both are driven to the
+    # exact center, so the pad's legs coalesce onto the barrel.
+    tree = parse(_THT_OFFCENTER_BOARD)
+    m = board_model(tree)
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == ["SIG"]
+    assert report["driven"] == 2
+    assert report["tht_off_center_remaining"] == 0
+    m2 = board_model(out)
+    ends = _endpoints(m2)
+    assert ends.count((10.0, 10.0)) == 2  # both legs land on the barrel
+    assert len(net_copper_islands(m2, "SIG")) == 1
+
+
+def test_attach_fed_landing_is_not_redriven():
+    # Feed guard: the attach stage (ADR-0028) already fed a boundary leg
+    # to the center. The hygiene pass must not re-drive the pad's other
+    # ends there — that would only duplicate the feed's copper.
+    board = """\
+(kicad_pcb
+  (version 20240101) (generator "test")
+  (net 0 "")
+  (net 1 "SIG")
+  (footprint "test:fp"
+    (layer "F.Cu") (at 0 0 0)
+    (pad "1" thru_hole circle (at 10 10 0) (size 1.7 1.7) (drill 0.8)
+      (layers "*.Cu" "*.Mask") (net "SIG")))
+  (segment (start 5 10) (end 9.15 10) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start 9.15 10) (end 10 10) (width 0.25) (layer "F.Cu") (net "SIG"))
+)
+"""
+    tree = parse(board)
+    m = board_model(tree)
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == []
+    assert report["driven"] == 0
+    m2 = board_model(out)
+    ends = _endpoints(m2)
+    assert (9.15, 10.0) in ends        # the leg still stops at the boundary
+    assert (5.0, 10.0) in ends         # and was not stretched to center
+
+
+def test_subgrid_ends_coalesce():
+    # Two same-net ends 0.098mm apart (not coincident, star cluster):
+    # they coalesce onto the deterministic representative, so the pair
+    # ships a shared node instead of a sub-cell overlap.
+    tree = parse(_tree([((0, 0), (5, 0)), ((0, 1), (5.09, 0.04))],
+                       net="SIG"))
+    m = board_model(tree)
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == ["SIG"]
+    assert report["snapped"] == 1
+    assert report["near_pairs_remaining"] == 0
+    m2 = board_model(out)
+    ends = _endpoints(m2)
+    assert ends.count((5.0, 0.0)) == 2  # both tracks now end on one vertex
+
+
+def test_chained_cluster_is_left_alone():
+    # Star-only scope: A-B 0.141, B-C 0.141 chain (A-C 0.283 — over the
+    # band). Coalescing would move an end farther than a sub-grid nudge
+    # allows (that is fan collapse, deliberately out of scope), so the
+    # cluster keeps its geometry.
+    tree = parse(_tree([((0, 0), (5, 0)),
+                        ((0, 1), (5.14, 0.02)),
+                        ((0, 2), (5.28, 0.04))], net="SIG"))
+    m = board_model(tree)
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == []
+    assert report["snapped"] == 0
+    m2 = board_model(out)
+    ends = sorted(_endpoints(m2))
+    assert (5.14, 0.02) in ends and (5.28, 0.04) in ends  # untouched
+
+
+def test_dirty_net_keeps_input_copper(monkeypatch):
+    # The gate: a net whose candidate shorts keeps its input copper.
+    # The census still reports what remains (the rest stays resting).
+    import kicad_autorouter.routing.verify as verify
+    monkeypatch.setattr(verify, "net_shorts",
+                        lambda model, net: [{"fake": True}])
+    tree = parse(_tree([((0, 0), (10, 0)), ((5, 0), (5, 2))], net="SIG"))
+    m = board_model(tree)
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == []
+    assert report["rejected"] == ["SIG"]
+    assert report["rests_remaining"] == 1   # the rest was not fixed
+    m2 = board_model(out)
+    assert len(m2.tracks) == 2              # copper untouched
+
+
+def test_graph_connectivity_matches_copper_after_hygiene():
+    # The ADR-0039 contract: after the pass, a pcbnew-style graph over
+    # exact shared vertices reaches every pad — the graph and the copper
+    # island audit agree. Before the pass they disagree: the resting tip
+    # is a break to the graph while the copper touches.
+    tree = parse(_tree([((0, 0), (10, 0)), ((5, 0), (5, 2))],
+                       pads=[((0, 0), "1"), ((10, 0), "2")], net="SIG"))
+    m = board_model(tree)
+    assert len(net_copper_islands(m, "SIG")) == 1  # copper touches...
+    assert (5.0, 2.0) not in _graph_reach(m, (0.0, 0.0))  # ...graph breaks
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == ["SIG"]
+    m2 = board_model(out)
+    assert len(net_copper_islands(m2, "SIG")) == 1  # the two agree now
+    reach = _graph_reach(m2, (0.0, 0.0))
+    assert (5.0, 2.0) in reach and (10.0, 0.0) in reach
+
+
+# --- Arc-tip cuts and dangling-tip snaps (ADR-0043) ---------------------
+# A free tip — sharing no vertex, landing on no own-terminal copper —
+# that already overlaps same-net copper is a dangling end to the graph
+# audit even though the copper touches. The hygiene pass fixes it two
+# ways: cut the arc where a tip rides its centerline, and retarget a
+# free tip onto the shared vertex it already overlaps.
+
+
+_S48_BOARD = """\
+(kicad_pcb
+  (version 20240101) (generator "test")
+  (net 0 "")
+  (net 1 "SIG")
+  (footprint "test:fp"
+    (layer "F.Cu") (at 0 0 0)
+    (pad "1" smd rect (at 136 119.9 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "2" smd rect (at 128 121 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "3" smd rect (at 132 120.5 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG")))
+  (segment (start 136 119.9) (end 135 119.9) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start 133.6 119.9) (end 133 120.5) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start 133 120.5) (end 132 120.5) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (arc (start 135 119.9) (mid 133.5 119.9) (end 128 121) (width 0.25) (layer "F.Cu") (net "SIG"))
+)
+"""
+
+
+def test_arc_tip_contact_cut_makes_vertex():
+    # The s48 shape: a track tip (133.6,119.9) rides the arc's centerline
+    # 4um off its nearest endpoint — copper contact, no node, dangling.
+    # The pass cuts the arc at the contact and snaps the tip onto the cut
+    # vertex; the net ships graph-clean with the same copper curve.
+    m = board_model(parse(_S48_BOARD))
+    assert _net_dangling_ends(m, {"SIG"}, {}) == {"SIG": [(133.6, 119.9)]}
+    assert len(net_copper_islands(m, "SIG")) == 1  # copper already touched
+    out, changed, report = align_copper_joints(
+        parse(_S48_BOARD), None, m, ["SIG"])
+    assert changed == ["SIG"]
+    assert report["arc_cuts"] == 1 and report["tip_snaps"] == 1
+    assert report["splits"] == 0
+    m2 = board_model(out)
+    assert len(m2.arcs) == 2  # the arc was cut, not moved
+    assert _net_dangling_ends(m2, {"SIG"}, {}) == {}
+    assert len(net_copper_islands(m2, "SIG")) == 1
+
+
+_S38_BOARD = """\
+(kicad_pcb
+  (version 20240101) (generator "test")
+  (net 0 "")
+  (net 1 "SIG")
+  (footprint "test:fp"
+    (layer "F.Cu") (at 0 0 0)
+    (pad "1" smd rect (at 136 92 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "2" smd rect (at 138 91.5 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "3" smd rect (at 137.9 92.6 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG")))
+  (segment (start 136 92) (end 137.1 92.6) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start 137.1 92.6) (end 138 91.5) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start 137.3 92.6) (end 137.9 92.6) (width 0.25) (layer "F.Cu") (net "SIG"))
+)
+"""
+
+
+def test_free_tip_snaps_across_snap_band():
+    # The s38 shape: a stub tip 0.2mm from a shared vertex — past the
+    # sub-grid snap band, so pass (3) leaves it, but its copper overlaps
+    # the vertex's. The dangling-tip snap retargets it; the vertex side
+    # never moves.
+    tree = parse(_S38_BOARD)
+    m = board_model(tree)
+    assert _net_dangling_ends(m, {"SIG"}, {}) == {"SIG": [(137.3, 92.6)]}
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == ["SIG"]
+    assert report["tip_snaps"] == 1 and report["snapped"] == 0
+    m2 = board_model(out)
+    assert _net_dangling_ends(m2, {"SIG"}, {}) == {}
+    assert len(net_copper_islands(m2, "SIG")) == 1
+    ends = _endpoints(m2)
+    assert (137.1, 92.6) in ends          # the stub tip retargeted
+    assert (137.3, 92.6) not in ends      # the free tip is gone
+    assert ends.count((137.9, 92.6)) == 1  # its pad end never moved
+
+
+def test_snap_never_targets_its_own_end():
+    # The real s38 shape: a 0.1 mm stub whose start coincides with an
+    # arc tip (arc-anchored, so pass 3 skips the cluster) and whose free
+    # tip overlaps an external vertex 0.2 mm away — while its OWN other
+    # end is a shared vertex only 0.1 mm away. Snapping onto the own end
+    # would collapse the stub and leave the arc tip dangling; the
+    # exclusion makes the snap take the external vertex instead.
+    board = """\
+(kicad_pcb
+  (version 20240101) (generator "test")
+  (net 0 "")
+  (net 1 "SIG")
+  (footprint "test:fp"
+    (layer "F.Cu") (at 0 0 0)
+    (pad "1" smd rect (at 131.5 105.5 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "2" smd rect (at 136 92 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "3" smd rect (at 138 91.5 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG")))
+  (segment (start 136 92) (end 137.1 92.6) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start 137.1 92.6) (end 138 91.5) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start 137.3 92.7) (end 137.3 92.6) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (arc (start 131.5 105.5) (mid 138.1 105.0) (end 137.3 92.7) (width 0.25) (layer "F.Cu") (net "SIG"))
+)
+"""
+    tree = parse(board)
+    m = board_model(tree)
+    assert _net_dangling_ends(m, {"SIG"}, {}) == {"SIG": [(137.3, 92.6)]}
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == ["SIG"]
+    assert report["tip_snaps"] == 1 and report["snapped"] == 0
+    assert report["dropped"] == 0  # the stub survives
+    m2 = board_model(out)
+    assert _net_dangling_ends(m2, {"SIG"}, {}) == {}
+    assert len(m2.arcs) == 1  # the arc is untouched
+    ends = _endpoints(m2)
+    assert (137.1, 92.6) in ends        # snapped onto the external vertex
+    assert (137.3, 92.6) not in ends    # the free tip is gone
+
+
+def test_snap_without_dangling_reduction_is_rejected(monkeypatch):
+    # The fail-closed gate: a snap that does not actually shrink the
+    # net's dangling set keeps the input copper.
+    import kicad_autorouter.routing.verify as verify
+    monkeypatch.setattr(verify, "_net_dangling_ends",
+                        lambda model, nets, zones: {})
+    tree = parse(_S38_BOARD)
+    m = board_model(tree)
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == []
+    assert report["rejected"] == ["SIG"]
+    m2 = board_model(out)
+    ends = _endpoints(m2)
+    assert (137.3, 92.6) in ends  # the free tip was not moved
