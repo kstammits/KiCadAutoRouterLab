@@ -195,9 +195,10 @@ def save_routing_params(params: RoutingParams) -> None:
 from ui.handlers import board as _board  # noqa: E402
 from ui.handlers import nets as _nets  # noqa: E402
 from ui.handlers import placement as _placement  # noqa: E402
+from ui.handlers import pipeline as _pipeline  # noqa: E402
 from ui.handlers import routing as _routing  # noqa: E402
 
-_HANDLERS = (_placement, _routing, _nets, _board)
+_HANDLERS = (_placement, _pipeline, _routing, _nets, _board)
 
 
 class Handler(BaseHTTPRequestHandler):

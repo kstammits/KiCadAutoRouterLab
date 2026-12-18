@@ -24,8 +24,8 @@ from ui.server_jobs import (
     _ROUTING_JOB_LOCK,
     _prune_jobs_locked,
     _run_polish_job,
-    _run_routing_job,
     _run_shove_job,
+    create_routing_job,
 )
 from ui.debug_grids import _cost_grid_to_debug, _secondary_to_debug
 
@@ -246,44 +246,16 @@ def handle_post(path, qs, body, handler):
             return 400, b"net_names required (non-empty list)", "text/plain"
         if not _ROUTING_JOB_LOCK.acquire(blocking=False):
             return 409, b"another routing job is running", "text/plain"
-        job_id = uuidlib.uuid4().hex[:12]
-        mode_info = STATE.mode_status()
-        params_dict = req.get("params", {})
-        if isinstance(params_dict, dict) and mode_info["mode"] is not None:
-            params_dict = apply_mode(params_dict, mode_info["mode"])
-        with _JOBS_LOCK:
-            _prune_jobs_locked()
-            _JOBS[job_id] = {
-                "job_id": job_id,
-                "state": "queued",
-                "net_names": clean_names,
-                "params_dict": params_dict,
-                "refine": bool(req.get("refine", False)),
-                "recovery": bool(req.get("recovery", False)),
-                "polish": bool(req.get("polish", True)),
-                "mode": mode_info["mode"],
-                "mode_warning": mode_info["warning"],
-                "cancel_requested": False,
-                "created": time.time(),
-                "started": None,
-                "finished": None,
-                "progress": {
-                    "stage": "queued",
-                    "net": "",
-                    "pairs_done": 0,
-                    "pairs_total": 0,
-                    "expansions": 0,
-                    "elapsed_s": 0.0,
-                },
-                "result": None,
-                "error": None,
-            }
-        worker = threading.Thread(target=_run_routing_job, args=(job_id,), daemon=True)
         try:
-            worker.start()
+            job_id = create_routing_job(
+                clean_names, params_dict,
+                refine=bool(req.get("refine", False)),
+                recovery=bool(req.get("recovery", False)),
+                polish=bool(req.get("polish", True)),
+                mode=mode_info["mode"],
+                mode_warning=mode_info["warning"],
+            )
         except Exception:
-            with _JOBS_LOCK:
-                _JOBS.pop(job_id, None)
             _ROUTING_JOB_LOCK.release()
             raise
         return 200, json.dumps({"ok": True, "job_id": job_id, "state": "queued"}).encode(), "application/json"

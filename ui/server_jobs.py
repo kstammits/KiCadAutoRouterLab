@@ -9,6 +9,7 @@ import logging
 import sys
 import threading
 import time
+import uuid as uuidlib
 from pathlib import Path
 from typing import Dict
 
@@ -20,6 +21,7 @@ sys.path.insert(0, str(_UI_DIR.parent))
 from kicad_autorouter.board_model import board_model
 from kicad_autorouter.drc import TMP_DIR, run_drc_on_tree
 from kicad_autorouter.io import rip_up_nets
+from kicad_autorouter.placement.chain import run_placement_chain
 from kicad_autorouter.routing.output import apply_routes_to_tree
 from kicad_autorouter.routing.pipeline import (
     RoutingParams,
@@ -64,6 +66,71 @@ def _prune_jobs_locked() -> None:
     )
     for jid, _ in finished[: len(_JOBS) - _MAX_JOBS]:
         del _JOBS[jid]
+
+
+def _create_job(fields: dict, runner) -> str:
+    """Register a job and start its worker thread; returns the job_id.
+
+    Callers must hold ``_ROUTING_JOB_LOCK`` (single-flight: jobs share the
+    STATE grids/caches). On thread-start failure the job is removed from
+    the registry and the exception propagates; the caller releases the
+    lock. The runner owns the lock's release on every exit path.
+    """
+    job_id = uuidlib.uuid4().hex[:12]
+    job = {
+        "job_id": job_id,
+        "state": "queued",
+        "cancel_requested": False,
+        "created": time.time(),
+        "started": None,
+        "finished": None,
+        "progress": {
+            "stage": "queued",
+            "net": "",
+            "pairs_done": 0,
+            "pairs_total": 0,
+            "expansions": 0,
+            "elapsed_s": 0.0,
+        },
+        "result": None,
+        "error": None,
+    }
+    job.update(fields)
+    with _JOBS_LOCK:
+        _prune_jobs_locked()
+        _JOBS[job_id] = job
+    worker = threading.Thread(target=runner, args=(job_id,), daemon=True)
+    try:
+        worker.start()
+    except Exception:
+        with _JOBS_LOCK:
+            _JOBS.pop(job_id, None)
+        raise
+    return job_id
+
+
+def create_routing_job(net_names, params_dict, *, refine=False,
+                       recovery=False, polish=True, mode=None,
+                       mode_warning=None) -> str:
+    """Create + start a standard routing worker job (caller holds the lock)."""
+    return _create_job({
+        "kind": "routing",
+        "net_names": list(net_names),
+        "params_dict": params_dict,
+        "refine": bool(refine),
+        "recovery": bool(recovery),
+        "polish": bool(polish),
+        "mode": mode,
+        "mode_warning": mode_warning,
+    }, _run_routing_job)
+
+
+def create_pipeline_placement_job(options: dict) -> str:
+    """Create + start the pipeline placement-chain job (caller holds lock)."""
+    return _create_job({
+        "kind": "pipeline_placement",
+        "options": dict(options),
+    }, _run_pipeline_placement_job)
 
 
 def _run_routing_job(job_id: str) -> None:
@@ -646,6 +713,150 @@ def _run_shove_job(job_id: str) -> None:
             "net": "",
             "pairs_done": len(todo),
             "pairs_total": len(todo),
+            "expansions": 0,
+            "elapsed_s": round(time.perf_counter() - t0, 1),
+        }
+    _ROUTING_JOB_LOCK.release()
+
+
+def _run_pipeline_placement_job(job_id: str) -> None:
+    """Background worker: placement chain → one reviewable proposal.
+
+    Runs the canonical engine chain (:mod:`kicad_autorouter.placement.chain`,
+    the same presets the headless place_board script imports) on a model
+    snapshot and publishes the final pose as ONE proposal through STATE's
+    existing preview/accept machinery. Nothing commits to the board until
+    the user accepts — the review gate is the pipeline's pause. A chain
+    that moved nothing publishes no proposal (the board is already
+    placed); /api/pipeline/continue then routes straight away.
+    """
+    from dataclasses import asdict, replace as _dc_replace
+
+    from server import load_params  # lazy: server imports this module
+    from ui.handlers import pipeline as _pipeline  # lazy: import cycle
+    from ui.server_payloads import _movable_uuids_for
+
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            _ROUTING_JOB_LOCK.release()
+            return
+    t0 = time.perf_counter()
+    model, _, _, _, _, _ = STATE.snapshot
+    with _JOBS_LOCK:
+        job["state"] = "running"
+        job["started"] = t0
+        options = dict(job.get("options") or {})
+
+    def _should_cancel() -> bool:
+        with _JOBS_LOCK:
+            j = _JOBS.get(job_id)
+            return bool(j and j.get("cancel_requested"))
+
+    def _on_stage(name: str) -> None:
+        with _JOBS_LOCK:
+            j = _JOBS.get(job_id)
+            if j is None:
+                return
+            j["progress"] = {
+                "stage": name,
+                "net": "",
+                "pairs_done": 0,
+                "pairs_total": 0,
+                "expansions": 0,
+                "elapsed_s": round(time.perf_counter() - t0, 1),
+            }
+
+    def _fail(msg: str) -> None:
+        with _JOBS_LOCK:
+            job["state"] = "failed"
+            job["error"] = msg
+            job["finished"] = time.perf_counter()
+        _ROUTING_JOB_LOCK.release()
+
+    if model is None:
+        _fail("no board loaded")
+        return
+    raw_movable = options.get("movable_uuids")
+    movable_set = set(raw_movable) if isinstance(raw_movable, list) else None
+    try:
+        base = load_params()
+        if options.get("max_iterations") is not None:
+            base = _dc_replace(base, max_iterations=int(options["max_iterations"]))
+        result = run_placement_chain(
+            model, base,
+            movable_uuids=_movable_uuids_for(model, STATE, movable_set),
+            legalize_passes=int(options.get("legalize_passes", 1)),
+            halo_mm=float(options.get("halo_mm", 0.0)),
+            skip_tidy=bool(options.get("skip_tidy", False)),
+            extra_passes=int(options.get("extra_passes", 0)),
+            extra_power_nets=STATE.get_power_override_nets(),
+            progress_cb=_on_stage,
+            should_cancel=_should_cancel,
+        )
+    except Exception as exc:  # noqa: BLE001 — surfaced via poll, never a hang
+        logger.exception("pipeline placement job %s failed", job_id)
+        _fail(f"placement chain failed: {exc}")
+        return
+    except BaseException:
+        # Never wedge the single-flight lock (same discipline as the
+        # routing worker).
+        logger.exception("pipeline placement job %s interrupted", job_id)
+        with _JOBS_LOCK:
+            job["state"] = "failed"
+            job["error"] = "placement chain interrupted"
+            job["finished"] = time.perf_counter()
+        _ROUTING_JOB_LOCK.release()
+        raise
+
+    # Synthesize the reviewable proposal: final-stage diagnostics carrying
+    # the exact cumulative pose diff. Frames are stripped — motion playback
+    # of only the last stage against cumulative deltas would misrepresent
+    # the chain.
+    proposal = None
+    last = result.last_proposal
+    if last is not None and result.deltas:
+        proposal = _dc_replace(last, deltas=result.deltas,
+                               label_deltas=result.label_deltas,
+                               frames=[], force_frames=[])
+        STATE.set_forces(proposal.forces)
+        STATE.set_force_components(proposal.force_components)
+        version = STATE.set_proposal(proposal)
+    else:
+        version = STATE.snapshot[3]
+
+    def _count(attr: str) -> int:
+        if last is None:
+            return 0
+        return len(getattr(last, attr, None) or ())
+
+    payload = {
+        "ok": True,
+        "type": "placement_review",
+        "moved": len(result.deltas),
+        "cancelled": result.cancelled,
+        "wall_s": result.wall_s,
+        "stages": [asdict(s) for s in result.stages],
+        "stop_reason": getattr(last, "stop_reason", "budget") if last else "empty",
+        "legal": bool(getattr(last, "legality_is_legal", True)) if last else True,
+        "overlaps": _count("overlapping_pairs"),
+        "walls": _count("wall_violations"),
+        "proposal_published": proposal is not None,
+        "version": version,
+    }
+    try:
+        _pipeline.record_chain_summary(payload)
+    except Exception:  # noqa: BLE001 — status cache is advisory
+        logger.exception("pipeline summary cache failed")
+    with _JOBS_LOCK:
+        job["state"] = "done"
+        job["result"] = payload
+        job["finished"] = time.perf_counter()
+        job["progress"] = {
+            "stage": "awaiting_review" if proposal is not None else "done",
+            "net": "",
+            "pairs_done": 0,
+            "pairs_total": 0,
             "expansions": 0,
             "elapsed_s": round(time.perf_counter() - t0, 1),
         }

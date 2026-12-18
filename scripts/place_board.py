@@ -5,8 +5,11 @@ Runs the GUI regime workflow headlessly:
   2. legalize — REGIME_PRESETS legalize (0.5mm halo, attraction 0.004)
   3. tidy     — REGIME_PRESETS tidy (Manhattan snap + weak hold, 150 iters)
 
-Preset values mirror ui/app-params.js REGIME_PRESETS (SI units, same key
-names as PlacementParams). Each stage commits deltas at model level and
+Canonical presets live in the engine (kicad_autorouter.placement.chain) —
+the GUI full-pipeline job imports the same definitions, so the headless
+script and the browser can never drift. Preset values mirror
+ui/app-params.js REGIME_PRESETS (SI units, same key names as
+PlacementParams). Each stage commits deltas at model level and
 nudges the S-expression tree, so stage N+1 simulates from stage N copper.
 Final board is written with ALL routing copper ripped up (fresh routing
 start; moved footprints would otherwise face stale copper).
@@ -34,6 +37,7 @@ from kicad_autorouter.io import (  # noqa: E402
     nudge_footprint_by_uuid,
     rip_up_nets,
 )
+from kicad_autorouter.placement.chain import LEGALIZE, TIDY  # noqa: E402
 from kicad_autorouter.placement.params import PlacementParams  # noqa: E402
 from kicad_autorouter.placement.legality import check_legality  # noqa: E402
 from kicad_autorouter.placement.runner import run_placement  # noqa: E402
@@ -46,27 +50,7 @@ BOARDS = {
     "dccf": FIXTURES / "DCCF.sved.kicad_pcb",
 }
 
-# Mirror of ui/app-params.js REGIME_PRESETS (SI units == PlacementParams).
-LEGALIZE = {
-    "attraction_k_N": 0.004, "wall_k_N": 0.1, "damping_Ns_m": 0.12,
-    "dt_s": 1e-3, "vmax_m_s": 1.0, "friction_N": 1e-6,
-    "wall_halo_m": 0.0005, "cross_layer_pin_halo_m": 0.0007,
-    "wall_exponent": 2.0, "convergence_eps_m": 2e-5,
-    "align_angle_k_N": 0, "align_pos_k_N_m": 0,
-    "align_deadband_deg": 10, "align_radius_m": 0.020,
-    "unjam_enabled": True,
-    "unjam_hop_mm": 1.0, "unjam_max_trips": 3,
-}
-TIDY = {
-    "attraction_k_N": 0.002, "wall_k_N": 0.1, "damping_Ns_m": 0.12,
-    "dt_s": 1e-3, "vmax_m_s": 1.0, "friction_N": 1e-4,
-    "wall_halo_m": 0.0005, "cross_layer_pin_halo_m": 0.0007,
-    "wall_exponent": 2.0, "convergence_eps_m": 2e-5,
-    "align_angle_k_N": 3e-3, "align_pos_k_N_m": 0.5,
-    "align_deadband_deg": 5, "align_radius_m": 0.020,
-    "contact_tangent_gamma": 0, "max_iterations": 150,
-    "unjam_enabled": False,
-}
+# LEGALIZE/TIDY presets are imported from the engine above (canonical).
 
 
 def _apply_stage(tree, model, proposal) -> tuple:

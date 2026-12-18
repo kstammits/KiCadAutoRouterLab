@@ -150,6 +150,10 @@
         <span id="app-version" class="chip" style="font-size:0.6rem;">v?</span>
       </span>
       <span class="top-group">
+        <button id="pipeline-btn" title="Full pipeline — placement chain (place, legalize, tidy), review gate, route all unprotected nets, DRC. Placement pauses for your review before routing.">▶ Pipeline</button>
+        <span class="zoom-info" id="pipeline-status"></span>
+      </span>
+      <span class="top-group">
         <label class="chk" title="Show kicad-cli DRC markers on the board (run DRC first)"><input type="checkbox" id="drc-toggle"> DRC</label>
         <button id="drc-run-btn" title="Run kicad-cli DRC on the current board">Run DRC</button>
         <span class="zoom-info" id="drc-info"></span>
@@ -190,6 +194,13 @@
       </span>
     </div>
 
+    <!-- Pipeline banner: full-pipeline progress + placement review gate.
+         Hidden unless a pipeline job is running or a proposal awaits review. -->
+    <div id="pipeline-banner" hidden>
+      <span id="pipeline-banner-text"></span>
+      <span id="pipeline-banner-actions"></span>
+    </div>
+
     <!-- Board viewport - takes remaining space -->
     <div class="board" id="board">
       <div class="board-viewport" id="board-viewport">
@@ -205,7 +216,7 @@
         <!-- Drop zone shown when no board loaded -->
         <div class="drop" id="drop-zone" hidden>
           <div style="font-size:.9rem;color:#d7e0e9;font-weight:600;">Karltron Autorouter</div>
-          <div style="font-size:.72rem;color:#9fb0c0;margin:.3rem 0 .6rem;">1 Load → 2 Place (Step / Run + Accept) → 3 Route → 4 DRC + Download</div>
+          <div style="font-size:.72rem;color:#9fb0c0;margin:.3rem 0 .6rem;">1 Load → 2 Place (Step / Run + Accept) → 3 Route → 4 DRC + Download — or hit ▶ Pipeline (top bar) for the whole flow</div>
           <p style="font-size:.8rem;color:#7d8b99;max-width:32rem;text-align:center;">Drop <code>.kicad_pcb</code> / <code>.kicad_sch</code> files here to load them.</p>
           <p style="margin-top:.5rem;font-size:.75rem;color:#5b6b7a;">Or click <button id="load-btn-drop" style="background:none;border:1px solid #3a4a5a;padding:.15rem .5rem;border-radius:4px;cursor:pointer;" title="Open a .kicad_pcb file (drop its .kicad_sch alongside for real net names)">Load…</button> <button id="demo-load-btn" style="background:none;border:1px solid #3a4a5a;padding:.15rem .5rem;border-radius:4px;cursor:pointer;" title="Load the 4-part minimal demo board (no KiCad needed)">Try the demo board</button></p>
           <p style="font-size:.68rem;color:#5b6b7a;max-width:34rem;text-align:center;">New here? <a href="/manual.html" target="_blank" rel="noopener" style="color:#7ee0a0;">Placement manual</a> · <a href="/docs.html" target="_blank" rel="noopener" style="color:#7ee0a0;">Docs</a> · hover any control for help · <span title="Keyboard: A select unlocked · Shift+click multi-select · Alt+click pin · wheel zoom · drag pan · Fit resets · Esc clears · Space steps placement · Left/Right scrub motion or nudge · P pin · U unpin">? for shortcuts</span></p>
@@ -395,6 +406,7 @@
 <script src="app-context.js"></script>
 <script src="app-diagnostics.js"></script>
 <script src="app-placement.js"></script>
+<script src="app-pipeline.js"></script>
 <script src="app.js"></script>
 <script src="app-docs.js"></script>
 </body>
