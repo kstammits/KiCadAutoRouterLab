@@ -323,6 +323,88 @@ def test_commit_shaped_copper_reverts_split_net():
     assert audit_routed_tree(new_tree, stored)["failed_reasons"] == {}
 
 
+def test_viajog_commit_reverts_split_repair(monkeypatch):
+    # The shared commit gate covers the via-jog writeback too: a repair
+    # whose emitted copper splits the net reverts to incoming copper and
+    # routes. tube111 s35 C1InCV: the re-pulled window kept the via cell
+    # as a waypoint, but the fitted chain collapsed into a chord passing
+    # beside the via's copper — the in-loop waypoint flood cannot see a
+    # copper gap, so the commit gate measures emitted copper instead.
+    from dataclasses import replace as _replace
+    from tests._shove_boards import easy_board, shove_params
+    from kicad_autorouter.routing import viajog as vj
+    from kicad_autorouter.routing.flow import run_product_flow
+
+    model, tree = easy_board()
+    params = shove_params()
+    result, _, grid, _ = run_product_flow(
+        model, tree, ["S"], set(), params,
+        polish=False, use_recovery=False)
+    assert result.nets_routed == 1
+    stored = dict(result.net_routes)
+    cur = stored["S"]
+    branches = [list(b) for b in cur.branches]
+    assert branches and len(branches[0]) >= 2
+    # A "repair" emitting no copper at all: the incoming trace is ripped
+    # and the net's pads stand alone — the split the gate must revert.
+    cut = _replace(cur, branches=(tuple(branches[0][:1]),),
+                   arc_pieces=())
+    report = {
+        "nets": {"S": {"status": "fixed", "wire_before_mm": 10.0,
+                       "wire_after_mm": 5.0, "jogs_before": 1,
+                       "jogs_after": 0}},
+        "fixed": 1, "kept": 0, "reverted": 0, "skipped": 0,
+        "wire_delta_mm": -5.0, "jogs_removed": 1, "vetoed": [],
+    }
+    monkeypatch.setattr(vj, "viajog_routes",
+                        lambda *a, **kw: ({"S": cut}, report))
+    out = vj.viajog_and_rewrite(result, grid, params)
+    rep = out.viajog_report
+    assert rep["commit_reverted"] == ["S"]
+    assert rep["nets"]["S"]["status"] == "commit_reverted"
+    assert rep["fixed"] == 0
+    assert rep["jogs_removed"] == 0
+    assert rep["wire_delta_mm"] == 0
+    # Incoming copper and routes stand untouched.
+    assert out.net_routes["S"] is stored["S"]
+
+
+def test_viajog_commit_keeps_clean_repair(monkeypatch):
+    # The gate only reverts what the audit flags: a repair that keeps
+    # the net connected commits and swaps the routes.
+    from dataclasses import replace as _replace
+    from tests._shove_boards import easy_board, shove_params
+    from kicad_autorouter.routing import viajog as vj
+    from kicad_autorouter.routing.flow import run_product_flow
+    from kicad_autorouter.routing.verify import audit_routed_tree
+
+    model, tree = easy_board()
+    params = shove_params()
+    result, _, grid, _ = run_product_flow(
+        model, tree, ["S"], set(), params,
+        polish=False, use_recovery=False)
+    assert result.nets_routed == 1
+    cur = dict(result.net_routes)["S"]
+    # Chord emission of the same connected branch: clean copper.
+    fake = _replace(cur, arc_pieces=())
+    report = {
+        "nets": {"S": {"status": "fixed", "wire_before_mm": 10.0,
+                       "wire_after_mm": 10.0, "jogs_before": 1,
+                       "jogs_after": 0}},
+        "fixed": 1, "kept": 0, "reverted": 0, "skipped": 0,
+        "wire_delta_mm": 0.0, "jogs_removed": 1, "vetoed": [],
+    }
+    monkeypatch.setattr(vj, "viajog_routes",
+                        lambda *a, **kw: ({"S": fake}, report))
+    out = vj.viajog_and_rewrite(result, grid, params)
+    rep = out.viajog_report
+    assert "commit_reverted" not in rep
+    assert rep["nets"]["S"]["status"] == "fixed"
+    assert out.net_routes["S"] is fake
+    assert audit_routed_tree(
+        out.pcb_tree, out.net_routes)["failed_reasons"] == {}
+
+
 def test_product_flow_signoff_keys_present_and_clean_on_easy_board():
     # The flow.py connectivity/copper-short sign-offs are new behavior
     # with no committed test: a clean real route must expose the keys

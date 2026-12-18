@@ -34,7 +34,6 @@ import numpy as np
 
 from ..board_model import BoardModel, board_model
 from ..drc import run_drc_on_tree
-from ..io import rip_up_nets
 from .grid import RoutingGrid
 from .measure import emitted_deltas
 from .obstacles import (
@@ -43,7 +42,7 @@ from .obstacles import (
     track_corridor_radius_cells,
     via_halo_radius_cells,
 )
-from .output import apply_routes_to_tree, routes_to_tracks_vias
+from .output import routes_to_tracks_vias
 from .params import RoutingParams, resolve_clearance
 from .router import SECONDARY_BLOCKED, RoutingCancelled
 from .router import RouteResult as NetRouteResult
@@ -63,7 +62,7 @@ from .stage_chunks import (
 from .stage_grid import _tht_sites_by_net, _width_cells
 from .stitch import _region_masks as _board_region_masks
 from .swoop import _iter_copper_joints, _joint_angle_deg, _piece_dirs
-from .verify import fitted_pieces_violate
+from .verify import commit_shaped_copper, fitted_pieces_violate
 
 
 # Jog angle that counts as an out-and-back touchback (degrees). At 170+
@@ -966,11 +965,13 @@ def viajog_and_rewrite(
     changed = sorted(
         n for n, r in report.get("nets", {}).items()
         if r.get("status") == "fixed")
-    if not changed:
+
+    def _passthrough(rep: dict) -> object:
+        """Input result unchanged; only the stage timing and report move."""
         timings = dict(getattr(result, "timings", None) or {})
         timings["viajog_s"] = round(time.perf_counter() - t0, 4)
         out = replace(result, timings=timings)
-        out.viajog_report = dict(report)  # type: ignore[attr-defined]
+        out.viajog_report = dict(rep)  # type: ignore[attr-defined]
         for _attr in ("reflow_report", "pair_report", "hot_retry_report"):
             try:
                 if hasattr(result, _attr):
@@ -978,6 +979,9 @@ def viajog_and_rewrite(
             except Exception:
                 pass
         return out
+
+    if not changed:
+        return _passthrough(report)
     common = dict(
         net_class_widths=widths,
         default_width_mm=params.track_width_mm,
@@ -987,6 +991,36 @@ def viajog_and_rewrite(
         tht_sites=_tht_sites_by_net(copper_model, routing_grid),
         extra_power=extra_power_nets,
     )
+    # Writeback goes through the shared commit gate — the same contract
+    # reflow/egress/lift/groom use: build the trial tree, audit it, and
+    # revert any net whose repair copper splits, shorts, or edges. The
+    # in-loop guards in _viajog_one walk branch waypoints, not emitted
+    # copper, so a fitted chain can bypass a via landing the re-pulled
+    # window kept as a waypoint; this gate measures the copper that
+    # would actually ship.
+    tree, kept, reverted = commit_shaped_copper(
+        result.pcb_tree, stored, new_results, changed, common,
+        routing_grid)
+    if reverted:
+        report["commit_reverted"] = list(reverted)
+        _nets = report.get("nets") or {}
+        for n in reverted:
+            entry = _nets.get(n)
+            if entry is not None:
+                entry["status"] = "commit_reverted"
+        _fixed = [e for e in _nets.values() if e.get("status") == "fixed"]
+        report["fixed"] = len(_fixed)
+        report["jogs_removed"] = sum(
+            max(0, int(e.get("jogs_before", 0) or 0)
+                - int(e.get("jogs_after", 0) or 0))
+            for e in _fixed)
+        report["wire_delta_mm"] = round(sum(
+            float(e.get("wire_after_mm", 0) or 0)
+            - float(e.get("wire_before_mm", 0) or 0)
+            for e in _fixed), 3)
+    changed = kept
+    if not changed:
+        return _passthrough(report)
     old_tracks, old_vias, old_arcs = routes_to_tracks_vias(
         {n: stored[n] for n in changed}, routing_grid, **common)
     new_tracks, new_vias, new_arcs = routes_to_tracks_vias(
@@ -996,9 +1030,6 @@ def viajog_and_rewrite(
             old_tracks, old_arcs, new_tracks, new_arcs, changed)
     except Exception:
         pass
-    tree = apply_routes_to_tree(
-        rip_up_nets(result.pcb_tree, set(changed)), new_tracks,
-        new_vias, new_arcs)
     wire_delta = sum(
         float(getattr(new_results[n], "wire_mm", 0.0) or 0.0)
         - float(getattr(stored[n], "wire_mm", 0.0) or 0.0)
