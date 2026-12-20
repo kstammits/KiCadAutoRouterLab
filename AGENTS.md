@@ -14,13 +14,18 @@ browser workflow UI.
   `server_jobs` + `handlers/`), `index.html` + `ui/app-*.js` (shared
   globals, no modules; load order in `index.html`) + `style.css`;
   `docs.html` — docs viewer.
-- `tests/fixtures/` — `tube111.*` (105 parts, 73 nets), `DCCF.sved.*`
-  (audio, split rails), `minimal.*` (4 parts, no nets; needs no
+- `tests/fixtures/` — `tube111.*` (99 footprints, 73 nets; ships pre-routed
+  copper — 487 segments, 93 vias), `DCCF.sved.*` (audio, split rails;
+  unrouted input), `minimal.*` (4 parts, no nets; needs no
   `kicad-cli`), `ghost_test.*`, `minimal_placed.*`. Don't add fixtures
   without a test that needs them.
-- `scripts/` — `gen_manual.py` (`ui/manual.html`), `regen_docs.sh`
-  (manual rebuild wrapper), `check_js.sh`, `clean.sh`.
-- `docs/` — glossary, `si_force_laws.md`.
+- `scripts/` — headless entry points: `route_board.py` (route one board),
+  `place_board.py`, `seed_gallery.py` / `shove_gallery.py` (seed sweeps),
+  `sweep_params.py` / `sweep_placement.py`, `benchmark_*.py`; docs/CI:
+  `gen_manual.py` (`ui/manual.html`), `regen_docs.sh`, `check_js.sh`, `clean.sh`.
+- `docs/` — `architecture.md`, glossary, `si_force_laws.md`,
+  `decisions/` (append-only ADR index — the Invariants below summarize it),
+  `reports/`, `benchmarks/`, `todos/`.
 
 ## Commands
 
@@ -41,8 +46,8 @@ browser workflow UI.
 - Background long board runs (tube111 ≈ 6 min/seed): put the seed loop in a
   `.sh` under `/tmp` that logs per-run and `touch`es a `DONE` marker, and
   launch it **detached** — `subprocess.Popen([...], start_new_session=True)`
-  (macOS has no `setsid`; plain `nohup … &` still dies when the tool tears
-  down its session). Poll `run_all.log`/`DONE`, don't block the turn.
+  (works on Linux and macOS; plain `nohup … &` can still die when the tool
+  tears down its session). Poll `run_all.log`/`DONE`, don't block the turn.
 - Test bar: a `behavioral` mark asserts on shipped/product outcomes
   (copper, audits, legality, responses) — never on helper return values,
   tables, margins, or formatting. Helper coverage belongs in `structural`
@@ -69,8 +74,13 @@ browser workflow UI.
   directly. `record_stage_trees` snapshots intermediate copper for review.
 - Power = keyword match OR `extra_power` override (`/api/nets/power`);
   ground stays keyword-only. Power wins on overlap.
-- KiCad files are S-expressions, not JSON (`sexpr.py`). `kicad-cli` is at
-  `/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli` (not on PATH).
+- KiCad files are S-expressions, not JSON (`sexpr.py`); copper items are
+  `(segment ...)` / `(arc ...)` / `(via ...)` — there is no `(track ...)`
+  item, so grepping a routed board for "track" finds nothing.
+- `kicad-cli` 10.x is required for DRC/refill; `find_kicad_cli()`
+  (`validate.py`) probes PATH first, then known install locations. Linux:
+  `ppa:kicad/kicad-10.0-releases` (tested 10.0.9); macOS: app bundle or
+  `brew install --cask kicad`.
 - Durable understanding lives in tests and `docs/decisions/` (append-only
   ADRs), never in comments or chat logs. Plans stay in chat, scratch in
   `/tmp` — nothing committed.
@@ -98,10 +108,14 @@ archive — read the index there, open a file only when you touch that area.
 - The board tree is the shipped truth; in-memory route objects are not copper. (0001)
 - Measure emitted copper from `Track`/`Arc` objects, never in-memory fields. (0016)
 - Shaping commits only audit-clean copper; gates never relax to make a step fit. (0003, 0022)
-- Stage order is polish → lift → trim; relief is the terminal stage, tree-level, last; the
-  redundant-loop trim is signal-only, island-gated, arc-anchored (never drops arcs, keeps
-  <0.5 mm stubs, skips ground/power); a floating-signal-stub prune and a THT-terminal-to-center
-  feed run after trim, tree-level. (0008, 0024, 0026, 0027, 0028)
+- Stage order is polish → lift → groom-tail → relief shove → trim → stub
+  prune → THT attach → graze → straight merge → joint hygiene → clearance
+  refit → refill + DRC sign-off, per the `_mark` sequence in
+  `run_product_flow`; relief is mid-chain, not last (0024's "running last"
+  predates 0026+). The redundant-loop trim is signal-only, island-gated,
+  arc-anchored (never drops arcs, keeps <0.5 mm stubs, skips ground/power);
+  stub prune and the THT-terminal-to-center feed run after trim, tree-level.
+  (0006, 0008, 0024, 0026–0028, 0034–0035, 0039–0041, 0045)
 - THT terminals are layer-agnostic; attachment pins are same-layer only. (0002, 0014)
 - Net order comes from the caller; the engine never hard-codes power → ground → signal. (0012)
 - Unjam is a hop inside the dynamics loop, never a post-pass teleport. (0018)
@@ -117,4 +131,8 @@ archive — read the index there, open a file only when you touch that area.
   emits, a corner that cannot afford a floor-sized curve keeps its sharp joint, and human-scale
   straight runs merge into long chords at tree emission. One knob in `SmoothingCfg`, read by every
   smoothing, refit, and fillet-emitting call site. (0031)
+- No invalid copper ships: a terminal true-geometry clearance audit (the engine
+  rule, not the 0.1 mm cell grid) plus lateral refit is an always-on
+  product-flow gate — nudged runs adopt only when the re-scan and connectivity
+  audits pass, else revert and flag. (0045)
 - New ADRs: `Status: proposed` until Karl's line. `Date:`, `Implements:`, `Pinned by:` are mandatory.

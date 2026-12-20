@@ -35,7 +35,7 @@ python -m venv .venv
 
 Headless is first-class: `scripts/place_board.py` and `scripts/route_board.py` drive the same engines as the UI (route_board writes a `<out>.diagnostics.json` sidecar by default); the UI adds SVG view, motion playback, sliders.
 
-Test boards: `tests/fixtures/tube111.kicad_pcb` (105 parts, 73 nets) and `tests/fixtures/DCCF.sved.kicad_pcb` (audio, split rails).
+Test boards: `tests/fixtures/tube111.kicad_pcb` (99 footprints, 73 nets) and `tests/fixtures/DCCF.sved.kicad_pcb` (audio, split rails).
 
 ---
 
