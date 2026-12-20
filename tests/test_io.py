@@ -56,6 +56,60 @@ def test_nudge_by_uuid_moves_only_target_footprint():
     assert list(new_mh4.args) == list(orig_mh4.args)
 
 
+# --- pour-fill lifecycle (rip the stale cache when parts move) ---------
+
+_ZONE_BOARD = """(kicad_pcb (version 20240101)
+  (net 0 "")
+  (net 1 "GND")
+  (footprint "test:U1" (layer "F.Cu") (at 10 10 0) (uuid "u1")
+    (pad "1" smd rect (at 0 0 0) (size 1 1) (layers "F.Cu") (net "GND")))
+  (zone (net "GND") (layers "F.Cu" "B.Cu") (uuid "z1")
+    (polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20)))
+    (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 20 0) (xy 20 20)))
+    (filled_polygon (layer "B.Cu") (pts (xy 0 0) (xy 20 0) (xy 20 20)))
+  )
+)"""
+
+
+def _zone_fills(tree):
+    z = next(c for c in tree.args if getattr(c, "head", None) == "zone")
+    return [a for a in z.args if getattr(a, "head", None) == "filled_polygon"]
+
+
+def _zone_outline(tree):
+    z = next(c for c in tree.args if getattr(c, "head", None) == "zone")
+    return z.find("polygon")
+
+
+@pytest.mark.behavioral
+def test_footprint_move_rips_stale_zone_fills():
+    """Product outcome: moving a part leaves no obsolete pour copper.
+
+    The cached fill reflects pre-move part positions and reads as phantom
+    DRC copper; after the move the zone is empty — but the pour outline
+    survives, so a later refill re-anchors the same geometry.
+    """
+    tree = parse(_ZONE_BOARD)
+    outline_before = to_sexpr(_zone_outline(tree))
+    moved = nudge_footprint_by_uuid(tree, "u1", 1.0, 0.0, 0.0)
+    assert _zone_fills(moved) == []
+    assert to_sexpr(_zone_outline(moved)) == outline_before
+    # the footprint actually moved
+    at = find_footprint_by_uuid(moved, "u1").find("at")
+    assert (float(at.args[0]), float(at.args[1])) == pytest.approx((11.0, 10.0))
+
+
+@pytest.mark.behavioral
+def test_label_only_move_keeps_zone_fills():
+    """A label orbit does not move copper, so a valid fill stays valid."""
+    tree = parse(_ZONE_BOARD)
+    drifted = nudge_footprint_by_uuid(
+        tree, "u1", 0.0, 0.0, 0.0, label_dx_mm=1.0, label_dy_mm=0.5)
+    assert len(_zone_fills(drifted)) == 2
+    # zero delta is the exact no-op (fills untouched, tree unchanged)
+    assert to_sexpr(nudge_footprint_by_uuid(tree, "u1")) == to_sexpr(tree)
+
+
 def _ref_texts(tree, ref):
     """(property Reference at-args, fp_text user at-args) for a footprint."""
     fp = find_footprint(tree, ref)

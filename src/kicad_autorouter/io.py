@@ -149,6 +149,35 @@ def rip_up_nets(
     return replace(tree, args=tuple(new_children))
 
 
+def rip_zone_fills(tree: SExpr) -> SExpr:
+    """Return the board tree with every zone's cached ``(filled_polygon …)``
+    removed, leaving the pour outlines unfilled.
+
+    A pour fill is a cache of the copper the zone enclosed *at fill time*.
+    The moment parts or tracks move through a pour, that cache is obsolete:
+    KiCad's DRC reads it as-is and reports the old copper as phantom
+    clearance violations (the stale-pour phantom class). Ripping the cache
+    leaves the zone empty — no phantom findings — until a real refill
+    (``kicad-cli --refill-zones``, i.e. :func:`_refill_and_drc_shipped`)
+    re-anchors the pour around the final copper. Called automatically when a
+    footprint moves on the tree (:func:`_shift_at`); also public for callers
+    that move copper by other means.
+    """
+    changed = False
+    new_args = []
+    for child in tree.args:
+        if isinstance(child, SExpr) and child.head == "zone":
+            kept = tuple(
+                a for a in child.args
+                if not (isinstance(a, SExpr) and a.head == "filled_polygon")
+            )
+            if len(kept) != len(child.args):
+                changed = True
+                child = replace(child, args=kept)
+        new_args.append(child)
+    return replace(tree, args=tuple(new_args)) if changed else tree
+
+
 COLLAPSE_OUTERS = ("F.Cu", "B.Cu")
 
 # Top-level copper graphics that carry a ``(layer …)`` child. Inner-copper
@@ -492,7 +521,16 @@ def _shift_at(tree: SExpr, fp: SExpr, dx_mm: float = 0.0, dy_mm: float = 0.0, da
         else:
             new_fp_args.append(child)
     new_fp = replace(fp, args=tuple(new_fp_args))
-    return replace(tree, args=tuple(new_fp if a is fp else a for a in tree.args))
+    new_tree = replace(tree, args=tuple(new_fp if a is fp else a for a in tree.args))
+    # A footprint that actually moved (not a label-only orbit, not a zero
+    # delta) has dragged copper through the pours: every cached zone fill is
+    # now obsolete and would read as phantom DRC copper. Rip them; the final
+    # refill re-anchors the pours around the settled copper (Karl, pour
+    # lifecycle: "rip out the obsolete pour when parts are moving through
+    # them. Leave it empty until we're done with everything else.").
+    if dx_mm != 0.0 or dy_mm != 0.0 or da_deg != 0.0:
+        new_tree = rip_zone_fills(new_tree)
+    return new_tree
 
 
 def _shift_label_pose(
