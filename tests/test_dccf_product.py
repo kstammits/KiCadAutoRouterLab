@@ -24,10 +24,16 @@ import pytest
 
 from kicad_autorouter.board_model import board_model
 from kicad_autorouter.board_model.model import seed_power_nets_from_netclasses
+from kicad_autorouter.drc import write_pcb_tree
 from kicad_autorouter.io import copper_counts_by_net, parse_file
 from kicad_autorouter.routing.flow import run_product_flow
 from kicad_autorouter.routing.params import RoutingParams
 from kicad_autorouter.routing.power import identify_power_nets
+from kicad_autorouter.validate import (
+    KicadCliNotFound,
+    find_kicad_cli,
+    refill_zones,
+)
 
 DCCF_PCB = Path(__file__).parent / "fixtures" / "DCCF.sved.kicad_pcb"
 
@@ -90,3 +96,58 @@ def test_joint_hygiene_clean_and_merge_commits(dccf_run):
     mr = info.get("straight_merge_report") or {}
     assert mr.get("changed"), "terminal merge must commit on DCCF"
     assert mr.get("added_mm", 1) < 0  # the merge shortens copper
+
+
+@pytest.fixture(scope="module")
+def cli():
+    """kicad-cli fixture — skips cleanly when absent (test_drc_routing pattern)."""
+    try:
+        return find_kicad_cli()
+    except KicadCliNotFound:
+        pytest.skip("kicad-cli not installed")
+
+
+def _track_pad_violations(report):
+    """KiCad clearance violations of a track hitting a foreign pad.
+
+    Zone-vs-track (pour) violations are a separate documented class
+    (docs/reports/dccf-refill-drc.md) and carry Zone items; the
+    track-pad class is what the cell-quantized gates missed and what
+    the ADR 0045 terminal gate now refits.
+    """
+    out = []
+    for v in report.violations:
+        if not isinstance(v, dict) or v.get("type") != "clearance":
+            continue
+        descs = [i.get("description", "") for i in v.get("items", [])]
+        if (any(d.startswith("Track") for d in descs)
+                and any(" pad " in d for d in descs)
+                and not any(d.startswith("Zone") for d in descs)):
+            out.append(v)
+    return out
+
+
+@pytest.mark.needs_cli
+def test_shipped_copper_is_kicad_trackpad_clean(dccf_run, cli, tmp_path):
+    """The ADR 0045 product outcome on the real board.
+
+    The engine-side terminal audit ran and adopted every pressured net
+    (nothing flagged), and the shipped copper — written out and refilled
+    through the KiCad engine — carries zero track-vs-pad clearance
+    violations. The residual arc-vs-pour class is documented and out of
+    scope here.
+    """
+    result, info, _ = dccf_run
+    # Engine side: the gate ran and left no net flagged. clearance_clean
+    # only exists when the gate executed, so this can't pass vacuously.
+    assert info.get("clearance_clean") is True
+    report = info.get("clearance_report") or {}
+    assert report.get("scanned", 0) > 0
+    assert report.get("failed") == []
+    # KiCad side: the shipped tree passes the engine's own DRC lens.
+    out = write_pcb_tree(result.pcb_tree, tmp_path / "shipped.kicad_pcb")
+    drc = refill_zones(out, cli)
+    assert drc.loaded, drc.error
+    bad = _track_pad_violations(drc)
+    assert bad == [], "track-pad violations in shipped copper: %s" % (
+        [v["description"] for v in bad],)

@@ -2656,13 +2656,38 @@ def run_product_flow(
         except Exception:
             pass  # joint hygiene never fails the route; keep shaped copper
     _mark("joint_hygiene")
+    # Terminal clearance audit + lateral refit (ADR 0045): true-geometry
+    # scan of the shipped copper; a pressured net is nudged away from the
+    # offending foreign pad (pivot about terminal welds, moved ends
+    # snapped at shared junctions, standing neighbours extended to meet
+    # them exactly) and adopted only when the re-scan, the connectivity
+    # predicates, and endpoint continuity all pass — else the pre-refit
+    # copper stands and the net is flagged. Always-on gate; never fails
+    # the route.
+    _clr_nets: List[str] = []
+    if result is not None and getattr(result, "pcb_tree", None) is not None:
+        try:
+            from .clearance_refit import run_terminal_clearance
+            _ctree, _clr_nets, _clr_failed, _clr_report = (
+                run_terminal_clearance(
+                    result.pcb_tree, board_model(result.pcb_tree),
+                    list(net_names), params))
+            info["clearance_report"] = _clr_report
+            info["clearance_clean"] = not _clr_failed
+            if _clr_nets:
+                result = replace(result, pcb_tree=_ctree)
+                _file_stage_tree(result, "clearance_refit")
+        except Exception:
+            pass  # clearance refit never fails the route; keep shaped copper
+    _mark("clearance_refit")
     # Post-merge pour refill + kicad-cli DRC on the final shipped tree.
     # The terminal merge re-emits copper, and the attach/graze terminal
     # stages append feeds, so pours go stale and the finish_routes DRC
     # (pre-merge) no longer covers them. Refill via the kicad engine, then
     # DRC, so shipped copper is kicad-clean before sign-off. Only re-run
     # when a terminal stage actually changed copper.
-    if (_merged_nets or _graze_nets or _attach_nets or _joint_nets) \
+    if (_merged_nets or _graze_nets or _attach_nets or _joint_nets
+            or _clr_nets) \
             and result is not None \
             and getattr(result, "pcb_tree", None) is not None:
         _final_tree, _refill_done, _drc_result = _refill_and_drc_shipped(

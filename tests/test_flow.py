@@ -126,7 +126,7 @@ class TestRunProductFlow:
         # its stage is gated off (gated stages sit at ~0.0).
         assert {"route", "polish", "lift", "groom_tail", "trim",
                 "stub_prune", "tht_attach", "graze", "straight_merge",
-                "joint_hygiene", "refill_drc",
+                "joint_hygiene", "clearance_refit", "refill_drc",
                 "signoff"} <= set(st)
         assert all(isinstance(v, (int, float)) and v >= 0.0
                    for v in st.values())
