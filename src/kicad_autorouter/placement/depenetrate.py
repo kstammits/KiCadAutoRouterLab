@@ -528,6 +528,7 @@ def _depenetrate_labels(
     edge_poly: Optional[object],
     radius_mm: object,
     max_rounds: int = _DEPEN_LABEL_MAX_ROUNDS,
+    residuals: Optional[List[Tuple[str, str, float]]] = None,
 ) -> bool:
     """Eject settled labels out of true body/copper/edge penetration.
 
@@ -542,7 +543,13 @@ def _depenetrate_labels(
     still eject. Every move is clipped to the per-label ellipse; iterated
     Jacobi eject rounds run first, then a clean-spot search relocates
     whatever is still dirty. Returns True when any label moved.
-    """
+
+    ``residuals`` (optional, caller-owned list) is cleared at each
+    search sweep and refilled with ``(uuid, text, area_mm2)`` for every
+    label still dirty afterward — bound-limited (no clean spot in the
+    ellipse; it stays put) or improved-but-still-overlapping. The
+    caller reports the residue; nothing re-audits or re-moves it.
+     """
     from shapely.geometry import LineString as _LineString
     from shapely.ops import nearest_points as _nearest_points
 
@@ -925,6 +932,8 @@ def _depenetrate_labels(
     # clean spot in-ellipse stay put and are logged (bound-limited, not an
     # ejector stall).
     for _ in range(2):
+        if residuals is not None:
+            residuals.clear()
         rects = _rects()
         try:
             _rect_sides = {
@@ -1071,10 +1080,16 @@ def _depenetrate_labels(
                             best_area < cur_area - 1e-9):
                         logger.debug(
                             "label %s bound-limited (%.4f mm2)", uuid, cur_area)
+                        if residuals is not None:
+                            residuals.append(
+                                (uuid, lab_specs[k][1], float(cur_area)))
                         continue
                     logger.debug(
                         "label %s improves %.4f -> %.4f mm2",
                         uuid, cur_area, best_area)
+                    if residuals is not None:
+                        residuals.append(
+                            (uuid, lab_specs[k][1], float(best_area)))
                     spot = best
             except Exception:
                 continue

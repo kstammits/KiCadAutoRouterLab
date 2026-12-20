@@ -20,6 +20,8 @@ class PlacementProposal:
     ``depenetrated`` flags a post-loop geometric eject; ``skipped_uuidless``
     counts uuid-less footprints exempt from physics. ``label_deltas``
     (orbit mode) maps footprint UUID to label offset from its filed anchor.
+    ``label_residuals`` lists labels the finish depenetration could not
+    clean (uuid, text, overlap mm2).
     """
 
     deltas: Dict[str, Tuple[float, float, float]]
@@ -64,6 +66,13 @@ class PlacementProposal:
     # fired. Headless callers use it to tell a hop-assisted settle from a
     # clean one.
     unjam_trips: Tuple[Tuple[str, float, float, int], ...] = ()
+    # Labels the finish depenetration could not clean: (uuid, text,
+    # overlap_area_mm2) for each still-dirty label — bound-limited (no
+    # clean spot in the orbit ellipse; it stays put) or improved but
+    # still overlapping. The mechanism tries alternate positions first;
+    # this is what is left, reported not re-moved. Empty when every
+    # label settled clean.
+    label_residuals: Tuple[Tuple[str, str, float], ...] = ()
     # Debug instrumentation (only populated when params.debug is True).
     # Keys: "per_iteration" (list of per-iteration snapshots), "depen"
     # (before/after overlap + steps applied for the depenetration pass),

@@ -7,6 +7,7 @@ with its own bounding box and timestep state.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import math
 from typing import Collection, Dict, List, Optional, Set, Tuple
 
@@ -599,6 +600,31 @@ def _guard_dt_update(dt, dt_min_s, dt_max_s, heat, triggered):
     return dt, heat
 
 
+@dataclass
+class RegionSimResult:
+    """Outputs of one ``_run_region_simulation`` run.
+
+    Named fields, not a positional tuple: construction rejects
+    misspelled fields, callers read by name, and the empty-region
+    exits return bare ``RegionSimResult()`` (the defaults are the
+    empty stop state).
+    """
+
+    deltas: Dict[str, Tuple[float, float, float]] = field(default_factory=dict)
+    forces: Dict[str, Tuple[float, float]] = field(default_factory=dict)
+    iterations: int = 0
+    components: Dict[str, Dict[str, Tuple[float, float]]] = field(default_factory=dict)
+    frames: List[Dict[str, Tuple[float, float, float]]] = field(default_factory=list)
+    force_frames: List[Dict[str, Dict[str, Tuple[float, float]]]] = field(default_factory=list)
+    stop_reason: str = "empty"
+    residual_max_force_N: float = 0.0
+    debug: Dict[str, List] = field(default_factory=dict)
+    depen_moved: bool = False
+    label_deltas: Dict[str, Tuple[float, float]] = field(default_factory=dict)
+    unjam_log: List[Tuple[str, float, float, int]] = field(default_factory=list)
+    label_residuals: List[Tuple[str, str, float]] = field(default_factory=list)
+
+
 def _run_region_simulation(
     region_idx: int,
     region: BoardRegion,
@@ -615,20 +641,7 @@ def _run_region_simulation(
     frame_stride: int = 1,
     extra_power_nets: Collection[str] = (),
     freeze_bodies: bool = False,
-) -> Tuple[
-    Dict[str, Tuple[float, float, float]],
-    Dict[str, Tuple[float, float]],
-    int,
-    Dict[str, Dict[str, Tuple[float, float]]],
-    List[Dict[str, Tuple[float, float, float]]],
-    List[Dict[str, Dict[str, Tuple[float, float]]]],
-    str,
-    float,
-    dict,
-    bool,
-    Dict[str, Tuple[float, float]],
-    List[Tuple[str, float, float, int]],
-]:
+) -> RegionSimResult:
     """Run force-spring simulation for a single board region.
 
     With ``freeze_bodies``, pads never integrate (all footprints forced
@@ -643,7 +656,7 @@ def _run_region_simulation(
     # Filter pads for this region
     n_pads = len(region_pads)
     if n_pads == 0:
-        return {}, {}, 0, {}, [], [], "empty", 0.0, {}, False, {}, []
+        return RegionSimResult()
 
     # Build pad positions array
     pad_positions = np.zeros((n_pads, 2), dtype=np.float64)
@@ -715,7 +728,7 @@ def _run_region_simulation(
     pad_mass_kg = np.maximum(pad_mass_kg, _fallback_mass_kg)
 
     if not pad_movable.any() and not freeze_bodies:
-        return {}, {}, 0, {}, [], [], "empty", 0.0, {}, False, {}, []
+        return RegionSimResult()
 
     # Net attraction edges for this region.
     _ref_by_idx: Dict[int, str] = {}
@@ -2292,6 +2305,9 @@ def _run_region_simulation(
     # in label extraction below, covering de-penetration ejects too.)
     label_deltas: Dict[str, Tuple[float, float]] = {}
     new_poses: Dict[str, Tuple[float, float, float]] = {}
+    # Labels the finish depenetration could not clean: (uuid, text,
+    # overlap_area_mm2) per still-dirty label, surfaced in the proposal.
+    _label_residuals: List[Tuple[str, str, float]] = []
 
     for fp in model.footprints:
         if model.footprint_region.get(fp.uuid) != region_idx:
@@ -2479,6 +2495,7 @@ def _run_region_simulation(
                     positions, _lab_spec_rows, _lab_specs,
                     _posed,
                     _edge_poly, _lab_spec_radii,
+                    residuals=_label_residuals,
                 ):
                     _vel[:] = 0.0
             except (ValueError, TypeError, AttributeError, IndexError):
@@ -2535,10 +2552,19 @@ def _run_region_simulation(
             _lab_samples.append(
                 _capture_label_sample(positions, iteration + 1))
 
-    return (
-        deltas, footprint_forces, iteration + 1, footprint_components,
-        _region_frames, _region_force_frames, stop_reason, residual_max_force_N,
-        {"per_iteration": _dbg_iters or [], "depen": _dbg_depen or [],
-         "label_samples": _lab_samples or []},
-        _depen_moved, label_deltas, _unjam_log,
+    return RegionSimResult(
+        deltas=deltas,
+        forces=footprint_forces,
+        iterations=iteration + 1,
+        components=footprint_components,
+        frames=_region_frames,
+        force_frames=_region_force_frames,
+        stop_reason=stop_reason,
+        residual_max_force_N=residual_max_force_N,
+        debug={"per_iteration": _dbg_iters or [], "depen": _dbg_depen or [],
+               "label_samples": _lab_samples or []},
+        depen_moved=_depen_moved,
+        label_deltas=label_deltas,
+        unjam_log=_unjam_log,
+        label_residuals=_label_residuals,
     )

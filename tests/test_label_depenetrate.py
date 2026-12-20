@@ -9,6 +9,9 @@ labels are untouched. Body obstacles go through the same
 ``_body_poly_map`` the parts pass uses (ghost courtyards here — no pad
 rows needed); label bodies are bare-text rects (the halo is the loop's
 soft settlement force, never finish dirt), same relax, no DRC margins.
+Bound-limited labels (no clean spot in reach) report their residue
+through the caller-owned ``residuals`` list instead of staying dirty
+silently.
 """
 
 import math
@@ -295,3 +298,39 @@ def test_search_reaches_neighbor_silk():
             (s.start.x_mm, s.start.y_mm), (s.end.x_mm, s.end.y_mm),
         ]).buffer(s.width_mm / 2.0 + 0.2)
         assert rect.disjoint(ink) or rect.intersection(ink).area <= 1e-6
+
+
+@pytest.mark.unit
+def test_bound_limited_label_reports_residual():
+    # A label sealed in a cage of bodies has no clean spot in reach: the
+    # mechanism tries alternate positions, then reports the residue
+    # (stay-put or best-improved overlap area) instead of silently
+    # leaving dirty text behind.
+    from shapely.geometry import box
+
+    parent = _ghost("parent-0", 10.0, 10.0, 12.0, 12.0)
+    cage_boxes = [
+        box(-3.0, -4.0, -0.5, 4.0),
+        box(-4.0, 0.5, 4.0, 4.0),
+        box(-4.0, -4.0, 4.0, -0.5),
+        box(0.5, -4.0, 7.0, 4.0),
+        box(-7.0, 0.5, 7.0, 6.0),
+        box(-7.0, -6.0, 7.0, -0.5),
+        # West strip seal: the bare "R10" rect is 1.8 x 1.0, so the
+        # y in [-0.5, 0.5] band between the north/south walls is exactly
+        # wide enough to slip through without it.
+        box(-7.0, -1.0, -3.0, 1.0),
+    ]
+    cage = [
+        _ghost("c%d" % i, b.bounds[0], b.bounds[1], b.bounds[2], b.bounds[3])
+        for i, b in enumerate(cage_boxes)
+    ]
+    pos = np.array([[0.0, 0.0]], dtype=np.float64)
+    specs = [("u0", "R10", (1.0, 1.0), 0.0, (0.0, 0.0), "parent-0")]
+    residuals: list = []
+    _depenetrate_labels(
+        pos, [0], specs, _posed(parent, *cage), None, 5.0,
+        residuals=residuals)
+    assert len(residuals) == 1
+    u, text, area = residuals[0]
+    assert u == "u0" and text == "R10" and area > 0.0

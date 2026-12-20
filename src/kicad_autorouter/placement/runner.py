@@ -182,6 +182,7 @@ def run_placement(
             model = replace(model, footprint_region=merged_assignment)
         all_deltas: Dict[str, Tuple[float, float, float]] = {}
         all_label_deltas: Dict[str, Tuple[float, float]] = {}
+        all_label_residuals: List[Tuple[str, str, float]] = []
         all_forces: Dict[str, Tuple[float, float]] = {}
         all_components: Dict[str, Dict[str, Tuple[float, float]]] = {}
         total_iterations = 0
@@ -224,10 +225,7 @@ def run_placement(
                     region_global_pad_idx_to_local[local_idx] = global_pad_idx_to_local[i]
 
             if region_pads:
-                (region_deltas, region_forces, region_iters, region_comps,
-                 region_frames, region_force_frames, region_stop,
-                 region_residual, region_dbg, region_depen,
-                 region_label_deltas, region_unjam) = _run_region_simulation(
+                res = _run_region_simulation(
                     region_idx, model.board_regions[region_idx],
                     region_pad_indices, region_pads, region_pad_to_fp_idx,
                     region_fp_uuid_to_pad_indices, region_global_pad_idx_to_local,
@@ -236,27 +234,28 @@ def run_placement(
                     freeze_bodies,
                 )
                 any_region = True
-                any_depen = any_depen or region_depen
-                if region_stop not in ("converged", "empty"):
-                    all_stop = region_stop
-                all_residual = max(all_residual, region_residual)
-                all_deltas.update(region_deltas)
-                all_label_deltas.update(region_label_deltas)
-                all_forces.update(region_forces)
-                all_components.update(region_comps)
-                all_unjam.extend(region_unjam or [])
-                total_iterations = max(total_iterations, region_iters)
+                any_depen = any_depen or res.depen_moved
+                if res.stop_reason not in ("converged", "empty"):
+                    all_stop = res.stop_reason
+                all_residual = max(all_residual, res.residual_max_force_N)
+                all_deltas.update(res.deltas)
+                all_label_deltas.update(res.label_deltas)
+                all_label_residuals.extend(res.label_residuals)
+                all_forces.update(res.forces)
+                all_components.update(res.components)
+                all_unjam.extend(res.unjam_log)
+                total_iterations = max(total_iterations, res.iterations)
                 max_final_disp = max(max_final_disp, max(
-                    (math.hypot(dx, dy) for dx, dy, _ in region_deltas.values()),
+                    (math.hypot(dx, dy) for dx, dy, _ in res.deltas.values()),
                     default=0.0,
                 ))
-                if record_frames and region_frames:
-                    all_region_frames.append(region_frames)
-                    all_region_force_frames.append(region_force_frames)
-                all_dbg["per_iteration"].extend(region_dbg.get("per_iteration", []))
-                all_dbg["depen"].extend(region_dbg.get("depen", []))
+                if record_frames and res.frames:
+                    all_region_frames.append(res.frames)
+                    all_region_force_frames.append(res.force_frames)
+                all_dbg["per_iteration"].extend(res.debug.get("per_iteration", []))
+                all_dbg["depen"].extend(res.debug.get("depen", []))
                 all_dbg["label_samples"].extend(
-                    region_dbg.get("label_samples", []))
+                    res.debug.get("label_samples", []))
 
         merged_frames = _thin_frames(
             _merge_region_lists(all_region_frames), max_frames
@@ -303,6 +302,7 @@ def run_placement(
             )),
             debug_trace=all_dbg,
             unjam_trips=tuple(all_unjam),
+            label_residuals=tuple(all_label_residuals),
         )
 
     # Single region mode: create a virtual region covering the whole board
@@ -320,10 +320,7 @@ def run_placement(
     region_global_pad_idx_to_local = global_pad_idx_to_local
     region_pad_is_ghost = pad_is_ghost
 
-    (region_deltas, region_forces, region_iters, region_comps,
-     region_frames, region_force_frames, region_stop,
-     region_residual, region_dbg, region_depen,
-     region_label_deltas, region_unjam) = _run_region_simulation(
+    res = _run_region_simulation(
         0, virtual_region,
         region_pad_indices, region_pads, region_pad_to_fp_idx,
         region_fp_uuid_to_pad_indices, region_global_pad_idx_to_local,
@@ -332,36 +329,36 @@ def run_placement(
         freeze_bodies,
     )
 
-    thin_frames = _thin_frames(region_frames, max_frames) if record_frames else []
-    thin_force_frames = _thin_frames(region_force_frames, max_frames) if record_frames else []
+    thin_frames = _thin_frames(res.frames, max_frames) if record_frames else []
+    thin_force_frames = _thin_frames(res.force_frames, max_frames) if record_frames else []
 
     # Post-hoc legality check on final deltas
     legality = check_legality(
-        model, region_deltas,
+        model, res.deltas,
         overlap_tolerance_mm2=params.overlap_tolerance_mm2,
         wall_tolerance_mm=params.wall_tolerance_mm,
     )
-    final_stop = region_stop
+    final_stop = res.stop_reason
     if final_stop == "converged" and not freeze_bodies and not legality.is_legal:
         final_stop = "stalled"
 
     return PlacementProposal(
-        deltas=region_deltas,
-        label_deltas=region_label_deltas,
-        iterations=region_iters,
+        deltas=res.deltas,
+        label_deltas=res.label_deltas,
+        iterations=res.iterations,
         final_max_disp_mm=max(
-            (math.hypot(dx, dy) for dx, dy, _ in region_deltas.values()), default=0.0
+            (math.hypot(dx, dy) for dx, dy, _ in res.deltas.values()), default=0.0
         ),
         elapsed_s=time.perf_counter() - start,
         params=params.to_dict(),
-        forces=region_forces,
-        force_components=region_comps,
+        forces=res.forces,
+        force_components=res.components,
         frames=thin_frames,
         force_frames=thin_force_frames,
         frame_stride=_eff_stride if record_frames else 1,
         stop_reason=final_stop,
-        residual_max_force_N=region_residual,
-        depenetrated=region_depen,
+        residual_max_force_N=res.residual_max_force_N,
+        depenetrated=res.depen_moved,
         skipped_uuidless=skipped_uuidless,
         legality_is_legal=legality.is_legal,
         overlapping_pairs=legality.overlapping_pairs,
@@ -373,8 +370,9 @@ def run_placement(
             fp.ref for fp in model.footprints
             if fp.ref and courtyard_is_degenerate(fp)
         )),
-        debug_trace=region_dbg,
-        unjam_trips=tuple(region_unjam or ()),
+        debug_trace=res.debug,
+        unjam_trips=tuple(res.unjam_log),
+        label_residuals=tuple(res.label_residuals),
     )
 
 

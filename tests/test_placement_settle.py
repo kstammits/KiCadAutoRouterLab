@@ -447,3 +447,45 @@ def test_uuidless_footprint_is_counted_not_silent():
                         friction_N=1e3),
     )
     assert frozen.skipped_uuidless == 0
+
+
+def test_label_settle_reports_uncleanable_label():
+    """A label sealed inside a locked body's courtyard reports its residual.
+
+    The mechanism tries alternate positions first; when the whole orbit
+    ellipse stays dirty the label stays put and names itself in the
+    proposal (uuid, text, overlap mm2) instead of silently shipping
+    dirty text. The control board moves the blocker away: the label
+    settles clean and reports nothing.
+    """
+    from dataclasses import replace
+
+    from kicad_autorouter.board_model import SilkLabel
+    from kicad_autorouter.placement import run_label_settle
+
+    lab = SilkLabel(
+        text="R10", local_x_mm=0.0, local_y_mm=0.0, local_angle_deg=0.0,
+        layer="F.SilkS", size_mm=(1.0, 1.0), thickness_mm=0.15,
+        uuid="lab-a")
+    fa = replace(
+        make_fp("A", "uuid-a", 0.0, 0.0, ("N1", "N2"),
+                 footprint_id="test:R", hw=1.5, hh=1.0,
+                 pad_layers=("F.Cu",), pad_shape="circle"),
+        label=lab)
+
+    def _board(blocker_xy, blocker_hw):
+        fb = make_fp("B", "uuid-b", blocker_xy[0], blocker_xy[1], ("N3",),
+                     footprint_id="test:R", hw=blocker_hw, hh=blocker_hw,
+                     pad_layers=("F.Cu",), pad_shape="circle", locked=True)
+        return make_board([fa, fb])
+
+    # Locked blocker at A's spot: a fixed anchor whose courtyard swallows
+    # A's whole label ellipse, so no candidate position is clean.
+    prop = run_label_settle(_board((0.0, 0.0), 12.0), PlacementParams())
+    assert prop.label_residuals, "a sealed label must report its residual"
+    u, text, area = prop.label_residuals[0]
+    assert u == "uuid-a" and text == "R10" and area > 0.0
+
+    # Control: blocker far away, label settles clean, nothing reported.
+    prop2 = run_label_settle(_board((15.0, 15.0), 1.5), PlacementParams())
+    assert prop2.label_residuals == ()

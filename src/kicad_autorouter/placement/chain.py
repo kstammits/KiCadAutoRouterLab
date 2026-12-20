@@ -105,6 +105,9 @@ class PlacementChainResult:
     model: BoardModel
     deltas: Dict[str, Tuple[float, float, float]]
     label_deltas: Dict[str, Tuple[float, float]]
+    # (uuid, text, overlap_area_mm2) labels the last stage's depenetration
+    # could not clean; empty when every label settled clean.
+    label_residuals: Tuple[Tuple[str, str, float], ...] = ()
     stages: List[ChainStage] = field(default_factory=list)
     last_proposal: object = None
     wall_s: float = 0.0
@@ -144,10 +147,11 @@ def run_placement_chain(
     stages: List[ChainStage] = []
     label_sum: Dict[str, Tuple[float, float]] = {}
     last_proposal = None
+    last_residuals: Tuple[Tuple[str, str, float], ...] = ()
     cancelled = False
 
     def _run(name: str, params: PlacementParams, count_unjam: bool = False) -> bool:
-        nonlocal work, last_proposal, cancelled
+        nonlocal work, last_proposal, last_residuals, cancelled
         if should_cancel is not None and should_cancel():
             cancelled = True
             return False
@@ -156,6 +160,7 @@ def run_placement_chain(
         proposal = run_placement(work, params, movable_uuids,
                                  extra_power_nets=extra_power_nets)
         last_proposal = proposal
+        last_residuals = tuple(getattr(proposal, "label_residuals", ()) or ())
         deltas = proposal.deltas or {}
         work = apply_deltas(work, deltas,
                             label_deltas=getattr(proposal, "label_deltas", None))
@@ -224,6 +229,7 @@ def run_placement_chain(
         model=work,
         deltas=deltas,
         label_deltas=label_sum,
+        label_residuals=last_residuals,
         stages=stages,
         last_proposal=last_proposal,
         wall_s=round(time.perf_counter() - t0, 1),

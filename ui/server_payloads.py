@@ -69,6 +69,10 @@ def proposal_to_json(proposal, include_frames=True) -> dict:
             [u, r5(dx), r5(dy), int(t)]
             for u, dx, dy, t in (getattr(proposal, "unjam_trips", ()) or ())
         ],
+        "label_residuals": [
+            [u, t, r5(a)]
+            for u, t, a in (getattr(proposal, "label_residuals", ()) or ())
+        ],
     }
     frames = getattr(proposal, "frames", None) or []
     if include_frames and frames:
