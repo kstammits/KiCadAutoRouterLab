@@ -523,6 +523,7 @@ def _polish_one(
     region_masks,
     multi_region: bool,
     extra_power_nets: Collection[str],
+    obstacles=None,
 ) -> Optional[NetRouteResult]:
     """Re-smooth one net against pinned copper; None when not improvable.
 
@@ -534,6 +535,16 @@ def _polish_one(
     clearance_mm = resolve_clearance(model, params, net_name)
     margin_mm = max(0.0, float(getattr(params, "fanout_margin_mm", 0.0) or 0.0))
     track_half_mm = width_mm / 2.0
+    if obstacles is None:
+        # Per-net scope cache: accepted copper is stamped between nets,
+        # so the model mutates per _polish_one call — build fresh per
+        # net and amortize over that net's whole candidate loop. The
+        # ranking margin reads pads/vias only: the cheap build (no
+        # track/arc resampling). _MEASURE_RANKING_MARGIN's full-margin
+        # probe keeps a fresh build — it needs every kind, and the
+        # flag is off by default.
+        obstacles = _verify_mod._ForeignCopper(
+            model, routing_grid, kinds=("pad", "via"))
     secondary = build_fanout_cost(
         model, routing_grid, net_name,
         clearance_mm=clearance_mm,
@@ -741,6 +752,7 @@ def _polish_one(
                     list(_branch_paths(cand)),
                     tuple(getattr(cand, "arc_pieces", ()) or ()),
                     routing_grid, model, net_name, track_half_mm,
+                    obstacles=obstacles,
                 )
             except Exception:
                 margin = float("-inf")

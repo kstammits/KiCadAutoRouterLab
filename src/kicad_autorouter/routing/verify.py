@@ -765,8 +765,31 @@ def _near_parallel_overlap(ga, gb, pa, pb, overlap_cells: float):
         return None
     if cos < 0.8660254:  # cos30: crossings meet at 45+ degrees
         return None
+    h = float(overlap_cells) / 2.0
+    # Exact projection-disjointness skip: a flat-capped buffer of ga
+    # projects onto ga's axis to exactly [0, len1] (flat caps add no
+    # axial extent; the perpendicular offset is orthogonal to the
+    # axis), and buffer(gb) projects within gb's endpoint projections
+    # expanded by h*s per side, s = |sin of the angle| <= 1. Strictly
+    # disjoint ranges mean the buffers cannot intersect, so the GEOS
+    # pair below would return None anyway. Chord-run and cell-walk
+    # adjacency dominates real boards (~99.9% of near-probes measured
+    # on tube111/DCCF), each paying a buffer pair to reconfirm an
+    # empty result. The 1e-9 margins keep float-noise touching pairs
+    # (which can share a degenerate buffer line — measured real
+    # detections) on the GEOS path. Endpoint-based like the cos
+    # filter, so it applies only to the two-point lines the scan
+    # builds; anything longer falls through to the GEOS probe.
+    if len(ga.coords) == 2 and len(gb.coords) == 2:
+        ux, uy = dx1 / len1, dy1 / len1
+        t1 = (bx0 - ax0) * ux + (by0 - ay0) * uy
+        t2 = (bx1 - ax0) * ux + (by1 - ay0) * uy
+        lo_t = t1 if t1 <= t2 else t2
+        hi_t = t2 if t1 <= t2 else t1
+        ext = h * abs(dx1 * dy2 - dy1 * dx2) / (len1 * len2)
+        if hi_t < -ext - 1e-9 or lo_t > len1 + ext + 1e-9:
+            return None
     try:
-        h = float(overlap_cells) / 2.0
         buf = ga.buffer(h, cap_style="flat").intersection(
             gb.buffer(h, cap_style="flat"))
     except Exception:
@@ -885,36 +908,70 @@ def emitted_crossings(branches, arc_pieces, *, overlap_cells: float = 0.0):
             _ln = LineString([(x1, y1), (x2, y2)])
             segs.append((l1, _ln, (bi, i), False, _ln.bounds))
     out = []
-    for a in range(len(segs)):
-        la, ga, pa, _fa, ba = segs[a]
-        for b in range(a + 1, len(segs)):
-            lb, gb, pb, _fb, bb = segs[b]
-            if la != lb:
-                continue
-            # Bounding-box precheck (cell units): disjoint boxes cannot
-            # intersect, and boxes further apart than the track width
-            # cannot share copper either. Shapely only runs on
-            # candidates — the O(pairs^2) loop stays cheap.
-            try:
-                (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = ba, bb
-                exact_touch = not (ax1 < bx0 or bx1 < ax0
-                                   or ay1 < by0 or by1 < ay0)
-            except (TypeError, ValueError):
-                exact_touch = True
-            if not exact_touch:
-                if overlap_cells and overlap_cells > 0:
-                    try:
-                        h = float(overlap_cells) / 2.0
-                        near_touch = not (
-                            ax1 + h < bx0 or bx1 + h < ax0
-                            or ay1 + h < by0 or by1 + h < ay0)
-                    except (TypeError, ValueError):
-                        near_touch = True
-                    if near_touch:
-                        _near = _near_parallel_overlap(
-                            ga, gb, pa, pb, float(overlap_cells))
-                        if _near is not None:
-                            out.append(_near + (la, pa, pb, "o"))
+    if len(segs) < 2:
+        return out
+    # Pair scan: chunked numpy broadcasts replace the O(n^2) Python
+    # double loop's enumeration and bounding-box precheck — the loop
+    # itself dominated rail-scale calls (~1.7M pairs at ~1.7s each).
+    # The per-candidate classification below is unchanged, and pairs
+    # are visited in the same row-major (a, b) order the nested loop
+    # produced, so the output list is identical, only faster. Bounds
+    # come from LineString.bounds (always finite 4-tuples), so the old
+    # defensive malformed-bounds paths are dead here. Layer codes keep
+    # the same-layer filter exact; the inclusive comparisons mirror
+    # ``not (ax1 < bx0 or ...)`` and its h-expanded near variant.
+    layer_ids: Dict[str, int] = {}
+    codes = np.empty(len(segs), dtype=np.int64)
+    boxes = np.empty((len(segs), 4), dtype=float)
+    for s, (la, _g, _p, _f, ba) in enumerate(segs):
+        codes[s] = layer_ids.setdefault(la, len(layer_ids))
+        boxes[s] = ba
+    bx0_all = boxes[:, 0]
+    by0_all = boxes[:, 1]
+    bx1_all = boxes[:, 2]
+    by1_all = boxes[:, 3]
+    oc = 0.0
+    try:
+        if overlap_cells and float(overlap_cells) > 0.0:
+            oc = float(overlap_cells)
+    except (TypeError, ValueError):
+        oc = 0.0
+    h = oc / 2.0
+    CHUNK = 512
+    for i0 in range(0, len(segs), CHUNK):
+        i1 = min(i0 + CHUNK, len(segs))
+        a_bx0 = bx0_all[i0:i1, None]
+        a_ay0 = by0_all[i0:i1, None]
+        a_ax1 = bx1_all[i0:i1, None]
+        a_ay1 = by1_all[i0:i1, None]
+        same = codes[i0:i1, None] == codes[None, :]
+        touch = ((bx0_all[None, :] <= a_ax1)
+                 & (bx1_all[None, :] >= a_bx0)
+                 & (by0_all[None, :] <= a_ay1)
+                 & (by1_all[None, :] >= a_ay0))
+        cand = same & touch
+        if oc > 0.0:
+            near = ((bx0_all[None, :] <= a_ax1 + h)
+                    & (bx1_all[None, :] >= a_bx0 - h)
+                    & (by0_all[None, :] <= a_ay1 + h)
+                    & (by1_all[None, :] >= a_ay0 - h))
+            cand = cand | (same & near)
+        # Upper triangle only: the old loop visited each pair once as
+        # b > a — no diagonal self-checks, no mirrored duplicates.
+        cand &= (np.arange(len(segs))[None, :]
+                 > np.arange(i0, i1)[:, None])
+        rows, cols = np.nonzero(cand)
+        for li, j in zip(rows.tolist(), cols.tolist()):
+            la, ga, pa, _fa, ba = segs[i0 + li]
+            lb, gb, pb, _fb, bb = segs[j]
+            if not (bb[0] <= ba[2] and bb[2] >= ba[0]
+                    and bb[1] <= ba[3] and bb[3] >= ba[1]):
+                # Near-only candidate: centerlines miss but the copper
+                # may share a run — probe it.
+                if oc > 0.0:
+                    _near = _near_parallel_overlap(ga, gb, pa, pb, oc)
+                    if _near is not None:
+                        out.append(_near + (la, pa, pb, "o"))
                 continue
             try:
                 inter = ga.intersection(gb)
@@ -996,78 +1053,238 @@ def emitted_crossings(branches, arc_pieces, *, overlap_cells: float = 0.0):
     return out
 
 
+class _ForeignCopper:
+    """Scope-immutable foreign-copper geometry for margin queries.
+
+    The shaping scopes (groom, per-net polish) query margins dozens of
+    times per net against a model that does not mutate inside the
+    scope, while every query used to rebuild all foreign geometry from
+    scratch — pad polygons, via annuli, NPTH bores, keepouts, track
+    lines, 0.1-mm arc resampling — and scan it all-pairs per segment.
+    This holds that geometry once per scope: per layer, net-tagged,
+    with an STRtree.
+
+    ``candidates()`` returns the exact subset that can lower a running
+    min, in build order. A poly entry contributes
+    ``track.distance(poly) >= dist(center, poly) - half`` and a line
+    entry ``dist(center, seg) - half - fhalf``, so anything farther
+    than ``m_now + half + max_half`` cannot improve the min and is
+    dropped; ``m_now`` inf (the first segment) keeps the whole layer.
+    Build order is preserved so gates whose early-exit value depends
+    on scan order reproduce a fresh rebuild bit-for-bit. Build with
+    exactly the kinds your consumer reads: a cache is only exact for
+    the kind set it was built with (``gate_touch_margin`` reads
+    pads/vias; ``_touch_margin`` reads everything).
+    """
+
+    __slots__ = ("n_layers", "_entries", "_trees", "_max_half")
+
+    def __init__(self, model, grid, kinds=("pad", "via", "bore",
+                                           "keepout", "track", "arc")):
+        # Lazy imports: placement owns pad geometry, biarc owns arc
+        # sampling; routing must not pull them in at module load
+        # (keeps this leaf module light and cycle-free).
+        from ..board_model.copper import pad_copper_polygon
+        from .biarc import sample_circular_arc
+
+        layers = list(getattr(grid, "layers", ()) or ())
+        layer_to_idx = dict(getattr(grid, "layer_to_idx", None)
+                            or {name: i for i, name in enumerate(layers)})
+        n = len(layers)
+        self.n_layers = n
+        # Entry: (geom, net_tag, half_mm, kind). Kinds track/arc are
+        # measured centerline-to-centerline minus both halves; the
+        # rest are measured buffered-track-to-poly.
+        entries: List[list] = [[] for _ in range(n)]
+        kinds = frozenset(kinds)
+        if "pad" in kinds or "bore" in kinds:
+            for fp in getattr(model, "footprints", ()):
+                fp_layer = getattr(fp, "layer", "")
+                for pad in getattr(fp, "pads", ()):
+                    net = getattr(pad, "net_name", None)
+                    try:
+                        poly = pad_copper_polygon(pad)
+                    except Exception:
+                        continue
+                    if "pad" in kinds and not poly.is_empty:
+                        if getattr(pad, "is_through_hole", False):
+                            for i in range(n):
+                                entries[i].append((poly, net, 0.0, "pad"))
+                        elif fp_layer in layer_to_idx:
+                            entries[layer_to_idx[fp_layer]].append(
+                                (poly, net, 0.0, "pad"))
+                    if "bore" in kinds:
+                        try:
+                            if (getattr(pad, "pad_type", "")
+                                    == "np_thru_hole"
+                                    and not getattr(pad, "is_through_hole",
+                                                    False)
+                                    and float(getattr(pad, "drill_mm",
+                                                      0.0)) > 0.0):
+                                pos = pad.position
+                                bore = Point(float(pos.x_mm),
+                                             float(pos.y_mm)).buffer(
+                                                 float(pad.drill_mm) / 2.0)
+                                if not bore.is_empty:
+                                    for i in range(n):
+                                        entries[i].append(
+                                            (bore, net, 0.0, "bore"))
+                        except (TypeError, ValueError, AttributeError):
+                            pass
+        if "via" in kinds:
+            for via in getattr(model, "vias", ()):
+                net = getattr(via, "net_name", None)
+                try:
+                    pos = via.position
+                    poly = Point(float(pos.x_mm), float(pos.y_mm)).buffer(
+                        float(via.size_mm) / 2.0)
+                except Exception:
+                    continue
+                if poly.is_empty:
+                    continue
+                via_layers = getattr(via, "layers", ())
+                if via_layers:
+                    idxs = [layer_to_idx[name] for name in via_layers
+                            if name in layer_to_idx]
+                else:
+                    idxs = list(range(n))  # legacy unspanned: every layer
+                for i in idxs:
+                    entries[i].append((poly, net, 0.0, "via"))
+        if "keepout" in kinds:
+            for ko in getattr(model, "keepout_zones", ()):
+                if bool(getattr(ko, "tracks_allowed", True)):
+                    continue
+                try:
+                    ko_poly = Polygon([(float(p.x_mm), float(p.y_mm))
+                                       for p in (getattr(ko, "polygon", ())
+                                                 or ())])
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if ko_poly.is_empty:
+                    continue
+                for name in (getattr(ko, "layers", ()) or ()):
+                    if name in layer_to_idx:
+                        entries[layer_to_idx[name]].append(
+                            (ko_poly, None, 0.0, "keepout"))
+        if "track" in kinds:
+            for track in getattr(model, "tracks", ()):
+                net = getattr(track, "net_name", None)
+                try:
+                    w = float(getattr(track, "width_mm", 0.0)) / 2.0
+                    a, b = track.start, track.end
+                    seg = LineString([(float(a.x_mm), float(a.y_mm)),
+                                      (float(b.x_mm), float(b.y_mm))])
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if seg.is_empty:
+                    continue
+                li = layer_to_idx.get(getattr(track, "layer", ""))
+                if li is not None:
+                    entries[li].append((seg, net, w, "track"))
+        if "arc" in kinds:
+            for arc in getattr(model, "arcs", ()):
+                net = getattr(arc, "net_name", None)
+                try:
+                    w = float(getattr(arc, "width_mm", 0.0)) / 2.0
+                    s, m, e = arc.start, arc.mid, arc.end
+                    cnt = max(16, int(LineString(
+                        [(float(s.x_mm), float(s.y_mm)),
+                         (float(e.x_mm), float(e.y_mm))]).length / 0.1) + 1)
+                    pts = [(float(x), float(y)) for x, y in
+                           sample_circular_arc(
+                               (float(s.x_mm), float(s.y_mm)),
+                               (float(m.x_mm), float(m.y_mm)),
+                               (float(e.x_mm), float(e.y_mm)), cnt)]
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if len(pts) < 2:
+                    continue
+                li = layer_to_idx.get(getattr(arc, "layer", ""))
+                if li is not None:
+                    entries[li].append((LineString(pts), net, w, "arc"))
+        self._entries = entries
+        self._trees: List = []
+        self._max_half: List[float] = []
+        for ents in entries:
+            if ents:
+                self._trees.append(STRtree([e[0] for e in ents]))
+                self._max_half.append(max(
+                    (e[2] for e in ents if e[3] in ("track", "arc")),
+                    default=0.0))
+            else:
+                self._trees.append(None)
+                self._max_half.append(0.0)
+
+    def candidates(self, layer: int, seg: tuple, half_mm: float,
+                   own_net, m_now: float) -> tuple:
+        """Exact candidates for one segment centerline, in build order.
+
+        ``seg`` is ``(x1, y1, x2, y2)`` in board mm. Drops entries
+        that cannot land below the running min ``m_now`` (the bound is
+        the exact one from the class docstring) and filters own-net
+        entries. ``m_now`` inf keeps the whole layer — the first
+        segment of a query pays a full scan, exactly like a fresh
+        rebuild.
+        """
+        ents = self._entries[layer]
+        if not ents:
+            return ()
+        if not math.isinf(m_now):
+            r = float(m_now) + float(half_mm) + self._max_half[layer]
+            qbox = _vbox(min(seg[0], seg[2]) - r,
+                         min(seg[1], seg[3]) - r,
+                         max(seg[0], seg[2]) + r,
+                         max(seg[1], seg[3]) + r)
+            hits = self._trees[layer].query(qbox)
+            out = [ents[int(i)] for i in sorted(hits.tolist())]
+        else:
+            out = list(ents)
+        return tuple(e for e in out if e[1] != own_net)
+
+
 def gate_touch_margin(branches, arc_pieces, grid, model, net_name,
-                      track_half_mm: float, clearance_mm: float = 0.0):
+                      track_half_mm: float, clearance_mm: float = 0.0,
+                      *, obstacles=None):
     """Classify an emit-gate trip as real copper touch vs raster graze.
 
     Buffers each emitted segment by ``track_half_mm`` and measures the
     edge distance to the nearest foreign pad/via copper on the same
     layer. Returns ``(is_touch, min_margin_mm)`` where ``is_touch`` is
-    True when any edge violates ``clearance_mm``.
+    True when any edge violates ``clearance_mm``. ``obstacles`` is an
+    optional :class:`_ForeignCopper` cache built with the pad/via
+    kinds; ``None`` builds a fresh one per call.
     """
-    # Lazy import: placement owns pad geometry; routing must not pull it
-    # in at module load (keeps this leaf module light and cycle-free).
-    from ..board_model.copper import pad_copper_polygon
-
+    if obstacles is None:
+        obstacles = _ForeignCopper(model, grid, kinds=("pad", "via"))
     ox, oy = grid.origin_mm
     res = grid.resolution_mm
     if not (res and res > 0):
         return True, 0.0
-    layers = list(getattr(grid, "layers", ()) or ())
-    layer_to_idx = dict(getattr(grid, "layer_to_idx", None)
-                        or {name: i for i, name in enumerate(layers)})
-    n_layers = len(layers)
-
-    per_layer: dict = {i: [] for i in range(n_layers)}
-    for fp in getattr(model, "footprints", ()):
-        fp_layer = getattr(fp, "layer", "")
-        for pad in getattr(fp, "pads", ()):
-            if getattr(pad, "net_name", None) == net_name:
-                continue
-            try:
-                poly = pad_copper_polygon(pad)
-            except Exception:
-                continue
-            if getattr(pad, "is_through_hole", False):
-                for i in range(n_layers):
-                    per_layer[i].append(poly)
-            elif fp_layer in layer_to_idx:
-                per_layer[layer_to_idx[fp_layer]].append(poly)
-            # Pads on layers outside the grid never meet emitted copper.
-    for via in getattr(model, "vias", ()):
-        if getattr(via, "net_name", None) == net_name:
-            continue
-        try:
-            pos = via.position
-            poly = Point(float(pos.x_mm), float(pos.y_mm)).buffer(
-                float(via.size_mm) / 2.0)
-        except Exception:
-            continue
-        via_layers = getattr(via, "layers", ())
-        if via_layers:
-            idxs = [layer_to_idx[name] for name in via_layers
-                    if name in layer_to_idx]
-        else:
-            idxs = list(range(n_layers))  # legacy unspanned via: every layer
-        for i in idxs:
-            per_layer[i].append(poly)
-
+    n_layers = obstacles.n_layers
+    half = float(track_half_mm)
     min_margin = float("inf")
     for c1, r1, c2, r2, layer in _emitted_segs(branches, arc_pieces):
         if not (0 <= layer < n_layers):
             continue
-        polys = per_layer.get(layer, ())
-        if not polys:
-            continue
         x1, y1 = ox + (c1 + 0.5) * res, oy + (r1 + 0.5) * res
         x2, y2 = ox + (c2 + 0.5) * res, oy + (r2 + 0.5) * res
+        cands = obstacles.candidates(layer, (x1, y1, x2, y2),
+                                     half, net_name, min_margin)
+        if not cands:
+            continue
+        # The flat-cap buffer is built only when something can improve
+        # the running min — open-space segments skip it entirely.
         track = LineString([(x1, y1), (x2, y2)]).buffer(
-            float(track_half_mm), cap_style="flat")
+            half, cap_style="flat")
         if track.is_empty:
             continue
-        for poly in polys:
+        for geom, _net, _fhalf, kind in cands:
+            # A caller may hand in a wider-kind cache; this gate reads
+            # pad/via copper only.
+            if kind not in ("pad", "via"):
+                continue
             try:
-                d = float(track.distance(poly))
+                d = float(track.distance(geom))
             except Exception:
                 continue
             if d < min_margin:
@@ -1086,151 +1303,46 @@ def gate_touch_margin(branches, arc_pieces, grid, model, net_name,
 
 
 def _touch_margin(branches, arc_pieces, grid, model, net_name,
-                   track_half_mm: float) -> float:
+                  track_half_mm: float, *, obstacles=None) -> float:
     """Closest approach to foreign copper (dust-rescue arbitration only).
 
     Covers pads, via annuli, foreign routed copper, no-tracks keepouts,
     and NPTH bores. Own-net copper excluded. Returns ``inf`` when
-    nothing foreign is near the routed layers.
+    nothing foreign is near the routed layers. ``obstacles`` is an
+    optional :class:`_ForeignCopper` cache built with every kind;
+    ``None`` builds a fresh one per call.
     """
-    from ..board_model.copper import pad_copper_polygon
-    from .biarc import sample_circular_arc
-
+    if obstacles is None:
+        obstacles = _ForeignCopper(model, grid)
     ox, oy = grid.origin_mm
     res = grid.resolution_mm
     if not (res and res > 0):
         return 0.0
-    layers = list(getattr(grid, "layers", ()) or ())
-    layer_to_idx = dict(getattr(grid, "layer_to_idx", None)
-                        or {name: i for i, name in enumerate(layers)})
-    n_layers = len(layers)
-
-    per_layer: dict = {i: [] for i in range(n_layers)}
-    for fp in getattr(model, "footprints", ()):
-        fp_layer = getattr(fp, "layer", "")
-        for pad in getattr(fp, "pads", ()):
-            if getattr(pad, "net_name", None) == net_name:
-                continue
-            try:
-                poly = pad_copper_polygon(pad)
-            except Exception:
-                continue
-            if not poly.is_empty:
-                if getattr(pad, "is_through_hole", False):
-                    for i in range(n_layers):
-                        per_layer[i].append(poly)
-                elif fp_layer in layer_to_idx:
-                    per_layer[layer_to_idx[fp_layer]].append(poly)
-            try:
-                if (getattr(pad, "pad_type", "") == "np_thru_hole"
-                        and not getattr(pad, "is_through_hole", False)
-                        and float(getattr(pad, "drill_mm", 0.0)) > 0.0):
-                    pos = pad.position
-                    bore = Point(float(pos.x_mm),
-                                 float(pos.y_mm)).buffer(
-                                     float(pad.drill_mm) / 2.0)
-                    if not bore.is_empty:
-                        for i in range(n_layers):
-                            per_layer[i].append(bore)
-            except (TypeError, ValueError, AttributeError):
-                pass
-    for via in getattr(model, "vias", ()):
-        if getattr(via, "net_name", None) == net_name:
-            continue
-        try:
-            pos = via.position
-            poly = Point(float(pos.x_mm), float(pos.y_mm)).buffer(
-                float(via.size_mm) / 2.0)
-        except Exception:
-            continue
-        if poly.is_empty:
-            continue
-        via_layers = getattr(via, "layers", ())
-        if via_layers:
-            idxs = [layer_to_idx[name] for name in via_layers
-                    if name in layer_to_idx]
-        else:
-            idxs = list(range(n_layers))
-        for i in idxs:
-            per_layer[i].append(poly)
-    for ko in getattr(model, "keepout_zones", ()):
-        if bool(getattr(ko, "tracks_allowed", True)):
-            continue
-        try:
-            ko_poly = Polygon([(float(p.x_mm), float(p.y_mm))
-                               for p in (getattr(ko, "polygon", ()) or ())])
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if ko_poly.is_empty:
-            continue
-        for name in (getattr(ko, "layers", ()) or ()):
-            if name in layer_to_idx:
-                per_layer[layer_to_idx[name]].append(ko_poly)
-
-    foreign_lines: dict = {i: [] for i in range(n_layers)}
-    for track in getattr(model, "tracks", ()):
-        if getattr(track, "net_name", None) == net_name:
-            continue
-        try:
-            w = float(getattr(track, "width_mm", 0.0)) / 2.0
-            a, b = track.start, track.end
-            seg = LineString([(float(a.x_mm), float(a.y_mm)),
-                              (float(b.x_mm), float(b.y_mm))])
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if seg.is_empty:
-            continue
-        li = layer_to_idx.get(getattr(track, "layer", ""))
-        if li is not None:
-            foreign_lines[li].append((seg, w))
-    for arc in getattr(model, "arcs", ()):
-        if getattr(arc, "net_name", None) == net_name:
-            continue
-        try:
-            w = float(getattr(arc, "width_mm", 0.0)) / 2.0
-            s, m, e = arc.start, arc.mid, arc.end
-            n = max(16, int(LineString(
-                [(float(s.x_mm), float(s.y_mm)),
-                 (float(e.x_mm), float(e.y_mm))]).length / 0.1) + 1)
-            pts = [(float(x), float(y)) for x, y in sample_circular_arc(
-                (float(s.x_mm), float(s.y_mm)),
-                (float(m.x_mm), float(m.y_mm)),
-                (float(e.x_mm), float(e.y_mm)), n)]
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if len(pts) < 2:
-            continue
-        li = layer_to_idx.get(getattr(arc, "layer", ""))
-        if li is not None:
-            foreign_lines[li].append((LineString(pts), w))
-
+    n_layers = obstacles.n_layers
+    half = float(track_half_mm)
     min_margin = float("inf")
     for c1, r1, c2, r2, layer in _emitted_segs(branches, arc_pieces):
         if not (0 <= layer < n_layers):
             continue
-        polys = per_layer.get(layer, ())
-        flines = foreign_lines.get(layer, ())
-        if not polys and not flines:
-            continue
         x1, y1 = ox + (c1 + 0.5) * res, oy + (r1 + 0.5) * res
         x2, y2 = ox + (c2 + 0.5) * res, oy + (r2 + 0.5) * res
+        cands = obstacles.candidates(layer, (x1, y1, x2, y2),
+                                     half, net_name, min_margin)
+        if not cands:
+            continue
+        # The flat-cap buffer is built only when something can improve
+        # the running min — open-space segments skip it entirely.
         center = LineString([(x1, y1), (x2, y2)])
-        track = center.buffer(float(track_half_mm), cap_style="flat")
+        track = center.buffer(half, cap_style="flat")
         if track.is_empty:
             continue
-        for poly in polys:
+        for geom, _net, fhalf, kind in cands:
             try:
-                d = float(track.distance(poly))
-            except Exception:
-                continue
-            if d < min_margin:
-                min_margin = d
-                if min_margin <= 1e-9:
-                    return 0.0
-        for fseg, fhalf in flines:
-            try:
-                d = (float(center.distance(fseg)) - float(track_half_mm)
-                     - float(fhalf))
+                if kind in ("track", "arc"):
+                    d = (float(center.distance(geom)) - half
+                         - float(fhalf))
+                else:
+                    d = float(track.distance(geom))
             except Exception:
                 continue
             if d < min_margin:

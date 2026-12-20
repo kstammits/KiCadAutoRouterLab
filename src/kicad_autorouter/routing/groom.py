@@ -22,7 +22,8 @@ from typing import Collection, Dict, List, Optional, Tuple
 from shapely.geometry import LineString
 
 from .params import RoutingParams, resolve_clearance, resolve_track_width
-from .verify import _touch_margin, emitted_crossings, pad_region_groups
+from .verify import (_ForeignCopper, _touch_margin, emitted_crossings,
+                     pad_region_groups)
 
 
 # Deflection (direction change) above which a jog is a doubleback, not
@@ -917,7 +918,8 @@ def _drop_redundant_segments(pairs, own_pads, pad_keys, grid, model,
 
 
 def _tee_spokes(pairs, fitted, own_pads, pad_keys, via_discs, grid,
-                model, net_name, floor_mm, track_half_mm):
+                model, net_name, floor_mm, track_half_mm, *,
+                obstacles=None):
     """Add short tee spokes into grazed own pads.
 
     A pad the trunk only corner-clips (overlap below two track widths)
@@ -1120,7 +1122,7 @@ def _tee_spokes(pairs, fitted, own_pads, pad_keys, via_discs, grid,
             try:
                 sm = _touch_margin(
                     [[tuple(anchor), tuple(qc)]], [], grid, model,
-                    net_name, track_half_mm)
+                    net_name, track_half_mm, obstacles=obstacles)
                 bar = float(floor_mm) if floor_mm and floor_mm > 0 else 0.0
                 if not float(sm) >= bar - 1e-9:
                     continue
@@ -1141,7 +1143,8 @@ _MERGE_STUB_MM = 1.0
 
 
 def _co_barrel_hop_merge(pairs, fitted, own_pads, pad_keys, via_discs, grid,
-                         model, net_name, floor_mm, track_half_mm):
+                         model, net_name, floor_mm, track_half_mm, *,
+                         obstacles=None):
     """Merge two same-net hops sharing one through-hole barrel.
 
     The router spends free barrel hops greedily: a branch arriving at a
@@ -1301,6 +1304,7 @@ def _co_barrel_hop_merge(pairs, fitted, own_pads, pad_keys, via_discs, grid,
             h[0], h[1])))
     merged = 0
     saved = 0.0
+    _base_touched = None
     for bi, k, a, _key, poly in cands:
         try:
             cells = [tuple(v) for v in branches[bi]]
@@ -1394,15 +1398,19 @@ def _co_barrel_hop_merge(pairs, fitted, own_pads, pad_keys, via_discs, grid,
         try:
             trial = [list(b) for b in branches]
             trial[bi] = new_bi
-            _d0, t0 = _copper_islands(
-                branches, fitted_list if aligned else [
-                    () for _ in branches],
-                own_pads, pad_keys, grid, model, net_name)
+            # Baseline touches for the working set: constant across
+            # trials until an accept mutates ``branches`` (invalidated
+            # below), so rejected trials don't recompute it.
+            if _base_touched is None:
+                _base_touched = _copper_islands(
+                    branches, fitted_list if aligned else [
+                        () for _ in branches],
+                    own_pads, pad_keys, grid, model, net_name)[1]
             _d1, t1 = _copper_islands(
                 trial, fitted_list if aligned else [
                     () for _ in trial],
                 own_pads, pad_keys, grid, model, net_name)
-            if t0 - t1:
+            if _base_touched - t1:
                 continue
         except Exception:
             continue
@@ -1411,13 +1419,14 @@ def _co_barrel_hop_merge(pairs, fitted, own_pads, pad_keys, via_discs, grid,
         try:
             bm = _touch_margin(
                 [[tuple(a), tuple(tgt)]], [], grid, model,
-                net_name, track_half_mm)
+                net_name, track_half_mm, obstacles=obstacles)
             bar = float(floor_mm) if floor_mm and floor_mm > 0 else 0.0
             if not float(bm) >= bar - 1e-9:
                 continue
         except Exception:
             continue
         branches[bi] = new_bi
+        _base_touched = None  # working set mutated: recompute baseline
         merged += 1
         saved += _branch_wire_mm(old_mm) - _branch_wire_mm(new_mm)
     if not merged:
@@ -1429,8 +1438,9 @@ def _co_barrel_hop_merge(pairs, fitted, own_pads, pad_keys, via_discs, grid,
 
 
 def groom_branch(branch, fitted, own_pads, via_discs, grid, model,
-                   net_name: str, track_half_mm: float,
-                   shared=frozenset(), floor_mm: float = 0.0):
+                 net_name: str, track_half_mm: float,
+                 shared=frozenset(), floor_mm: float = 0.0,
+                 obstacles=None):
     """Groom one branch; returns new cell vertices, or None to keep.
 
     ``fitted`` non-empty means arc emission owns this branch: chord
@@ -1545,9 +1555,11 @@ def groom_branch(branch, fitted, own_pads, via_discs, grid, model,
     try:
         new_cells = _mm_to_cells(new_mm, grid)
         old_margin = _touch_margin([list(branch)], (), grid, model,
-                                   net_name, track_half_mm)
+                                   net_name, track_half_mm,
+                                   obstacles=obstacles)
         new_margin = _touch_margin([new_cells], (), grid, model,
-                                   net_name, track_half_mm)
+                                   net_name, track_half_mm,
+                                   obstacles=obstacles)
         if floor_mm and floor_mm > 0:
             bar = min(float(old_margin), float(floor_mm))
         else:
@@ -1583,6 +1595,8 @@ def groom_routes(
     extra_power_nets: Collection[str] = (),
     progress_cb=None,  # fn(net_name, done, total) — best-effort
     should_cancel=None,  # fn() -> bool — checked between nets
+    *,
+    obstacles=None,  # _ForeignCopper scope cache; None builds lazily
 ) -> Tuple[dict, dict]:
     """Trim dead copper and chord gratuitous jogs, per net.
 
@@ -1600,6 +1614,17 @@ def groom_routes(
     """
     report: dict = {"nets": {}, "groomed": 0, "kept": 0, "skipped": 0,
                     "wire_saved_mm": 0.0, "segs_saved": 0}
+    # Foreign-copper geometry is scope-immutable here (the commit
+    # happens after groom_routes returns), so one cache serves every
+    # net — built on first margin query: a fully-clean board never
+    # pays the build.
+    _obs = [obstacles]
+
+    def _get_obstacles():
+        if _obs[0] is None:
+            _obs[0] = _ForeignCopper(model, routing_grid)
+        return _obs[0]
+
     new_results = dict(all_results)
     total = len(net_names)
     for done, name in enumerate(net_names):
@@ -1674,7 +1699,8 @@ def groom_routes(
             try:
                 groomed = groom_branch(branch, piece, pads, discs,
                                        routing_grid, model, name, half,
-                                       shared=shared, floor_mm=floor)
+                                       shared=shared, floor_mm=floor,
+                                       obstacles=_get_obstacles())
             except Exception:
                 groomed = None
             if groomed is None:
@@ -1718,11 +1744,13 @@ def groom_routes(
                     _m_old = _touch_margin(
                         [list(b) for b in branches],
                         [p for p in (fitted or [])],
-                        routing_grid, model, net_name, half)
+                        routing_grid, model, net_name, half,
+                        obstacles=_get_obstacles())
                     _m_new = _touch_margin(
                         [b for b, _ in _split_pairs],
                         [p for _, p in _split_pairs],
-                        routing_grid, model, net_name, half)
+                        routing_grid, model, net_name, half,
+                        obstacles=_get_obstacles())
                     _margin_ok = (float(_m_new)
                                    >= float(_m_old) - 1e-9)
                 except Exception:
@@ -1758,7 +1786,8 @@ def groom_routes(
         try:
             _tee_out = _tee_spokes(
                 pairs, [p for _, p in pairs], pads, pad_keys, discs,
-                routing_grid, model, name, floor, half)
+                routing_grid, model, name, floor, half,
+                obstacles=_get_obstacles())
             if _tee_out[1].get("added"):
                 pairs = _tee_out[0]
                 _spokes = int(_tee_out[1]["added"])
@@ -1778,7 +1807,8 @@ def groom_routes(
         try:
             _merge_out = _co_barrel_hop_merge(
                 pairs, [p for _, p in pairs], pads, pad_keys, discs,
-                routing_grid, model, name, floor, half)
+                routing_grid, model, name, floor, half,
+                obstacles=_get_obstacles())
             if _merge_out[1].get("merged"):
                 pairs = _merge_out[0]
                 _merges = int(_merge_out[1]["merged"])

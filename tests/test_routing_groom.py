@@ -324,3 +324,110 @@ def test_offset_parallel_overlap_collapses():
     new_wire = sum(_branch_wire_mm(_cells_to_mm(list(b), grid)) for b in out)
     old_wire = sum(_branch_wire_mm(_cells_to_mm(list(b), grid)) for b in (b0, b1))
     assert new_wire < old_wire - 1e-9
+
+
+def _foreign_line_copper(model):
+    """Attach foreign track/arc/keepout stubs to a fixture model."""
+    model.tracks = (SimpleNamespace(
+        net_name="X2", width_mm=0.25, layer="F.Cu",
+        start=Point(4.0, 4.0), end=Point(7.0, 4.0)),)
+    model.arcs = (SimpleNamespace(
+        net_name="X2", width_mm=0.25, layer="F.Cu",
+        start=Point(4.8, 6.6), mid=Point(5.5, 7.0),
+        end=Point(6.2, 6.6)),)
+    model.keepout_zones = (SimpleNamespace(
+        tracks_allowed=False,
+        polygon=(Point(6.8, 4.8), Point(7.3, 4.8), Point(7.3, 5.3)),
+        layers=("F.Cu",)),)
+
+
+def test_margin_cache_matches_fresh_build():
+    # Exactness bar for _ForeignCopper: pruned, build-order candidate
+    # queries reproduce a fresh rebuild's margins bit-for-bit — across
+    # pads/vias/keepouts/tracks/arcs, with own-net filtering and
+    # multi-segment pruning active.
+    from kicad_autorouter.routing.verify import (
+        _ForeignCopper, _touch_margin, gate_touch_margin)
+    grid = _BoardGrid()
+    # An own-net pad sits directly on the path: if the net filter
+    # leaks, the margin collapses toward 0, so a positive finite
+    # margin proves the filter.
+    own = _pad("X1", 5.0, 5.05, size=(0.6, 0.6), ref="R1")
+    pf1 = _pad("X2", 5.0, 4.3, size=(0.6, 0.6), ref="R9")
+    pf2 = _pad("X2", 5.2, 5.9, size=(0.6, 0.6), ref="R10")
+    pf3 = _pad("X2", 4.2, 4.65, size=(0.3, 0.3), ref="R11")
+    via = Via(position=Point(6.0, 5.8), size_mm=0.8, drill_mm=0.4,
+              layers=("F.Cu",), net_name="X2")
+    model = _model(net_pads=(own,), foreign_pads=(pf1, pf2, pf3),
+                   vias=(via,))
+    _foreign_line_copper(model)
+    # Four-segment branch: the first segment scans the whole layer
+    # (running min inf), later ones prune against the running min.
+    branches = [[(40, 50, 0), (45, 50, 0), (50, 50, 0), (55, 50, 0),
+                 (60, 50, 0)]]
+    m_fresh = _touch_margin(branches, (), grid, model, "X1", 0.125)
+    m_cached = _touch_margin(branches, (), grid, model, "X1", 0.125,
+                             obstacles=_ForeignCopper(model, grid))
+    assert 0.0 < m_fresh < float("inf")
+    assert m_cached == m_fresh
+    # The gate's early-exit value depends on scan order (the first new
+    # running min under the rule is what returns); build-order
+    # candidates must reproduce the fresh tuple exactly. pf3 sits
+    # under the 0.2 rule.
+    g_fresh = gate_touch_margin(branches, (), grid, model, "X1", 0.125, 0.2)
+    g_cached = gate_touch_margin(branches, (), grid, model, "X1", 0.125,
+                                 0.2, obstacles=_ForeignCopper(
+                                     model, grid, kinds=("pad", "via")))
+    assert g_fresh[0] is True
+    assert g_cached == g_fresh
+
+
+def _groom_identity_setup(scenario):
+    grid = _BoardGrid()
+    params = RoutingParams()
+    if scenario == "hairpin":
+        p0 = _pad("X1", 0.05, 5.05, size=(0.5, 0.5), ref="R1")
+        pm = _pad("X1", 1.05, 5.15, size=(0.5, 0.5), ref="J10")
+        p1 = _pad("X1", 2.05, 5.05, size=(0.5, 0.5), ref="R2")
+        pf = _pad("X2", 1.05, 4.45, size=(0.3, 0.3), ref="R9")
+        model = _model(net_pads=(p0, pm, p1), foreign_pads=(pf,))
+        res = _route([[(0, 50, 0), (10, 62, 0), (20, 50, 0)]], net="X1")
+    elif scenario == "spoke":
+        p0 = _pad("X1", 0.05, 0.55, size=(0.5, 0.5), ref="R1")
+        pm = _pad("X1", 1.3, 0.55, size=(0.5, 0.5), ref="J10")
+        p1 = _pad("X1", 1.25, 0.95, size=(0.5, 0.5), ref="R2")
+        model = _model(net_pads=(p0, pm, p1))
+        res = _route([[(0, 5, 0), (9, 5, 0), (12, 9, 0)]], net="X1")
+    else:
+        j1 = _pad("X1", 9.45, 7.45, size=(1.7, 1.7), thru=True, ref="J1")
+        r1 = _pad("X1", 8.05, 6.05, size=(0.5, 0.5), thru=True, ref="R1")
+        r3 = _pad("X1", 9.45, 7.9, size=(0.5, 1.0), ref="R3")
+        r2 = _pad("X1", 9.75, 6.95, size=(1.0, 1.0), ref="R2", layer="B.Cu")
+        model = _model(net_pads=(j1, r1, r3, r2))
+        b1 = [(94, 79, 0), (94, 74, 0), (94, 73, 0), (94, 73, 1),
+              (95, 71, 1), (96, 70, 1), (97, 69, 1), (98, 68, 1),
+              (99, 67, 1)]
+        b2 = [(80, 60, 0), (90, 70, 0), (93, 73, 0),
+              (93, 73, 1), (93, 71, 1), (95, 71, 1)]
+        res = _route([b1, b2], net="X1")
+    return model, grid, params, res
+
+
+@pytest.mark.parametrize("scenario", ["hairpin", "spoke", "merge"])
+def test_groom_routes_cache_identity(scenario):
+    # The scope-built cache must reproduce the fresh-build groom
+    # decisions bit-for-bit: same per-net statuses, same wire counts,
+    # same adopted branches — speed never changes adoption.
+    from kicad_autorouter.routing.verify import _ForeignCopper
+    model, grid, params, res = _groom_identity_setup(scenario)
+    results_a, report_a = groom_routes(
+        {"X1": res}, {"X1": 0.25}, model, grid, params, ["X1"])
+    results_b, report_b = groom_routes(
+        {"X1": res}, {"X1": 0.25}, model, grid, params, ["X1"],
+        obstacles=_ForeignCopper(model, grid))
+    assert report_a == report_b
+    ra, rb = results_a["X1"], results_b["X1"]
+    assert ra.branches == rb.branches
+    assert ra.arc_pieces == rb.arc_pieces
+    assert ra.wire_mm == rb.wire_mm
+    assert report_a["nets"]["X1"]["status"] == "groomed"

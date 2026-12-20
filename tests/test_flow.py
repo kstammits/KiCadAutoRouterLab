@@ -116,6 +116,26 @@ class TestRunProductFlow:
         # Auto-polish ran (or cleanly skipped): never a bare-missing key.
         assert "polish_report" in info and "polish_changed" in info
 
+    def test_info_carries_stage_times(self):
+        model, tree = _easy_board()
+        _, _, _, info = run_product_flow(
+            model, tree, ["S"], set(), _params())
+        st = info.get("stage_times")
+        assert isinstance(st, dict)
+        # Unconditional marks: every phase boundary records even when
+        # its stage is gated off (gated stages sit at ~0.0).
+        assert {"route", "polish", "lift", "groom_tail", "trim",
+                "stub_prune", "tht_attach", "graze", "straight_merge",
+                "joint_hygiene", "refill_drc",
+                "signoff"} <= set(st)
+        assert all(isinstance(v, (int, float)) and v >= 0.0
+                   for v in st.values())
+        # The total anchors the flow entry (marks reset their own
+        # running clock only), so it must be positive and cover the
+        # summed stage spans.
+        assert info["stage_total_s"] > 0.0
+        assert info["stage_total_s"] >= sum(st.values()) - 0.02
+
     def test_polish_opt_out_leaves_no_report(self):
         model, tree = _easy_board()
         result, _, _, info = run_product_flow(

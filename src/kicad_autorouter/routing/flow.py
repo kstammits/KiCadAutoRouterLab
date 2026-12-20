@@ -26,6 +26,7 @@ from typing import Collection, Dict, List, Optional, Tuple
 
 import numpy as np
 import tempfile
+import time
 from pathlib import Path
 
 from ..board_model import BoardModel, board_model
@@ -2130,6 +2131,24 @@ def run_product_flow(
     ``polish_changed`` / ``polish_writeback`` (the latter only when
     polish adopted copper) / ``grid_rebuild`` in both paths.
     """
+    _flow_t0 = time.perf_counter()
+    _stage_t0 = _flow_t0
+    _stage_times: Dict[str, float] = {}
+
+    def _mark(name: str) -> None:
+        """Accumulate seconds since the previous mark under ``name``.
+
+        Marks sit at unconditional block boundaries, so gated-off
+        stages record ~0.0 instead of leaking their span into a
+        neighbour. Routing-core internals stay in ``result.timings``.
+        ``_flow_t0`` is never reset — it anchors ``stage_total_s``.
+        """
+        nonlocal _stage_t0
+        now = time.perf_counter()
+        _stage_times[name] = round(
+            _stage_times.get(name, 0.0) + (now - _stage_t0), 3)
+        _stage_t0 = now
+
     recovery = params.retry_stages if use_recovery is None else bool(use_recovery)
     protected = set(protected_nets or ())
     if recovery:
@@ -2177,6 +2196,8 @@ def run_product_flow(
             "signal_shove_reports": {},
             "grid_rebuild": "caller grids",
         }
+    _mark("route")
+
     def _file_stage_tree(res, name):
         """Opt-in snapshot of one stage's copper (in-place, no replaces).
 
@@ -2242,6 +2263,7 @@ def run_product_flow(
     else:
         info["polish_report"] = None
         info["polish_changed"] = []
+    _mark("polish")
     # Stage L runs after polish, on polished copper: lift's smoothing
     # is preserved (polish no longer runs after it). Same
     # gate as the finishing stack (lift_max_joints), independent of
@@ -2283,6 +2305,7 @@ def run_product_flow(
                     result = _pre_lift
             except Exception:
                 pass  # lift never fails the route; keep incoming copper
+    _mark("lift")
     if _ran_polish and _wb is not None:
         # Finishing trim after lift (the same shared tail polish used
         # to run privately): dead copper removed last, so nothing
@@ -2336,6 +2359,7 @@ def run_product_flow(
                 changed=_union, result=result)
         except Exception:
             pass  # trim never fails the route; keep lifted copper
+    _mark("groom_tail")
     # Stage R: spark-relief shove on fully-shaped copper. Runs LAST, after
     # polish+lift+groom, so the biarc refit inside each adopted proposal is
     # its own smoothing and nothing downstream rebuilds copper from the
@@ -2396,6 +2420,7 @@ def run_product_flow(
                             pass
             except Exception:
                 pass  # relief never fails the route; keep shaped copper
+    _mark("relief_shove")
     # Loop trim (post-emit, signal only): drop straight tracks that
     # duplicate a connection a fillet arc already makes (arc sweeps
     # through an intermediate pad). Tree-level and island-verified, so it
@@ -2438,6 +2463,7 @@ def run_product_flow(
                         pass
         except Exception:
             pass  # trim never fails the route; keep shaped copper
+    _mark("trim")
     # Floating-stub prune (ADR-0027): drop dead spurs that touch no
     # terminal (short signal tracks with neither end on pad/via copper),
     # island-gated so a prune never disconnects a terminal. Runs last, on
@@ -2475,6 +2501,7 @@ def run_product_flow(
                         pass
         except Exception:
             pass  # prune never fails the route; keep shaped copper
+    _mark("stub_prune")
     # THT-terminal-to-center (ADR-0028): drive through-hole feeds that
     # relief (or any shaper) left at the pad boundary into the pad center,
     # so a plated barrel reads as landed. Runs last, after the stub prune
@@ -2511,6 +2538,7 @@ def run_product_flow(
                         pass
         except Exception:
             pass  # terminal attach never fails the route; keep shaped copper
+    _mark("tht_attach")
     # Close graze-level dangling endpoints (terminal): feed SMD/via grazes
     # into their pad/via copper and bridge same-net joint voids on the final
     # copper. Runs after the THT attach (those feeds are already in) and
@@ -2548,6 +2576,7 @@ def run_product_flow(
                         pass
         except Exception:
             pass  # graze close never fails the route; keep shaped copper
+    _mark("graze")
     # Straightaway merge (ADR-0031, terminal): collapse grid-quantized
     # straight runs into long chords on the FINAL copper, after every
     # shaping stage, so nothing downstream re-splits them. Audit-gated per
@@ -2587,6 +2616,7 @@ def run_product_flow(
                         pass
         except Exception:
             pass  # merge never fails the route; keep shaped copper
+    _mark("straight_merge")
     # Joint hygiene (ADR-0039, terminal): every same-net joint on the
     # shipped copper is a real graph node — rests split at their tip,
     # off-center THT landings driven to the pad center, sub-grid ends
@@ -2625,6 +2655,7 @@ def run_product_flow(
                         pass
         except Exception:
             pass  # joint hygiene never fails the route; keep shaped copper
+    _mark("joint_hygiene")
     # Post-merge pour refill + kicad-cli DRC on the final shipped tree.
     # The terminal merge re-emits copper, and the attach/graze terminal
     # stages append feeds, so pours go stale and the finish_routes DRC
@@ -2644,6 +2675,7 @@ def run_product_flow(
             _kw["drc_violations"] = _drc_result.filtered_total_issues()
             _kw["drc_result"] = _drc_result
         result = replace(result, **_kw)
+    _mark("refill_drc")
     # Final-copper sign-off: per-region connectivity + shorts over the
     # shipped tree (one shared helper, also used after shaping stages).
     # Split/shorted nets fail loudly; copper stays in the tree for review.
@@ -2708,4 +2740,7 @@ def run_product_flow(
                 pass
     except Exception:
         pass
+    _mark("signoff")
+    info["stage_times"] = _stage_times
+    info["stage_total_s"] = round(time.perf_counter() - _flow_t0, 3)
     return result, cost_grid, routing_grid, info

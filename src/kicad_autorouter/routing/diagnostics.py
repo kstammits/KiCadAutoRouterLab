@@ -113,6 +113,8 @@ def build_diagnostics(result: Any, info: dict, model: Any = None) -> dict:
         "winner_seed": getattr(result, "winner_seed", None),
         "cancelled": getattr(result, "cancelled", None),
         "timings": _json_safe(getattr(result, "timings", None) or {}),
+        "stage_times": _json_safe(info.get("stage_times") or {}),
+        "stage_total_s": info.get("stage_total_s"),
         "grid_rebuild": info.get("grid_rebuild"),
         "refine_adopted": info.get("refine_adopted"),
     }
