@@ -1,16 +1,16 @@
 # Karltron Autorouter
 
-> **Status:** Early stage — routes real boards (tube111, DCCF), DRC-*reported* but not DRC-clean. Expect to hand-finish in KiCad. Use at your own risk.
+> **Status:** Early stage — routes real boards (tube111, DCCF). Shipped copper is audit-gated (engine connectivity / short / clearance audits + kicad-cli DRC); the latest DCCF battery reports kicad-clean copper, full re-run pending. Expect to hand-finish in KiCad. Use at your own risk.
 > Part of the KiCad AutoRouter Lab project.
 
 Pure-Python autorouter for KiCad: drop a `.kicad_pcb` into the web UI or run headless, get routed tracks back. No `pcbnew` scripting, no C++ plugins.
 
-**Workflow: 1 Load → 2 Place (Step / Run + Accept) → 3 Route → 4 DRC + Download.**
+**Workflow: 1 Load → 2 Place (Step / Run + Accept) → 3 Route → 4 DRC + Download — or hit ▶ Pipeline (top bar) for the whole flow: placement chain → review gate → route → DRC.**
 
 | What it does | How you reach it |
 |--------------|------------------|
-| **Per-pad force placement** — connected pads attract, all pads repel; parts rotate and slide around locked anchors | Place tab → Step / Run / Accept; Regime presets (Scatter start, Placed-board polish, Tidy align); ghosts as keepout walls / attractors |
-| **Grid A* routing** — clearance-aware, per-net widths, power-rail overrides, GND pours passable-at-toll with auto-stitching | Route tab → Route (selection, else all unprotected) / Polish (always effort 3) / Select Unrouted / Refine Order; 2-layer / 4-layer mode switch |
+| **Per-pad force placement** — connected pads attract, all pads repel; parts rotate and slide around locked anchors | Place tab → Step / Run / Accept; Regime presets (Scatter / Legalize / Tidy); ghosts as keepout walls / attractors; ▶ Pipeline chains place → legalize → tidy behind one review gate |
+| **Grid A* routing** — clearance-aware, per-net widths, power-rail overrides, GND pours passable-at-toll with auto-stitching | Route tab → Route (selection, else all unprotected) / Polish (always effort 3) / Shove (scoped clearance relief, ×N passes) / Rip Selected / Refine Order / 🎲 Random re-route (×N queue) / Select Unrouted / GND Islands; 2-layer / 4-layer mode switch (top bar) |
 | **Power integrity (report only)** — inlet-anchored DC-resistance screening, mated-pair bridges | Route tab → Power integrity + Mated pairs sections |
 | **DRC gate** — `kicad-cli pcb drc` runs on writeback; nothing DRC-dirty is stamped silently | Top bar → Run DRC, then Download |
 | **Review & share** — motion playback, force vectors, context save/load, copy-link presets | Motion bar, Show proposal / forces toggles, Save/Load ctx, Copy link |
@@ -33,7 +33,7 @@ python -m venv .venv
 3. **Route** — Route tab → select nets → **Route** (empty selection routes all unprotected); **Polish** re-smooths at full effort without re-searching.
 4. **DRC** — tick **DRC**, **Run DRC**, then **Download** the board.
 
-Headless placement is available as a library call (`run_placement` in `src/kicad_autorouter/placement/`); the UI adds SVG view, motion playback, sliders.
+Headless is first-class: `scripts/place_board.py` and `scripts/route_board.py` drive the same engines as the UI (route_board writes a `<out>.diagnostics.json` sidecar by default); the UI adds SVG view, motion playback, sliders.
 
 Test boards: `tests/fixtures/tube111.kicad_pcb` (105 parts, 73 nets) and `tests/fixtures/DCCF.sved.kicad_pcb` (audio, split rails).
 
@@ -46,7 +46,7 @@ Test boards: `tests/fixtures/tube111.kicad_pcb` (105 parts, 73 nets) and `tests/
 | **Track / Power Width** | 0.15–0.25 / 0.4–0.8 mm; per-net override, then netclass, then power flag |
 | **Via Cost / Clearance** | 3–10 mm per via; 0.15–0.25 mm spacing |
 | **Grid Resolution** | 0.1 mm default (0.15–0.2 for scouting; finer than 0.1 rarely pays) |
-| **Smoothing Effort** | 0 = raw search path … 2 = full arcs (default), 3 = high-effort retry (route-time smoothing + auto-polish); finishing passes (shape reflow, via-jog cleanup, joint lift, dead-copper trim) run by default after auto-polish — 0 skips them too; the **Polish** button always runs at 3 on its scope (selection, else routed copper) and falls back to a scoped re-route when the board changed since routing |
+| **Smoothing Effort** | 0 = raw search path (no smoothing, no auto-polish) … 2 = full arcs (default), 3 = high-effort retry ladder (best gate-clean rung kept); the finishing tail (lift → relief → trim → stub prune → THT attach → graze close → straight merge, then refill + DRC + audit) runs by default under its own stage gates; the **Polish** button always runs at 3 on its scope (selection, else routed copper) and falls back to a scoped re-route when the board changed since routing |
 | **GND Stitching / Strip GND Blockers** | On (2-layer mode) — stitching repairs pour islands; strip evicts only GND copper, never signals |
 | **2-layer / 4-layer** | 2-layer collapses to genuine 2-layer on export; 4-layer taps inner planes with stub+vias (`fanout_vias_added`) |
 
@@ -56,13 +56,13 @@ Details live in the manual and glossary (links below), not here.
 
 ## Keyboard Shortcuts
 
-`A` select unlocked · `Shift+click` multi-select · `Alt+click` pin · wheel zoom · drag pan · `Fit` reset · `Escape` clear.
+`A` select unlocked · `Shift+click` multi-select · `Alt+click`/`P` pin · `U` unpin · wheel zoom · drag pan · `Fit` reset · `Esc` clear · `Space` step placement · `←`/`→` scrub motion frames (else nudge selection).
 
 ---
 
 ## Performance
 
-Indicative desktop wall-clock (±30%), measured locally.
+Indicative desktop wall-clock (±30%), measured locally — before the shaping-tail speedups; re-measurement pending, treat as upper bounds.
 
 | Task | Typical time (end-to-end, default flow) |
 |------|------------------------------------------|
@@ -71,7 +71,7 @@ Indicative desktop wall-clock (±30%), measured locally.
 | tube111 full board (route + finishing) | ~3½ min |
 | DCCF full board (route + finishing) | ~5½ min |
 
-Routing alone is ~1 s/net on healthy boards; the finishing passes (reflow → viajog → polish → lift → trim) make up the rest. Lift is joints-only and runs last so its smoothing ships.
+Routing alone is ~1 s/net on healthy boards; the finishing tail (polish → lift → relief → trim → stub prune → THT attach → graze close → straight merge, then refill + DRC + audit) makes up the rest.
 
 ---
 
@@ -82,8 +82,9 @@ Routing alone is ~1 s/net on healthy boards; the finishing passes (reflow → vi
 | [`ui/manual.html`](ui/manual.html) | **User:** Placement manual with live before/after examples (placement only; routing lives in the app Route tab) |
 | [`docs/autorouting_glossary.md`](docs/autorouting_glossary.md) | **User:** Pipeline stages, terminology, algorithm guidance |
 | [`docs/si_force_laws.md`](docs/si_force_laws.md) | **Dev reference:** Placement force laws and parameter defaults |
-| [`docs/tests.md`](docs/tests.md) | **Dev:** Suite map — what each test file pins, marker tiers, cull log |
-| [`docs/decisions/`](docs/decisions/) | **Dev:** Append-only architecture decision records |
+| [`docs/architecture.md`](docs/architecture.md) | **Dev:** Engine map — packages, pipeline stage order, module families, diagnostics |
+| [`docs/decisions/`](docs/decisions/) | **Dev:** Append-only architecture decision records (index in its README) |
+| [`docs/reports/`](docs/reports/) | **Dev:** Board reviews, knob explorations, DRC batteries |
 | [`docs/README.md`](docs/README.md) | **Dev:** Upstream references with fetch recipes |
 
 Regenerate the manual with `.venv/bin/python scripts/gen_manual.py` (`--check` asserts examples without writing).
@@ -92,7 +93,7 @@ Regenerate the manual with `.venv/bin/python scripts/gen_manual.py` (`--check` a
 
 ## Not yet
 
-Interactive push-and-shove, diff-pair / length tuning, true pour-aware routing (pours are tolerated obstacles). 2-layer first; 4-layer taps inner planes with stubs+vias.
+Diff-pair / length tuning, true pour-aware routing (pours remain tolerated obstacles). 2-layer first; 4-layer is primitive — inner planes tapped with stub+vias, no plane-aware routing.
 
 ## Requirements
 

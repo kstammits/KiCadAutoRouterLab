@@ -10,11 +10,11 @@ Open an ADR only when you change that area.
 | --- | --- |
 | `board_model/` | `.kicad_pcb` S-expressions → `BoardModel`; `Track`/`Arc`/`Via`/`Point`; net/pad queries; `copper.py` pad geometry (shared leaf) |
 | `placement/` | Force-spring simulation: `runner.run_placement`, `region` per-region sim, `force`, `contact` (wall law + pad copper), `depenetrate`, `align`, `legality`, `params` |
-| `routing/` | Grid A* routing pipeline (~50 modules; family map below) |
+| `routing/` | Grid A* routing pipeline (~60 modules; family map below) |
 | Top-level | `io.py` (tree I/O), `sexpr.py` (parse/serialize), `drc.py` + `validate.py` (kicad-cli checks), `svg_render.py`, `mass.py`, `ghost.py`, `strategy.py` (net order) |
 | `ui/` | Browser workflow: `server.py` dispatch over `server_state`/`server_jobs` + `handlers/`; `app-*.js` (shared globals) |
 | `scripts/` | CLI drivers: `route_board`, `place_board`, `seed_gallery`, `sweep_params`, `benchmark_*` |
-| `tests/` | 863 tests, tiered by markers (`behavioral structural unit …`) |
+| `tests/` | 935 tests, tiered by markers (`behavioral structural unit …`) |
 
 ## The pipeline — `routing/flow.py::run_product_flow`
 

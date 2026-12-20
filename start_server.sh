@@ -1,6 +1,7 @@
 #!/bin/bash
 # Start the KiCad AutoRouter workflow UI server
-cd /Users/karl/Workspace/KiCadAutoRouterLab
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+cd "$script_dir"
 PORT=${1:-8000}
 
 # Open the browser shortly after startup, in the background, then replace
