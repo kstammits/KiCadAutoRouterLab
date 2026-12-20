@@ -92,6 +92,23 @@ def main() -> int:
           f"failed={result.nets_failed} wire={result.total_wire_mm:.1f}mm "
           f"arcs={result.arcs_added} "
           f"polish={info.get('polish_changed')} ({wall:.1f}s)")
+    st = info.get("stage_times") or {}
+    if st:
+        print("stages: " + " ".join(
+            f"{k}={v:.2f}s" for k, v in st.items() if v >= 0.005))
+    core = getattr(result, "timings", None) or {}
+    core = {k: v for k, v in core.items() if k.endswith("_s")
+            and isinstance(v, (int, float))}
+    if core:
+        print("core:   " + " ".join(
+            f"{k}={v:.2f}s" for k, v in sorted(core.items())
+            if v >= 0.005))
+    ns = getattr(result, "net_stats", None) or {}
+    slow = sorted(ns.items(),
+                  key=lambda kv: -(kv[1].get("wall_s") or 0.0))[:5]
+    if slow:
+        print("slowest nets: " + ", ".join(
+            f"{n}={d.get('wall_s', 0.0):.1f}s" for n, d in slow))
     if result.failed_reasons:
         for net, reason in sorted(result.failed_reasons.items()):
             print(f"  FAILED {net}: {reason}")

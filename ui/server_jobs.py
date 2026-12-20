@@ -320,6 +320,8 @@ def _run_routing_job(job_id: str) -> None:
         pass
     payload = _routing_result_payload(result)
     payload["version"] = version
+    payload["stage_times"] = (info or {}).get("stage_times") or {}
+    payload["stage_total_s"] = (info or {}).get("stage_total_s")
     try:
         STATE.set_last_polishable(getattr(result, "net_routes", None) or {},
                                   getattr(result, "width_map", None) or {})
