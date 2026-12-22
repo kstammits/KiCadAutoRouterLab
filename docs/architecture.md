@@ -11,9 +11,9 @@ Open an ADR only when you change that area.
 | `board_model/` | `.kicad_pcb` S-expressions → `BoardModel`; `Track`/`Arc`/`Via`/`Point`; net/pad queries; `copper.py` pad geometry (shared leaf) |
 | `placement/` | Force-spring simulation: `runner.run_placement`, `region` per-region sim, `force`, `contact` (wall law + pad copper), `depenetrate`, `align`, `legality`, `params` |
 | `routing/` | Grid A* routing pipeline (~60 modules; family map below) |
-| Top-level | `io.py` (tree I/O), `sexpr.py` (parse/serialize), `drc.py` + `validate.py` (kicad-cli checks), `svg_render.py`, `mass.py`, `ghost.py`, `strategy.py` (net order) |
+| Top-level | `io.py` (tree I/O), `sexpr.py` (parse/serialize), `drc.py` + `validate.py` (kicad-cli checks), `svg_render.py`, `mass.py`, `ghost.py`, `strategy.py` (two-/four-layer mode presets) |
 | `ui/` | Browser workflow: `server.py` dispatch over `server_state`/`server_jobs` + `handlers/`; `app-*.js` (shared globals) |
-| `scripts/` | CLI drivers: `route_board`, `place_board`, `seed_gallery`, `sweep_params`, `benchmark_*` |
+| `scripts/` | CLI drivers: `route_board`, `place_board`, `seed_gallery`, `batch_seed_sweep`, `shove_gallery`, `sweep_params`, `benchmark_*` |
 | `tests/` | 944 tests, tiered by markers (`behavioral structural unit …`) |
 
 ## Control points — who enters the engine where
@@ -105,6 +105,7 @@ Two contracts that cross the whole tail:
 Net order comes from the caller (0012); the tree is the shipped truth (0001)
 and emitted copper is measured from `Track`/`Arc` objects, never in-memory
 fields (0016).
+
 ## The routing module families
 
 Dependency direction is one-way and pinned by `tests/test_layering.py`:
@@ -114,10 +115,12 @@ Dependency direction is one-way and pinned by `tests/test_layering.py`:
   downstream imports `flow`.
 - **Router** — `router.py` + `router_diag` / `router_neighbors` /
   `router_ripup` / `router_via` / `router_windows` (A* search internals).
-- **Shove family** — `shove.py` (facade) → `shove_propose` + `shove_measure`
-  (measurement leaves) and `shove_evict` + `shove_reconnect` (commit paths,
-  which re-route via `pipeline`). Measurement sits *below* commit; there are
-  no back edges.
+- **Shove family** — `shove.py` (facade) re-exports the commit paths:
+  `shove_evict` + `shove_reconnect`, which re-route via `pipeline` (and
+  reconnect builds on evict). `shove_propose` — move proposals for relief,
+  called by `flow.shove_relax_board` and `scripts/shove_gallery.py` — sits on
+  the `shove_measure` measurement leaf. Measurement never feeds the commit
+  paths; there are no back edges.
 - **Stages** — `stage_chunks` / `stage_grid` / `stage_config` / `stage_flight`
   / `stage_smooth`.
 - **Smoothing** — `smooth.py` / `smooth_core.py` / `smooth_pass.py` +
