@@ -23,10 +23,7 @@ from kicad_autorouter.drc import TMP_DIR, run_drc_on_tree
 from kicad_autorouter.io import rip_up_nets
 from kicad_autorouter.placement.chain import run_placement_chain
 from kicad_autorouter.routing.output import apply_routes_to_tree
-from kicad_autorouter.routing.pipeline import (
-    RoutingParams,
-    refine_routing,
-)
+from kicad_autorouter.routing.pipeline import RoutingParams
 from kicad_autorouter.routing.flow import (
     polish_board,
     run_product_flow,
@@ -217,21 +214,27 @@ def _run_routing_job(job_id: str) -> None:
         return
     try:
         if job.get("refine"):
-            result, cost_grid, routing_grid = refine_routing(
+            # Refine Order: order-space search, then the same shaping
+            # tail as a normal Route job (polish, lift, groom, relief,
+            # terminal stages, audits) — the winner ships shaped copper,
+            # and the polish writeback below stays valid for the rebase.
+            result, cost_grid, routing_grid, info = run_product_flow(
                 model=model,
+                tree=tree,
                 net_names=net_names,
-                protected_nets=protected_nets,
+                protected_nets=set(protected_nets),
+                params=route_params,
+                extra_power_nets=extra_power,
                 cost_grid=STATE.cost_grid,
                 routing_grid=STATE.routing_grid,
                 obstacle_cache=STATE.obstacle_cache,
-                params=route_params,
-                original_pcb_tree=tree,
-                extra_power_nets=extra_power,
+                refine=True,
+                polish=job.get("polish", True),
                 progress_cb=_on_progress,
-                should_cancel=_should_cancel,
+                polish_progress_cb=_on_polish_progress,
                 stage_cb=_on_stage,
+                should_cancel=_should_cancel,
             )
-            info = None
         else:
             # Normal Route runs the shared product flow: single trial, or
             # the full staged chain (refine relay, repair, GND/signal
@@ -378,8 +381,8 @@ def _run_routing_job(job_id: str) -> None:
                 pass
     if job.get("mode_warning"):
         payload["mode_warning"] = job["mode_warning"]
-    if info is not None and (job.get("recovery")
-                             or route_params.retry_stages):
+    if (info is not None and not job.get("refine")
+            and (job.get("recovery") or route_params.retry_stages)):
         trial = info.get("trial_result")
         payload["recovery"] = {
             "trial_routed": getattr(trial, "nets_routed", 0),

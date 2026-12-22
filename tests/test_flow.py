@@ -4,7 +4,8 @@ Contract: the server route jobs and the headless CLI run the same copper
 (``run_product_flow``); standalone re-polishing goes through
 :func:`polish_board` (UI Polish button, harnesses) — never a shaping
 stage directly. Gated-off polish leaves no payload key; refine winners
-pass the same finishing stack as single trials.
+pass the same finishing stack as single trials, and the refine job
+runs the full tail, so Refine ships shaped copper like Route does.
 """
 
 import pytest
@@ -28,6 +29,7 @@ from kicad_autorouter.routing.shove_measure import measure_spark
 from kicad_autorouter.routing.verify import net_copper_islands, net_shorts
 
 from ._shove_boards import (
+    corner_board as _corner_board,
     easy_board as _easy_board,
     shove_params as _params,
     tree_for as _tree_for,
@@ -167,6 +169,56 @@ class TestRunProductFlow:
             original_pcb_tree=tree)
         assert result.nets_routed == 1
         assert len(calls) == 1  # winner staged exactly once
+
+
+def _net_segs(model, net):
+    """Sorted ((start, end), ...) float pairs of one net's tracks."""
+    return sorted(
+        ((t.start.x_mm, t.start.y_mm), (t.end.x_mm, t.end.y_mm))
+        for t in model.tracks if str(t.net_name) == net)
+
+
+def test_refine_job_ships_shaped_copper():
+    """The Refine action ships shaped copper, never the raw winner.
+
+    The refine job replaces only the routing phase of the product
+    flow: the winner passes the same shaping tail (polish and every
+    stage downstream) as a normal route, and the writeback union
+    carries it through the server rebase. The direct ``refine_routing``
+    winner is visibly less shaped (unmerged corner path), so the
+    difference between the two proves the tail ran — the GUI sees
+    fully shaped copper after Refine, exactly like after Route.
+    """
+    from kicad_autorouter.routing.pipeline import refine_routing
+
+    model, tree = _corner_board()
+    params = _params(refine_seeds=2)
+    result, _, _, info = run_product_flow(
+        model, tree, ["S"], set(), params, refine=True)
+    assert result.nets_routed == 1
+    assert result.winner_seed != -1
+    assert info["refine_adopted"] is True
+
+    # The tail ran: polish adopted, and a writeback exists to rebase.
+    assert info["polish_changed"]
+    wb = info["polish_writeback"]
+    assert wb is not None
+
+    # The rebase ships clean copper.
+    rebased = apply_routes_to_tree(
+        rip_up_nets(result.pcb_tree, set(wb.changed), set()),
+        wb.tracks, wb.vias, wb.arcs)
+    shipped = board_model(rebased)
+    assert measure_spark(shipped, "S",
+                         clearance_mm=0.21)["n_pressured"] == 0
+    assert net_shorts(shipped, "S") == []
+    assert len(net_copper_islands(shipped, "S")) == 1
+
+    # And it is not the raw winner's copper: the tail shaped it.
+    raw, _, _ = refine_routing(
+        model, ["S"], set(), params=params, original_pcb_tree=tree)
+    assert (_net_segs(shipped, "S")
+            != _net_segs(board_model(raw.pcb_tree), "S"))
 
 
 @pytest.mark.unit

@@ -43,7 +43,7 @@ from .output import Via as _OutVia
 from .output import apply_routes_to_tree, routes_to_tracks_vias
 from .output import cut_arcs_at_tip_contacts, split_tracks_at_contacts
 from .params import RoutingParams
-from .pipeline import RoutingResult, route_nets
+from .pipeline import RoutingResult, refine_routing, route_nets
 from .polish import polish_routes
 from .retry import route_with_retry
 from .stage_grid import _resolve_grid_layers, _tht_sites_by_net
@@ -2100,6 +2100,7 @@ def run_product_flow(
     routing_grid: Optional[RoutingGrid] = None,
     obstacle_cache=None,
     use_recovery: Optional[bool] = None,  # None -> params.retry_stages
+    refine: bool = False,  # Refine action: order-space search phase
     polish: bool = True,  # caller opt-out (route stands, polish skipped)
     polish_effort: Optional[float] = None,  # None -> params.smooth_effort
     progress_cb=None,  # fn(net, done, total, expansions) — best-effort
@@ -2116,6 +2117,13 @@ def run_product_flow(
     casualty repair, GND/signal shove, each adopt-or-rollback), and grids
     are rebuilt over the final copper. With recovery off, the single
     pass runs on the caller's grids (incremental reuse preserved).
+
+    ``refine=True`` replaces the routing phase with the order-space
+    refine search (the Refine action): trials compare pre-lift copper
+    and the winner passes the same finishing stack as a single trial,
+    then the same shaping tail as every routed board — the winner never
+    ships raw copper. The recovery chain does not apply (refine
+    subsumes it; its relay already re-routes failed nets).
 
     Auto-polish (opt out with ``polish=False`` or ``smooth_effort=0``)
     re-smooths just-routed nets in-thread and splices winners back;
@@ -2151,7 +2159,35 @@ def run_product_flow(
 
     recovery = params.retry_stages if use_recovery is None else bool(use_recovery)
     protected = set(protected_nets or ())
-    if recovery:
+    if refine:
+        # Refine action: order-space search over the ripped nets. Trials
+        # compare pre-lift copper; the winner takes the same finishing
+        # stack as a single trial and then this flow's shaping tail, so
+        # the shipped copper is shaped exactly like a normal route's.
+        result, cost_grid, routing_grid = refine_routing(
+            model=model,
+            net_names=list(net_names),
+            protected_nets=protected,
+            cost_grid=cost_grid,
+            routing_grid=routing_grid,
+            obstacle_cache=obstacle_cache,
+            params=params,
+            original_pcb_tree=tree,
+            extra_power_nets=tuple(extra_power_nets),
+            progress_cb=progress_cb,
+            should_cancel=should_cancel,
+            stage_cb=stage_cb,
+        )
+        info = {
+            "trial_result": result,
+            "refine_result": result,
+            "refine_adopted": result.winner_seed != -1,
+            "repair_reports": {},
+            "shove_reports": {},
+            "signal_shove_reports": {},
+            "grid_rebuild": "refine grids",
+        }
+    elif recovery:
         # Recovery builds its own grids per trial and discards them;
         # rebuild one grid over the adopted copper for polish/debug/next.
         result, info = route_with_retry(

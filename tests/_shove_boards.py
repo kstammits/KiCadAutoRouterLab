@@ -2,8 +2,9 @@
 
 One GND-wall board spelling (``wall_board``), the no-GND retry variant
 (``retry_wall_board``), the rail variant (``rail_board``), the trivially
-routable board (``easy_board``), plus the minimal-tree stitching
-(``tree_for``) and the no-DRC/no-strip params shim (``shove_params``).
+routable board (``easy_board``), the corner-smoothing board
+(``corner_board``), plus the minimal-tree stitching (``tree_for``) and
+the no-DRC/no-strip params shim (``shove_params``).
 
 Shared by ``test_shove.py``, ``test_signal_shove.py``, ``test_retry.py``.
 """
@@ -86,6 +87,22 @@ def easy_board():
     """Trivially routable two-part board (no-retry contract)."""
     fa = make_fp("A", "uuid-a", 3.0, 6.0, ("S",), hw=0.25, hh=0.25)
     fb = make_fp("B", "uuid-b", 17.0, 6.0, ("S",), hw=0.25, hh=0.25)
+    model = _board(fps=[fa, fb], edge=25.0)
+    model = replace(model, nets={
+        "S": (NetConnection("A", "1"), NetConnection("B", "1")),
+    })
+    return model, tree_for(model, [(fa, "Test:R_0805"), (fb, "Test:R_0805")])
+
+
+def corner_board():
+    """Signal pads at different x AND y: the grid path has corners.
+
+    The groom tail adopts the smoothed copper on this board, so it is
+    the fixture for writeback-fold contracts (a polish writeback always
+    exists to rebase).
+    """
+    fa = make_fp("A", "uuid-a", 3.0, 6.0, ("S",), hw=0.25, hh=0.25)
+    fb = make_fp("B", "uuid-b", 17.0, 16.0, ("S",), hw=0.25, hh=0.25)
     model = _board(fps=[fa, fb], edge=25.0)
     model = replace(model, nets={
         "S": (NetConnection("A", "1"), NetConnection("B", "1")),
