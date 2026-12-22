@@ -2702,8 +2702,10 @@ def run_product_flow(
         result = replace(result, **_kw)
     _mark("refill_drc")
     # Final-copper sign-off: per-region connectivity + shorts over the
-    # shipped tree (one shared helper, also used after shaping stages).
-    # Split/shorted nets fail loudly; copper stays in the tree for review.
+    # shipped tree (one shared helper, also used after shaping stages),
+    # then enforcement — a failed net's copper never ships. The attempt
+    # stays on record through failed_reasons / info["stripped_nets"] /
+    # the routed stage snapshot, never through invalid copper.
     info["connectivity_splits"] = {}
     info["copper_shorts"] = {}
     info["copper_edge"] = {}
@@ -2716,53 +2718,18 @@ def run_product_flow(
         except Exception:
             _snaps = {}
         if result is not None and getattr(result, "pcb_tree", None) is not None:
-            # The polish writeback already includes the finishing trim,
-            # so this snapshot is the final shipped copper.
+            # The polish writeback already includes the finishing trim;
+            # sign-off strip refreshes this snapshot to the tree that
+            # actually ships (see signoff_strip_failed).
             _snaps["polished"] = result.pcb_tree
         info["stage_trees"] = _snaps
     try:
         if (result is not None and getattr(result, "pcb_tree", None)
                 is not None and getattr(result, "net_routes", None)):
-            from .verify import audit_routed_tree
+            from .verify import audit_routed_tree, signoff_strip_failed
             _audit = audit_routed_tree(result.pcb_tree,
                                        result.net_routes)
-            info["connectivity_splits"] = dict(
-                _audit.get("connectivity_splits", {}))
-            info["copper_shorts"] = dict(_audit.get("copper_shorts", {}))
-            info["copper_edge"] = dict(_audit.get("copper_edge", {}))
-            info["copper_dangling"] = dict(_audit.get("copper_dangling", {}))
-            # KiCad's own edge rule, surfaced next to the geometric
-            # audit (reported, not failed: the rule value lives in
-            # board setup, and pre-existing copper may trip it).
-            info["drc_edge_violations"] = []
-            try:
-                _drc = getattr(result, "drc_result", None)
-                _edge = (getattr(_drc, "edge_clearance_violations", None)
-                         if _drc is not None else None)
-                if callable(_edge):
-                    info["drc_edge_violations"] = list(_edge())
-            except Exception:
-                pass
-            try:
-                reasons = dict(
-                    getattr(result, "failed_reasons", None) or {})
-                reasons.update(_audit.get("failed_reasons", {}))
-                bad = set(_audit.get("connectivity_splits", {})) | set(
-                    _audit.get("copper_shorts", {})) | set(
-                    _audit.get("copper_edge", {}))
-                if bad:
-                    result = replace(
-                        result,
-                        nets_routed=max(
-                            0, int(getattr(result, "nets_routed", 0)
-                                   or 0) - len(bad)),
-                        nets_failed=int(getattr(result, "nets_failed", 0)
-                                        or 0) + len(bad),
-                        failed_reasons=reasons)
-                elif reasons != getattr(result, "failed_reasons", None):
-                    result = replace(result, failed_reasons=reasons)
-            except Exception:
-                pass
+            result = signoff_strip_failed(result, info, _audit)
     except Exception:
         pass
     _mark("signoff")

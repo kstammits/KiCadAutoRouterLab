@@ -34,6 +34,7 @@ from kicad_autorouter.routing.verify import (  # noqa: E402
     _net_dangling_ends,
     audit_routed_tree,
     net_copper_islands,
+    signoff_strip_failed,
 )
 from kicad_autorouter.sexpr import parse  # noqa: E402
 
@@ -681,3 +682,98 @@ def test_snap_without_dangling_reduction_is_rejected(monkeypatch):
     m2 = board_model(out)
     ends = _endpoints(m2)
     assert (137.3, 92.6) in ends  # the free tip was not moved
+
+
+def _signoff_strip_tree():
+    """GOOD (pad-track-pad, clean) plus BAD and SPLICE (stub + via each).
+
+    BAD/SPLICE carry the copper the strip must remove; GOOD's endpoints
+    land on pads so the post-strip re-audit is clean by construction.
+    """
+    lines = [
+        "(kicad_pcb",
+        '  (version 20240101) (generator "test")',
+        '  (net 0 "")',
+        '  (net 1 "GOOD")',
+        '  (net 2 "BAD")',
+        '  (net 3 "SPLICE")',
+        '  (footprint "test:fp1" (layer "F.Cu") (at 0 0 0)',
+        '    (pad "1" smd rect (at 0 0 0) (size 0.5 0.5)'
+        ' (layers "F.Cu") (net "GOOD"))',
+        '    (pad "2" smd rect (at 2 0 0) (size 0.5 0.5)'
+        ' (layers "F.Cu") (net "GOOD")))',
+        '  (footprint "test:fp2" (layer "F.Cu") (at 0 0 0)',
+        '    (pad "1" smd rect (at 0 5 0) (size 0.5 0.5)'
+        ' (layers "F.Cu") (net "BAD")))',
+        '  (footprint "test:fp3" (layer "F.Cu") (at 0 0 0)',
+        '    (pad "1" smd rect (at 0 10 0) (size 0.5 0.5)'
+        ' (layers "F.Cu") (net "SPLICE")))',
+        '  (segment (start 0 0) (end 2 0) (width 0.25)'
+        ' (layer "F.Cu") (net "GOOD"))',
+        '  (segment (start 0 5) (end 1 5) (width 0.25)'
+        ' (layer "F.Cu") (net "BAD"))',
+        '  (segment (start 0 10) (end 1 10) (width 0.25)'
+        ' (layer "F.Cu") (net "SPLICE"))',
+        '  (via (at 1 5) (size 0.8) (drill 0.4)'
+        ' (layers "F.Cu" "B.Cu") (net "BAD"))',
+        '  (via (at 1 10) (size 0.8) (drill 0.4)'
+        ' (layers "F.Cu" "B.Cu") (net "SPLICE"))',
+        ")",
+    ]
+    return "\n".join(lines)
+
+
+def test_signoff_strips_failed_net_copper_before_ship():
+    """Sign-off enforcement: a failed net's copper never ships.
+
+    The 80-run jitter sweep (docs/reports/jitter-sweep-failure-inventory.md)
+    traced every via_dangling/track_dangling/clearance finding to
+    failed-net residue — tube111 s31 shipped 15 GND vias for a net that
+    had failed, and even a detected short (C1InCVLED) shipped. Sign-off
+    now rips every failed net's copper: both audit verdicts (short here)
+    and router verdicts whose residue the audit never flagged (SPLICE —
+    the GND splice pattern). Pours/zones and pads are untouched; the
+    stripped tree re-audits clean; the attempt is on record through
+    failed_reasons / stripped_nets / the routed snapshot only.
+    """
+    from kicad_autorouter.routing.result import RoutingResult
+
+    tree = parse(_signoff_strip_tree())
+    result = RoutingResult(
+        tracks_added=3, vias_added=2, nets_routed=2, nets_failed=1,
+        drc_clean=False, drc_violations=0,
+        pcb_tree=tree,
+        net_routes={"GOOD": object(), "BAD": object(),
+                    "SPLICE": object()},
+        failed_reasons={"SPLICE": "SPLICE piecemeal splice disconnected: "
+                                  "2 terminal(s) outside routed copper"},
+    )
+    info = {"stage_trees": {"routed": tree, "polished": tree}}
+    audit = {
+        "failed_reasons": {"BAD": "BAD copper touches GND on the final "
+                                  "board — routed net must not short"},
+        "connectivity_splits": {}, "copper_shorts": {}, "copper_edge": {},
+    }
+    out = signoff_strip_failed(result, info, audit)
+
+    shipped = board_model(out.pcb_tree)
+    # No copper of any failed net ships — audit-flagged (BAD) or
+    # router-failed residue (SPLICE), tracks, vias, all of it.
+    assert [t for t in shipped.tracks
+            if t.net_name in ("BAD", "SPLICE")] == []
+    assert [v for v in shipped.vias if v.net_name in ("BAD", "SPLICE")] == []
+    # The healthy net's copper ships intact; pads are never copper.
+    assert len([t for t in shipped.tracks if t.net_name == "GOOD"]) == 1
+    assert len(shipped.footprints) == 3
+    # No in-memory route outlives its copper.
+    assert set(out.net_routes) == {"GOOD"}
+    # Counting: BAD loses routed credit; SPLICE was never credited.
+    assert out.nets_routed == 1 and out.nets_failed == 2
+    # The attempt is on record, not on the board.
+    assert set(info["stripped_nets"]) == {"BAD", "SPLICE"}
+    assert set(out.failed_reasons) == {"BAD", "SPLICE"}
+    assert info["post_strip_audit"]["failed_reasons"] == {}
+    # The review copy (routed snapshot) keeps the attempt; the polished
+    # snapshot is refreshed to the tree that actually ships.
+    assert info["stage_trees"]["routed"] is tree
+    assert info["stage_trees"]["polished"] is out.pcb_tree

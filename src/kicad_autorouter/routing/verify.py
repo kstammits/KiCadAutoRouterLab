@@ -2077,6 +2077,101 @@ def _audit_board_edge_overhang(model, nets) -> dict:
     return hits
 
 
+def signoff_strip_failed(result, info: dict, audit: dict):
+    """Terminal sign-off enforcement: never ship failed nets' copper.
+
+    The final-copper audit verdicts (:func:`audit_routed_tree`, passed in
+    as ``audit``) merge with the router's own failure list; every failed
+    net's copper is then ripped out of the shipped tree — segments, arcs,
+    vias; zones/pours are never touched, a ground pour is the real
+    connection, not residue — and dropped from ``net_routes`` so no
+    in-memory route outlives its copper. Stale pour fills are ripped in
+    the same pass: copper removed from under a fill leaves the cached
+    polygon reading as phantom violations in KiCad DRC.
+
+    The stripped tree is re-audited to prove clean (stripping only
+    removes copper, so a finding there is a machinery bug, not a board
+    one). The attempt stays on record through ``failed_reasons``,
+    ``info["stripped_nets"]``, and the ``routed`` stage snapshot — never
+    through invalid copper. Counting: a net the router credited as routed
+    that the audit then failed loses its credit (``nets_routed`` down,
+    ``nets_failed`` up); router-level failures were never credited.
+
+    Mutates ``info`` (findings, ``stripped_nets``, ``post_strip_audit``,
+    refreshed ``polished`` snapshot) and returns the updated result.
+    """
+    from dataclasses import replace
+
+    from ..io import rip_up_nets, rip_zone_fills
+
+    # Record the attempt's findings before enforcement rips them out.
+    info["connectivity_splits"] = dict(audit.get("connectivity_splits", {}))
+    info["copper_shorts"] = dict(audit.get("copper_shorts", {}))
+    info["copper_edge"] = dict(audit.get("copper_edge", {}))
+    info["copper_dangling"] = dict(audit.get("copper_dangling", {}))
+    info["egress_report"] = dict(getattr(result, "egress_report", None) or {})
+    info["drc_edge_violations"] = []
+    try:
+        _drc = getattr(result, "drc_result", None)
+        _edge = (getattr(_drc, "edge_clearance_violations", None)
+                 if _drc is not None else None)
+        if callable(_edge):
+            info["drc_edge_violations"] = list(_edge())
+    except Exception:
+        pass
+
+    router_failed = dict(getattr(result, "failed_reasons", None) or {})
+    reasons = dict(router_failed)
+    reasons.update(audit.get("failed_reasons", {}))
+
+    lost_credit = {n for n in (audit.get("failed_reasons") or {})
+                   if n not in router_failed}
+    nets_routed = max(0, int(getattr(result, "nets_routed", 0) or 0)
+                      - len(lost_credit))
+    nets_failed = (int(getattr(result, "nets_failed", 0) or 0)
+                   + len(lost_credit))
+
+    tree = rip_up_nets(getattr(result, "pcb_tree", None), set(reasons))
+    tree = rip_zone_fills(tree)
+    net_routes = {n: r for n, r in (getattr(result, "net_routes", None)
+                                    or {}).items() if n not in reasons}
+
+    post = audit_routed_tree(tree, net_routes)
+    info["post_strip_audit"] = {
+        "connectivity_splits": dict(post.get("connectivity_splits", {})),
+        "copper_shorts": dict(post.get("copper_shorts", {})),
+        "copper_edge": dict(post.get("copper_edge", {})),
+        "copper_dangling": dict(post.get("copper_dangling", {})),
+        "failed_reasons": dict(post.get("failed_reasons", {})),
+    }
+    info["stripped_nets"] = {n: reasons[n] for n in sorted(reasons)}
+
+    # The polished snapshot must be the tree that actually ships.
+    snaps = info.get("stage_trees")
+    if isinstance(snaps, dict) and "polished" in snaps:
+        snaps["polished"] = tree
+
+    out = replace(result, pcb_tree=tree, net_routes=net_routes,
+                  nets_routed=nets_routed, nets_failed=nets_failed,
+                  failed_reasons=reasons)
+    # Carry non-field stage reports (reflow_report et al.) across the
+    # replace — dataclasses.replace drops dynamically-attached attributes
+    # and downstream readers (sweep, harnesses) expect them after
+    # sign-off. Same pattern as the polish writeback in flow.py.
+    try:
+        from dataclasses import fields
+        _fields = {f.name for f in fields(result)}
+        for _k, _v in vars(result).items():
+            if _k not in _fields:
+                try:
+                    setattr(out, _k, _v)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return out
+
+
 def commit_shaped_copper(incoming_tree, stored, new_results, changed,
                          emit_common, routing_grid,
                          protected=(), max_passes: int = 5) -> tuple:
