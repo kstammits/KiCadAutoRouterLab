@@ -13,8 +13,15 @@ deficit that every cell-grid gate let through.
 """
 import pytest
 
-from kicad_autorouter.board_model import board_model
+from dataclasses import replace
+
+from kicad_autorouter.board_model import NetConnection, board_model
+from kicad_autorouter.io import rip_up_nets
 from kicad_autorouter.routing.clearance_refit import run_terminal_clearance
+from kicad_autorouter.routing.flow import (
+    apply_routes_to_tree,
+    run_product_flow,
+)
 from kicad_autorouter.routing.params import RoutingParams
 from kicad_autorouter.routing.shove_measure import measure_spark
 from kicad_autorouter.routing.verify import (
@@ -23,6 +30,10 @@ from kicad_autorouter.routing.verify import (
     net_shorts,
 )
 from kicad_autorouter.sexpr import parse, to_sexpr
+
+from ._shove_boards import shove_params, tree_for
+from .helpers import make_fp
+from .test_pour import _board as _model_board, _track
 
 RULE = 0.21          # RoutingParams().clearance_mm
 
@@ -309,6 +320,82 @@ def test_clean_board_untouched():
     assert report["scanned"] == 1 and report["pressured"] == []
 
 
+@pytest.mark.structural
+def test_escalation_ladder_tries_every_rung_and_reports_them():
+    """A structural dead-end runs the whole ladder, then flags with the rungs tried.
+
+    A pad-to-pad violator cannot move rigidly under any buffer: every
+    rung flags identically, the copper ships untouched, and the report
+    records each rung's outcome (ADR 0048 keep+report).
+    """
+    tree = _board(
+        segments=[((0, 0), (3, 0), "A")],
+        footprints=[
+            ("U1", 0, 0, [("1", "A", 0, 0, 0.5), ("2", "A", 3, 0, 0.5)]),
+            ("U2", 1.5, 0.45, [("1", "B", 0, 0, 0.5)]),
+        ])
+    before = to_sexpr(tree)
+    new_tree, changed, failed, report = _run(tree)
+    assert changed == [] and failed == ["A"]
+    assert to_sexpr(new_tree) == before
+    d = report["nets"]["A"]
+    assert "both ends" in d.get("reason", "")
+    assert len(d["tried"]) == 3
+    assert all("both ends" in t for t in d["tried"])
+    assert d["tried"][0].startswith("1x:")
+    assert d["tried"][-1].startswith("0.5x:")
+
+
+@pytest.mark.behavioral
+def test_gentler_rung_adopts_when_the_classic_buffer_overshoots():
+    """A hair's deficit where the classic nudge overshoots into a neighbour.
+
+    The violator sits 0.01 mm under the rule against pad B (margin
+    0.20); pad C waits 0.23 mm below the line. The classic rung moves
+    the track far enough to clear B but presses into C — re-scan still
+    pressured — and 0.75x still overshoots by a hair. The gentlest
+    rung (deficit + 0.01) clears B with less travel and stays clear of
+    C: the ladder adopts, and the shipped copper passes every sign-off
+    predicate (ADR 0048).
+    """
+    tree = _board(
+        segments=[((0, 0), (2, 0), "A"), ((2, 0), (4, 0), "A")],
+        footprints=[
+            ("U1", 0, 0, [("1", "A", 0, 0, 0.5), ("2", "A", 4, 0, 0.5)]),
+            ("U2", 2, 0.575, [("1", "B", 0, 0, 0.5)]),
+            ("U3", 2.5, -0.605, [("1", "B", 0, 0, 0.5)]),
+        ])
+    rep0 = measure_spark(board_model(tree), "A", clearance_mm=RULE)
+    assert rep0["n_pressured"] > 0
+    assert rep0["min_margin_mm"] == pytest.approx(0.20, abs=1e-6)
+
+    new_tree, changed, failed, report = _run(tree)
+    assert changed == ["A"] and failed == []
+    d = report["nets"]["A"]
+    assert d["status"] == "adopted"
+    assert d["margin_mult"] == pytest.approx(0.5)
+    assert d["tried"][:2] == ["1x: re-scan still pressured",
+                              "0.75x: re-scan still pressured"]
+    assert d["tried"][2].startswith("0.5x:")
+
+    segs = _segs_of(new_tree, "A")
+    assert len(segs) == 2
+    # welds hold; the shared junction moved down by nudge/frac, at the
+    # 1 µm emission precision the output layer rounds to (output.py).
+    assert segs[0][0] == (0.0, 0.0)
+    assert segs[1][1] == (4.0, 0.0)
+    nudge = 0.01 + 0.02 * 0.5
+    assert segs[0][1] == pytest.approx(
+        (2.0, round(-nudge / 0.9, 3)), abs=1e-9)
+    assert segs[1][0] == pytest.approx(segs[0][1], abs=1e-9)
+
+    shipped = board_model(new_tree)
+    assert measure_spark(shipped, "A", clearance_mm=RULE)["n_pressured"] == 0
+    assert not net_shorts(shipped, "A")
+    assert len(net_copper_islands(shipped, "A")) == 1
+    assert not _net_dangling_ends(shipped, ["A"], {}).get("A")
+
+
 # ---------------------------------------------------------------------
 # Behavioral: shipped copper outcome
 # ---------------------------------------------------------------------
@@ -340,3 +427,84 @@ def test_engineered_violation_ships_audit_clean():
     assert not net_shorts(shipped, "A")
     assert len(net_copper_islands(shipped, "A")) == 1
     assert not _net_dangling_ends(shipped, ["A"], {}).get("A")
+
+
+def _fold_board():
+    """Product-flow board with a protected, pre-routed violator net.
+
+    V1's pre-routed copper passes a foreign pad at (12.5, 0.75) with a
+    0.125 mm margin (< RULE), so V reaches the terminal gate pressured
+    and the refit adopts a nudge. S is a routable corner net so polish
+    adopts copper and a writeback exists to rebase onto. T is the
+    foreign pad's net (single pad, never routed).
+    """
+    fa = make_fp("A", "uuid-a", 3.0, 6.0, ("S",), hw=0.25, hh=0.25)
+    fb = make_fp("B", "uuid-b", 17.0, 16.0, ("S",), hw=0.25, hh=0.25)
+    fv = make_fp("V1", "uuid-v", 12.5, 0.0, ("V", "V"),
+                 hw=0.25, hh=0.25, pad_dx=2.5)
+    fd = make_fp("D", "uuid-d", 12.5, 0.75, ("T",), hw=0.25, hh=0.25)
+    model = _model_board(
+        fps=[fa, fb, fv, fd],
+        tracks=[_track(10.0, 0.0, 12.5, 0.0, "V"),
+                _track(12.5, 0.0, 15.0, 0.0, "V")],
+        edge=25.0)
+    model = replace(model, nets={
+        "S": (NetConnection("A", "1"), NetConnection("B", "1")),
+        "V": (NetConnection("V1", "1"), NetConnection("V1", "2")),
+        "T": (NetConnection("D", "1"),),
+    })
+    tree = tree_for(model, [(fp, "Test:R_0805")
+                            for fp in (fa, fb, fv, fd)])
+    return model, tree
+
+
+@pytest.mark.behavioral
+def test_clearance_refit_survives_the_server_rebase():
+    """The refit fold carries the nudged net through the server rebase.
+
+    The route job splices ``polish_writeback`` copper onto its shared
+    tree under lock instead of trusting ``result.pcb_tree``. The refit
+    is tree-level (never in net_routes), so a writeback missing the
+    refit net would revert the nudge on the shared tree (ADR 0045).
+    The fold unions refit nets into the writeback scope; this runs the
+    full product flow on a protected, pre-routed violator and asserts
+    the rebase ships the adopted, audit-clean copper — not the
+    pressured pre-refit tracks.
+    """
+    model, tree = _fold_board()
+    # Sanity: the violator starts pressured (the gate has work to do).
+    assert measure_spark(board_model(tree), "V",
+                         clearance_mm=RULE)["n_pressured"] > 0
+
+    result, _, _, info = run_product_flow(
+        model, tree, ["S", "V"], {"V"}, shove_params())
+    assert result.nets_routed == 2 and result.nets_failed == 0
+
+    # The terminal gate fired on the protected net and adopted.
+    assert info["clearance_report"]["nets"]["V"]["status"] == "adopted"
+    assert info["clearance_clean"] is True
+
+    # The fold unions the refit net into the writeback scope.
+    wb = info["polish_writeback"]
+    assert wb is not None
+    assert "V" in info["polish_changed"]
+    assert "V" in wb.changed
+
+    # The server rebase reproduces the final copper for both nets.
+    rebased = apply_routes_to_tree(
+        rip_up_nets(result.pcb_tree, set(wb.changed), set()),
+        wb.tracks, wb.vias, wb.arcs)
+    assert _segs_of(rebased, "V") == _segs_of(result.pcb_tree, "V")
+    assert _segs_of(rebased, "S") == _segs_of(result.pcb_tree, "S")
+
+    # What ships is clean copper: the pre-refit tracks were pressured,
+    # so a reverted rebase would pressure again.
+    shipped = board_model(rebased)
+    assert measure_spark(shipped, "V",
+                         clearance_mm=RULE)["n_pressured"] == 0
+    assert not net_shorts(shipped, "V")
+    assert len(net_copper_islands(shipped, "V")) == 1
+    assert not _net_dangling_ends(shipped, ["V"], {}).get("V")
+    # The flow's own sign-off audits are empty.
+    assert info["connectivity_splits"] == {}
+    assert info["copper_shorts"] == {}

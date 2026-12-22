@@ -1,4 +1,4 @@
-"""Terminal clearance audit + lateral refit (ADR 0045).
+"""Terminal clearance audit + lateral refit (ADR 0045/0048).
 
 Every upstream clearance gate is cell-grid based (0.1 mm), so a
 sub-cell encroachment into foreign-pad clearance — below the cell
@@ -20,7 +20,10 @@ terminal true-geometry gate over the final copper:
    terminal audit's dangling check fails it. Arcs translate rigidly
    when they are the violator; a standing arc partner is extended by
    end replacement (midpoint untouched). An arc at a terminal weld is
-   not refit — it flags.
+   not refit — it flags. The refit is an **escalation ladder** (ADR
+   0048): further rungs retry the same rebuild from the original
+   geometry with a wider / gentler clearance buffer, and the first
+   rung that passes the adoption gate wins.
 3. The refitted net is **adopted only when clean**: the re-scan shows no
    pressured sample left (the nudge must not encroach on the other side),
    the shared connectivity predicates pass (single island, no shorts),
@@ -43,6 +46,20 @@ from .shove_measure import measure_spark, order_by_pressure
 from .verify import _net_dangling_ends, net_copper_islands, net_shorts
 
 _REFIT_MARGIN_MM = 0.02     # clearance buffer above the rule after the nudge
+# Nudge-buffer multipliers the escalation ladder tries, in order (ADR
+# 0048): the classic buffer, then progressively gentler ones (hair's
+# deficits where the classic buffer's travel overshoots into a
+# neighbour). The violator clears by margin × mult on every rung; what
+# varies is the collateral travel. Every rung rebuilds from the
+# original geometry and faces the identical adoption gate; the first
+# clean candidate wins. The report's per-net ``tried`` list records
+# the winning rung, so the sweep can be pruned against measured
+# adoption data.
+# Pruned 2026-12-20 on the 57-net corpus measurement: every adoption
+# (18) won on 0.75x/0.5x; the wider rungs (1.5x, 2.0x) won zero and
+# failed identically to 1x everywhere. Re-add a wider rung only with
+# board evidence of the snap-residual class it was meant for.
+_ESCALATION_STEPS = (1.0, 0.75, 0.5)
 _MAX_PIVOT_MM = 0.5         # free-end displacement cap for a pivot refit
 _MIN_PIVOT_FRACTION = 0.2   # violator this close to the weld: unreliable pivot
 _WELD_EPS_MM = 0.01         # terminal-landing / junction-sharing tolerance
@@ -262,7 +279,40 @@ def _junction_neighbours(pieces: List[_Piece], pt: Tuple[float, float],
 
 
 def refit_net(tree, model, net: str, rep: dict, params) -> Tuple[Optional[object], str, dict]:
-    """Lateral refit of one pressured net (ADR 0045).
+    """Escalation ladder over one pressured net (ADR 0045/0048).
+
+    Rung 1 is the classic lateral refit; rungs 2-3 rebuild the same
+    candidate from the original geometry with a wider / gentler
+    clearance buffer and face the identical adoption gate. The first
+    clean candidate wins; when every rung reverts, the pre-refit copper
+    stands, the net is flagged (keep+report), and ``detail['tried']``
+    records what each rung did. Returns ``(candidate_tree | None,
+    status, detail)`` with status ``adopted`` / ``reverted`` / ``clean``.
+    """
+    last: Optional[dict] = None
+    tried: List[str] = []
+    for mult in _ESCALATION_STEPS:
+        cand, status, d = _refit_attempt(tree, model, net, rep, params,
+                                         margin_mult=mult)
+        d = dict(d or {})
+        d["margin_mult"] = mult
+        tried.append("%gx: %s" % (mult, d.get("reason") or d.get("status")
+                                  or "?"))
+        if status == "adopted":
+            d["tried"] = tried
+            return cand, status, d
+        if status == "clean":
+            return None, status, d
+        last = d
+    if last is None:  # defensive: the ladder constant is never empty
+        last = {"reason": "no escalation steps"}
+    last["tried"] = tried
+    return None, "reverted", last
+
+
+def _refit_attempt(tree, model, net: str, rep: dict, params, *,
+                   margin_mult: float) -> Tuple[Optional[object], str, dict]:
+    """One lateral refit rung (ADR 0045): buffer = deficit + margin × mult.
 
     Returns ``(candidate_tree | None, status, detail)`` where status is
     ``adopted`` (candidate tree replaces the net's copper), ``reverted``
@@ -303,7 +353,7 @@ def refit_net(tree, model, net: str, rep: dict, params) -> Tuple[Optional[object
         if direction is None:
             flags.append(f"piece {i}: ambiguous push direction")
             continue
-        nudge = deficit + _REFIT_MARGIN_MM
+        nudge = deficit + _REFIT_MARGIN_MM * margin_mult
         if p.kind == "arc":
             s_end, m_end, e_end = p.geom
             if _lands_on_fixed(model, net, s_end) or _lands_on_fixed(model, net, e_end):

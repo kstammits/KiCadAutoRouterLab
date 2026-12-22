@@ -2677,6 +2677,31 @@ def run_product_flow(
             if _clr_nets:
                 result = replace(result, pcb_tree=_ctree)
                 _file_stage_tree(result, "clearance_refit")
+                # The refit nudges are tree-level (never in net_routes),
+                # so a shared-state caller (the server rebase) would
+                # revert them: fold the nudged nets into the writeback
+                # converted from the final tree — same contract as every
+                # other terminal stage. Only when polish built a
+                # writeback to rebase.
+                if info.get("polish_writeback") is not None:
+                    try:
+                        _clr_union = sorted(
+                            set(info.get("polish_changed") or [])
+                            | set(_clr_nets))
+                        _ct2, _cv2, _ca2 = model_copper_for_nets(
+                            board_model(result.pcb_tree), _clr_union)
+                        _prev_rep6 = info.get("polish_report")
+                        info["polish_changed"] = _clr_union
+                        info["polish_writeback"] = PolishWriteback(
+                            tree=result.pcb_tree, tracks=_ct2, vias=_cv2,
+                            arcs=_ca2,
+                            results=dict(
+                                getattr(result, "net_routes", None) or {}),
+                            report=(_prev_rep6
+                                    if isinstance(_prev_rep6, dict) else {}),
+                            changed=_clr_union, result=result)
+                    except Exception:
+                        pass
         except Exception:
             pass  # clearance refit never fails the route; keep shaped copper
     _mark("clearance_refit")
