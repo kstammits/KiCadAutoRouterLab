@@ -161,7 +161,8 @@ def _stamp_square_region(layer, r, c, radius, value, ro, co) -> None:
 
 
 @njit
-def _scanline_fill_nb(grid, er1, ec1, er2, ec2, r_min, r_max, W, value):
+def _scanline_fill_nb(grid, er1, ec1, er2, ec2, r_min, r_max, W, value,
+                      accumulate):
     """Scalar scanline fill (numba path).
 
     Same half-open edge rule as :func:`_fill_polygon_numpy`: an edge
@@ -169,7 +170,7 @@ def _scanline_fill_nb(grid, er1, ec1, er2, ec2, r_min, r_max, W, value):
     (horizontal edges never satisfy it, so no divide-by-zero); the
     intersection column is the exact scalar formula, crossings are
     insertion-sorted (few per row), and pairs fill with max semantics
-    and board clipping.
+    (or ``accumulate`` add semantics) and board clipping.
     """
     n = er1.shape[0]
     xs = np.empty(n, dtype=np.float64)
@@ -199,26 +200,31 @@ def _scanline_fill_nb(grid, er1, ec1, er2, ec2, r_min, r_max, W, value):
                 c1 = W - 1
             if c0 <= c1:
                 for c in range(c0, c1 + 1):
-                    if value > grid[r, c]:
+                    if accumulate:
+                        grid[r, c] += value
+                    elif value > grid[r, c]:
                         grid[r, c] = value
             j += 2
 
 
-def _fill_polygon(grid: np.ndarray, points: List[Tuple[int, int]], value: int):
+def _fill_polygon(grid: np.ndarray, points: List[Tuple[int, int]], value: int,
+                  accumulate: bool = False):
     """Fill polygon using scanline fill (numba kernel or numpy mirror).
 
     ``points`` are (row, col) cell coordinates (note: ``board_to_grid``
     returns (col, row), so callers must swap). Both paths implement the
     same rule and write bit-identical grids; see ``FILL_POLYGON_USE_NUMBA``.
+    ``accumulate=True`` adds ``value`` to the filled cells instead of
+    max-stamping (per-pad steep-halo stacking).
     """
     if FILL_POLYGON_USE_NUMBA:
-        _fill_polygon_numba(grid, points, value)
+        _fill_polygon_numba(grid, points, value, accumulate=accumulate)
     else:
-        _fill_polygon_numpy(grid, points, value)
+        _fill_polygon_numpy(grid, points, value, accumulate=accumulate)
 
 
 def _fill_polygon_numba(grid: np.ndarray, points: List[Tuple[int, int]],
-                        value: int):
+                        value: int, accumulate: bool = False):
     """Njit scanline fill: edge setup in numpy, rows in one kernel call."""
     if len(points) < 3:
         return
@@ -234,11 +240,12 @@ def _fill_polygon_numba(grid: np.ndarray, points: List[Tuple[int, int]],
     r_max = min(H - 1, int(np.max(er1)))
     if r_max < r_min:
         return
-    _scanline_fill_nb(grid, er1, ec1, er2, ec2, r_min, r_max, W, value)
+    _scanline_fill_nb(grid, er1, ec1, er2, ec2, r_min, r_max, W, value,
+                      accumulate)
 
 
 def _fill_polygon_numpy(grid: np.ndarray, points: List[Tuple[int, int]],
-                        value: int):
+                        value: int, accumulate: bool = False):
     """Fill polygon using scanline fill (numpy/Python mirror).
 
     ``points`` are (row, col) cell coordinates (note: ``board_to_grid``
@@ -277,6 +284,10 @@ def _fill_polygon_numpy(grid: np.ndarray, points: List[Tuple[int, int]],
             c_start = max(0, int(np.ceil(intersections[j])))
             c_end = min(W - 1, int(np.floor(intersections[j + 1])))
             if c_start <= c_end:
-                grid[r, c_start:c_end + 1] = np.maximum(grid[r, c_start:c_end + 1], value)
+                if accumulate:
+                    grid[r, c_start:c_end + 1] += value
+                else:
+                    grid[r, c_start:c_end + 1] = np.maximum(
+                        grid[r, c_start:c_end + 1], value)
 
 FILL_POLYGON_USE_NUMBA = True

@@ -164,7 +164,8 @@ def _pad_rect_corners_mm(pad: Pad, halo_mm: float) -> list:
 
 
 def _stamp_rect_zone(layer_grid: np.ndarray, grid, pad: Pad,
-                     halo_mm: float, value: int) -> None:
+                     halo_mm: float, value: int,
+                     accumulate: bool = False) -> None:
     """Max-stamp a rect-family pad's inflated rect (board-mm polygon fill)."""
     res = grid.resolution_mm
     ox, oy = grid.origin_mm
@@ -181,25 +182,29 @@ def _stamp_rect_zone(layer_grid: np.ndarray, grid, pad: Pad,
          math.floor(c) if c <= cc else math.ceil(c))
         for (r, c) in floats
     ]
-    _fill_polygon(layer_grid, points, value)
+    _fill_polygon(layer_grid, points, value, accumulate=accumulate)
 
 
 def _stamp_pad_zone(layer_grid: np.ndarray, grid, pad: Pad,
-                    halo_mm: float, value: int) -> None:
+                    halo_mm: float, value: int,
+                    accumulate: bool = False) -> None:
     """Max-stamp one halo tier of a pad, dispatching on shape family.
 
     Rect family inflates the copper rect as a polygon (bounding-box
     exact); everything else stamps a capsule around the copper spine
     (:func:`_pad_spine_mm`) with radius ``minor_half + halo``. ``halo_mm``
     is the margin beyond copper (0 for the hard core tier).
+    ``accumulate=True`` adds into the grid instead of max-stamping (see
+    :func:`_stamp_capsule_zone`).
     """
     shape = (getattr(pad, "shape", "") or "").lower()
     if shape in _RECT_PAD_FAMILY:
-        _stamp_rect_zone(layer_grid, grid, pad, halo_mm, value)
+        _stamp_rect_zone(layer_grid, grid, pad, halo_mm, value,
+                         accumulate=accumulate)
         return
     x1, y1, x2, y2, minor_half = _pad_spine_mm(pad)
     _stamp_capsule_zone(layer_grid, grid, x1, y1, x2, y2,
-                        minor_half + halo_mm, value)
+                        minor_half + halo_mm, value, accumulate=accumulate)
 
 
 def _stamp_capsule_zone(
@@ -211,6 +216,7 @@ def _stamp_capsule_zone(
     y2_mm: float,
     radius_mm: float,
     value: int,
+    accumulate: bool = False,
 ) -> None:
     """Max-stamp cells whose center lies within ``radius_mm`` of a segment.
 
@@ -218,6 +224,10 @@ def _stamp_capsule_zone(
     segment is the copper center-line (:func:`_pad_spine_mm`), the radius
     the minor half-extent plus halo. Degenerate (zero-length) segments
     stamp discs. Vectorized over the segment's cell bbox.
+
+    ``accumulate=True`` adds ``value`` to each hit cell instead of taking
+    the max — the per-pad steep-halo stacking that makes two overlapping
+    clearance bands sum to a corridor-blocking cost.
     """
     H, W = layer_grid.shape
     res = grid.resolution_mm
@@ -225,7 +235,10 @@ def _stamp_capsule_zone(
     if res <= 0:
         col, row = board_to_grid(grid, (x1_mm + x2_mm) / 2.0, (y1_mm + y2_mm) / 2.0)
         if 0 <= row < H and 0 <= col < W:
-            layer_grid[row, col] = max(layer_grid[row, col], value)
+            if accumulate:
+                layer_grid[row, col] += value
+            else:
+                layer_grid[row, col] = max(layer_grid[row, col], value)
         return
     if radius_mm < 0:
         return
@@ -249,7 +262,10 @@ def _stamp_capsule_zone(
     hit = dist2 <= radius_mm * radius_mm
     if np.any(hit):
         sub = layer_grid[r_lo:r_hi + 1, c_lo:c_hi + 1]
-        sub[hit] = np.maximum(sub[hit], value)
+        if accumulate:
+            sub[hit] += value
+        else:
+            sub[hit] = np.maximum(sub[hit], value)
 
 
 

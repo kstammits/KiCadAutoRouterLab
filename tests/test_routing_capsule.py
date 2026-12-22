@@ -212,6 +212,88 @@ class TestHaloTiers:
         assert FANOUT_HALO_STEEP < SECONDARY_BLOCKED
 
 
+def _corridor_model(gap: float, d: float = 1.7):
+    """Two foreign round pads (net B) whose copper edges are ``gap`` apart.
+
+    Returns ``(model, x0, pitch, y0)``; the corridor midpoint sits at
+    ``x0 + pitch/2``. Used by the stacking tests: a track of width W fits
+    legally only when ``gap >= W + 2*clearance``, which is exactly when the
+    two pads' steep bands (radius ``clearance + W/2``) fail to overlap.
+    """
+    pitch = d + gap
+    x0, y0 = 40.0, 40.0
+    fp1 = replace(make_fp("U1", "uuid-1", x0, y0, nets=("B",)),
+                  pads=(_pad(x0, y0, d, d, shape="circle", net="B"),))
+    fp2 = replace(make_fp("U2", "uuid-2", x0 + pitch, y0, nets=("B",)),
+                  pads=(_pad(x0 + pitch, y0, d, d, shape="circle", net="B"),))
+    model = BoardModel(
+        footprints=(fp1, fp2),
+        keepout_zones=(),
+        nets={"A": (NetConnection(ref="U1", pad_number="1"),),
+              "B": (NetConnection(ref="U1", pad_number="1"),
+                    NetConnection(ref="U2", pad_number="1"))},
+        by_ref={"U1": fp1, "U2": fp2},
+        edge_cuts=_rect_cuts(0, 0, 100, 100),
+        footprint_region={"uuid-1": 0, "uuid-2": 0},
+    )
+    return model, x0, pitch, y0
+
+
+class TestCorridorStacking:
+    """Per-pad steep-band stacking closes corridors a track cannot fit.
+
+    The router treats clearance as a soft toll, so a wide power rail used to
+    thread a pin corridor too narrow for it and emit a sub-clearance violation
+    (the tube111 J1/J8 +/-12V wedges). The steep band is radius
+    ``clearance + W/2`` per pad, so two bands overlap exactly when the gap is
+    below ``W + 2*clearance`` — the legal-minimum for width W. Stacked, the
+    overlap reaches ``2*FANOUT_HALO_STEEP`` and crosses SECONDARY_BLOCKED, so
+    A* routes around the corridor instead of squeezing. A narrower track whose
+    bands do not overlap at that gap still passes, and a lone pad's band is
+    untouched (isolated grazing stays the terminal audit's job).
+    """
+
+    GAP = 0.84  # J1/J8 header gap: a 0.5 rail needs 0.9, a 0.25 signal 0.65
+
+    @staticmethod
+    def _mid_cost(model, grid, x0, pitch, y0, track_half):
+        sec = build_fanout_cost(model, grid, "A", clearance_mm=0.2,
+                                track_half_mm=track_half)
+        c, r = board_to_grid(grid, x0 + pitch / 2.0, y0)
+        return int(sec[0, r, c])
+
+    def test_power_blocked_in_too_narrow_corridor(self):
+        model, x0, pitch, y0 = _corridor_model(self.GAP)
+        grid = create_grid_from_model(model, 0.1, 2.0)
+        # 0.5 mm rail (half 0.25): legal min 0.9 > 0.84 -> bands overlap.
+        assert self._mid_cost(model, grid, x0, pitch, y0, 0.25) >= SECONDARY_BLOCKED
+
+    def test_signal_passes_in_same_corridor(self):
+        model, x0, pitch, y0 = _corridor_model(self.GAP)
+        grid = create_grid_from_model(model, 0.1, 2.0)
+        # 0.25 mm signal (half 0.125): legal min 0.65 < 0.84 -> bands clear.
+        assert self._mid_cost(model, grid, x0, pitch, y0, 0.125) < SECONDARY_BLOCKED
+
+    def test_power_passes_in_wide_corridor(self):
+        model, x0, pitch, y0 = _corridor_model(1.0)
+        grid = create_grid_from_model(model, 0.1, 2.0)
+        # 1.0 mm gap >= 0.9 legal min -> the legal band is open and passable.
+        assert self._mid_cost(model, grid, x0, pitch, y0, 0.25) < SECONDARY_BLOCKED
+
+    def test_single_pad_steep_band_unchanged(self):
+        # An isolated pad's steep band stays at FANOUT_HALO_STEEP — no drift
+        # from the outer shoulder stacking, so single-pad grazing behaves
+        # exactly as before this gate.
+        model, x0, pitch, y0 = _corridor_model(5.0)  # pads far apart
+        grid = create_grid_from_model(model, 0.1, 2.0)
+        sec = build_fanout_cost(model, grid, "A", clearance_mm=0.2,
+                                track_half_mm=0.25)
+        # 0.40 mm out from pad A's copper edge (x0 - d/2): inside the steep
+        # band (0.32..0.45), outside the hard core, far from pad B.
+        c, r = board_to_grid(grid, x0 - 1.7 / 2.0 - 0.40, y0)
+        assert int(sec[0, r, c]) == FANOUT_HALO_STEEP
+
+
 @pytest.mark.dccf
 def test_dccf_vin_terminal_no_longer_sealed(dccf_model):
     """VIN terminal 2's own cell drops below the blocking threshold.

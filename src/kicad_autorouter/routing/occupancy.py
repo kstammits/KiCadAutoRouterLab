@@ -193,6 +193,16 @@ def build_fanout_cost(
     widens only the soft outer shoulder. Pads already joined to their
     pour get halved steering tolls. Geometry follows the copper: ovals
     stamp capsules, rects stamp polygons, rounds stamp discs.
+
+    The steep clearance band accumulates **per pad** instead of max-
+    stacking: where two pads' bands overlap — a corridor narrower than
+    ``track_width + 2*clearance`` for this net's width — the summed cost
+    reaches ``2*FANOUT_HALO_STEEP`` and crosses ``SECONDARY_BLOCKED``, so
+    A* routes around a corridor the track cannot legally fit rather than
+    paying the toll and squeezing through. A single pad's band stays at
+    ``FANOUT_HALO_STEEP`` (hard core and outer shoulder remain max-
+    stamped), so isolated grazing is unchanged and left to the terminal
+    clearance audit.
     """
     n_layers = len(grid.layers)
     H, W = grid.height_cells, grid.width_cells
@@ -200,6 +210,9 @@ def build_fanout_cost(
     res_mm = grid.resolution_mm
     if res_mm <= 0:
         return secondary
+    # Per-pad accumulation target for the steep clearance band (see the
+    # module docstring): max-combined onto ``secondary`` after the loop.
+    steep_accum = np.zeros((n_layers, H, W), dtype=np.int16)
 
     outer_extra = pad_halo_radius_cells(0.0, clearance_mm, 0.0, res_mm)
     if extra_margin_mm > 0:
@@ -216,11 +229,11 @@ def build_fanout_cost(
                 idx = grid.layer_to_idx.get(fp.layer)
                 layers = (idx,) if idx is not None else ()
             # Oriented pad stamps (capsules for ovals, inflated rects for
-            # the rect family, discs for round/unknown pads). Three tiers
-            # (max semantics, so stamp order is irrelevant): hard core on
-            # copper + track half-width + guard (copper touch impossible),
-            # steep-but-passable toll over the clearance + track-half
-            # margin, soft shoulder beyond that.
+            # the rect family, discs for round/unknown pads). Hard core on
+            # copper + track half-width + guard (copper touch impossible)
+            # and the soft shoulder are max-stamped; the steep clearance
+            # band accumulates per pad (see below) so overlapping bands in
+            # a too-narrow corridor sum past SECONDARY_BLOCKED.
             margin_mm = clearance_mm + track_half_mm
             outer_mm = margin_mm + outer_extra_mm
             try:
@@ -232,6 +245,7 @@ def build_fanout_cost(
                 if layer_idx >= n_layers:
                     continue
                 layer = secondary[layer_idx]
+                steep_layer = steep_accum[layer_idx]
                 try:
                     layer_name = grid.layers[layer_idx]
                 except (TypeError, IndexError):
@@ -247,11 +261,10 @@ def build_fanout_cost(
                 else:
                     steep_value = FANOUT_HALO_STEEP
                     outer_value = FANOUT_HALO_OUTER
+                # Soft shoulder + impassable core: max-stamped onto the
+                # shared secondary grid.
                 _stamp_pad_zone(
                     layer, grid, pad, outer_mm, outer_value
-                )
-                _stamp_pad_zone(
-                    layer, grid, pad, margin_mm, steep_value
                 )
                 # Hard core: actual copper plus the routed track's half
                 # width plus a half-diagonal raster guard. Center sampling
@@ -259,13 +272,21 @@ def build_fanout_cost(
                 # whose centerline threads such a cell still overlaps
                 # copper by up to its half-width (tube111: 0.5 mm power
                 # tracks grazing foreign SMD pads after the toll-road
-                # search paid the steep halo toll). The steep tier above
-                # keeps the clearance band soft; this tier makes copper
+                # search paid the steep halo toll). This tier makes copper
                 # touch impossible at any track width.
                 _stamp_pad_zone(
                     layer, grid, pad,
                     track_half_mm + res_mm * math.sqrt(2) / 2.0,
                     THT_EXCLUSION,
+                )
+                # Steep clearance band: accumulate per pad, not max, so two
+                # overlapping bands sum past SECONDARY_BLOCKED and close a
+                # corridor narrower than this width's legal minimum. A lone
+                # band stays at steep_value — isolated grazing is untouched
+                # and left to the terminal clearance audit.
+                _stamp_pad_zone(
+                    steep_layer, grid, pad, margin_mm, steep_value,
+                    accumulate=True,
                 )
 
     # Foreign vias: hard exclusion ring (like foreign THT pads)
@@ -293,6 +314,11 @@ def build_fanout_cost(
                 continue
             # Hard exclusion: foreign copper must keep clear of the via annulus + clearance + track half-width
             _mark_circular_zone(secondary[layer_idx], row, col, inner, THT_EXCLUSION)
+    # Fold in the per-pad accumulated steep bands. Open space keeps a lone
+    # band at FANOUT_HALO_STEEP; a corridor narrower than this width's legal
+    # minimum stacks two bands to >= 2*FANOUT_HALO_STEEP and crosses
+    # SECONDARY_BLOCKED, so A* detours instead of squeezing.
+    secondary = np.maximum(secondary, steep_accum)
     return secondary
 
 
