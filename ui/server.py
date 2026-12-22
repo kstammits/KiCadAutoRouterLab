@@ -74,6 +74,7 @@ DOCS_ALLOWLIST: Dict[str, Path] = {
     "docs/README.md": REPO_ROOT / "docs" / "README.md",
     "docs/autorouting_glossary.md": REPO_ROOT / "docs" / "autorouting_glossary.md",
     "docs/si_force_laws.md": REPO_ROOT / "docs" / "si_force_laws.md",
+    "docs/architecture.md": REPO_ROOT / "docs" / "architecture.md",
 }
 DOCS_MAX_BYTES = 200 * 1024
 
