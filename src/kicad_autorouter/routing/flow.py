@@ -1259,7 +1259,10 @@ def align_copper_joints(tree, params, model, nets, extra_power=()):
     1. Rests — a track or arc tip lying strictly inside another same-net,
        same-layer track's span is copper contact without a node (the span
        was chained through the tip). The spanned track splits at the tip:
-       copper-identical, node-clean.
+       copper-identical, node-clean. A tip the shaper left off the
+       centerline but still within copper overlap of the span (a near-miss
+       rest) splits the span at the tip's projection and drives the tip
+       onto it, gated like every other move.
 
     2. Off-center THT landings — a track end landing inside a through-hole
        pad's copper but not at its center is driven to the exact pad
@@ -1552,10 +1555,15 @@ def align_copper_joints(tree, params, model, nets, extra_power=()):
         # (3.5) Dangling-tip snap (ADR-0043): a free tip — sharing no
         # vertex and landing on no own-terminal copper — that already
         # overlaps same-net copper at a shared vertex retargets onto it,
-        # formalizing an existing contact as a real node. Only tips that
-        # would otherwise dangle move; arcs never move; the per-net gate
-        # requires the dangling set to shrink strictly.
+        # formalizing an existing contact as a real node. A free tip with
+        # no shared vertex in reach but overlapping a same-net span's
+        # interior ((3.6) near-miss rest) splits that span at the tip's
+        # projection — copper-identical — and is driven onto it, so the
+        # contact ships as a node instead of a dangling stub. Only tips
+        # that would otherwise dangle move; arcs never move; the per-net
+        # gate requires the dangling set to shrink strictly.
         n_tip_snaps = 0
+        rest_splits = {}   # spanned track idx -> rounded projection vertex
         ends_all = []   # (x, y, layer, move_slot, width, own_other)
         for i, t in enumerate(split):
             s_ = moves.get((i, 0), t.start)
@@ -1616,13 +1624,78 @@ def align_copper_joints(tree, params, model, nets, extra_power=()):
             if best is not None:
                 moves[slot] = (round(best[1], 3), round(best[2], 3))
                 n_tip_snaps += 1
+                continue
+            # (3.6) Near-miss rest: no shared vertex in reach, but this
+            # free tip overlaps a same-net span's interior — copper in
+            # contact, yet the span was chained through the tip so no node
+            # exists and _net_dangling_ends reads the tip as a stub. Split
+            # the span at the tip's projection (copper-identical) and drive
+            # the tip onto it. Spans whose ends are already moving are
+            # skipped (geometry in flux); a sliver guard keeps both halves
+            # real; one rest per span.
+            # Near-joint guard: a tip within the snap band of another
+            # same-net endpoint is a sub-grid/joint configuration the
+            # coalesce passes own (or deliberately leave) — (3.6) is for
+            # true rests far from any joint, so skip and never
+            # double-process a near-joint tip.
+            if any(e[2] == lay and e[3] != slot
+                   and math.hypot(e[0] - x, e[1] - y) <= snap_max
+                   for e in ends_all):
+                continue
+            tip_i = slot[0]
+            best_rest = None   # (dev, j, px, py)
+            for j, st in enumerate(split):
+                if j == tip_i or j in rest_splits:
+                    continue
+                if (j, 0) in moves or (j, 1) in moves:
+                    continue   # span end in flux: leave this span alone
+                if st.layer != lay:
+                    continue
+                ax, ay = st.start
+                bx, by = st.end
+                span2 = (bx - ax) ** 2 + (by - ay) ** 2
+                if span2 < 1e-12:
+                    continue
+                u = ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / span2
+                if u <= 0.0 or u >= 1.0:
+                    continue   # projection lands on an end: a joint
+                span_len = math.sqrt(span2)
+                if u * span_len < 0.05 or (1.0 - u) * span_len < 0.05:
+                    continue   # sliver guard: both halves stay real
+                px = ax + u * (bx - ax)
+                py = ay + u * (by - ay)
+                dev = math.hypot(x - px, y - py)
+                if dev > (w + st.width_mm) / 2.0 + 1e-9:
+                    continue   # copper does not overlap the span
+                if best_rest is None or dev < best_rest[0]:
+                    best_rest = (dev, j, px, py)
+            if best_rest is not None:
+                _dev, j, px, py = best_rest
+                pr = (round(px, 3), round(py, 3))
+                moves[slot] = pr
+                rest_splits[j] = pr
+                n_tip_snaps += 1
 
-        # Rebuild: apply moves, drop tracks that collapsed to a point.
+        # Rebuild: apply moves, split near-miss-rest spans at the vertex
+        # their driven tip landed on, drop tracks collapsed to a point.
         new_tracks = []
         n_dropped = 0
         for i, t in enumerate(split):
             s = moves.get((i, 0), t.start)
             e = moves.get((i, 1), t.end)
+            if i in rest_splits:
+                px, py = rest_splits[i]
+                # Two collinear halves sharing the rounded vertex the tip
+                # was driven onto — exact contact, real node.
+                for a, b in ((s, (px, py)), ((px, py), e)):
+                    if (round(a[0], 3), round(a[1], 3)) == (round(b[0], 3),
+                                                            round(b[1], 3)):
+                        n_dropped += 1
+                        continue
+                    new_tracks.append(_OutTrack(
+                        start=a, end=b, width_mm=t.width_mm,
+                        layer=t.layer, net_name=net))
+                continue
             if (round(s[0], 3), round(s[1], 3)) == (round(e[0], 3),
                                                     round(e[1], 3)):
                 n_dropped += 1

@@ -684,6 +684,56 @@ def test_snap_without_dangling_reduction_is_rejected(monkeypatch):
     assert (137.3, 92.6) in ends  # the free tip was not moved
 
 
+# --- Near-miss rests (shaper-leak class) ---------------------------------
+# A tip the shaper left off a span's centerline but still within copper
+# overlap. The exact-contact split (defect 1) skips it (dev > eps) and the
+# shared-vertex snap (3.5) finds no vertex mid-span, so the old pass shipped
+# it dangling. The near-miss rest (3.6) splits the spanned track at the tip's
+# projection (copper-identical) and drives the tip onto it — same gates as
+# every move, so a wedged tip that would squeeze fails closed and keeps its
+# input copper.
+
+
+_NEARMISS_REST_BOARD = """\
+(kicad_pcb
+  (version 20240101) (generator "test")
+  (net 0 "")
+  (net 1 "SIG")
+  (footprint "test:fp"
+    (layer "F.Cu") (at 0 0 0)
+    (pad "1" smd rect (at 0 0 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "2" smd rect (at 10 0 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "3" smd rect (at 5 2 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG")))
+  (segment (start 0 0) (end 10 0) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start 5 2) (end 5 0.1) (width 0.25) (layer "F.Cu") (net "SIG"))
+)
+"""
+
+
+def test_near_miss_rest_splits_span_and_drives_tip():
+    # The s40/s61 shape: the spoke tip (5,0.1) rests 0.1mm off the trunk's
+    # centerline — copper overlaps (half-widths sum 0.25) but no vertex
+    # exists, so the graph audit reads the tip as a dangling stub. The
+    # near-miss rest splits the trunk at the projection (5,0) and drives the
+    # tip onto it; the net ships graph-clean with the same copper.
+    tree = parse(_NEARMISS_REST_BOARD)
+    m = board_model(tree)
+    assert _net_dangling_ends(m, {"SIG"}, {}) == {"SIG": [(5.0, 0.1)]}
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == ["SIG"]
+    assert report["tip_snaps"] == 1 and report["splits"] == 0
+    m2 = board_model(out)
+    assert _net_dangling_ends(m2, {"SIG"}, {}) == {}
+    assert len(net_copper_islands(m2, "SIG")) == 1
+    assert len(m2.tracks) == 3  # trunk split into two halves + the spoke
+    ends = _endpoints(m2)
+    assert ends.count((5.0, 0.0)) == 3  # the driven tip is now a real node
+    # The spoke now reaches the trunk through the shared vertex.
+    reach = _graph_reach(m2, (5.0, 2.0))
+    assert (5.0, 0.0) in reach
+    assert (0.0, 0.0) in reach and (10.0, 0.0) in reach
+
+
 def _signoff_strip_tree():
     """GOOD (pad-track-pad, clean) plus BAD and SPLICE (stub + via each).
 
