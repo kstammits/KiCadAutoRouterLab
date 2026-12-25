@@ -15,6 +15,7 @@ Two shipped outcomes:
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -732,6 +733,64 @@ def test_near_miss_rest_splits_span_and_drives_tip():
     reach = _graph_reach(m2, (5.0, 2.0))
     assert (5.0, 0.0) in reach
     assert (0.0, 0.0) in reach and (10.0, 0.0) in reach
+
+
+# The s40 shape: straight_merge builds a rest whose target chord the
+# coalesce sub-pass of the SAME align_copper_joints call then nudges
+# (sub-grid, ≤0.15 mm) — the span's ends are in `moves` when (3.6) scans.
+# The old in-flux skip refused the only eligible rest target and the tip
+# shipped dangling; (3.6) must instead project onto the span's POST-MOVE
+# geometry (a raw-geometry projection lands the tip ~0.03 mm off the moved
+# chord — contact inexact, still dangling) and let the rebuild apply moves
+# and splits together.
+
+
+_NEARMISS_INFLUX_BOARD = """\
+(kicad_pcb
+  (version 20240101) (generator "test")
+  (net 0 "")
+  (net 1 "SIG")
+  (footprint "test:fp"
+    (layer "F.Cu") (at 0 0 0)
+    (pad "1" smd rect (at 0 0 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "2" smd rect (at 10 0 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "3" smd rect (at 5 2 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG"))
+    (pad "4" smd rect (at 0 1 0) (size 0.5 0.5) (layers "F.Cu") (net "SIG")))
+  (segment (start 0 0) (end 10 0) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start -0.1 -0.05) (end 0 1) (width 0.25) (layer "F.Cu") (net "SIG"))
+  (segment (start 5 2) (end 5 0.1) (width 0.25) (layer "F.Cu") (net "SIG"))
+)
+"""
+
+
+def test_near_miss_rest_targets_influx_span_post_move():
+    # Trunk (0,0)->(10,0); its start clusters with the leg's start
+    # (-0.1,-0.05) inside the 0.15 snap band, so coalesce drives the trunk
+    # start to (-0.1,-0.05) — the trunk is in flux when (3.6) scans. The
+    # spoke tip (5,0.1) rests ~0.12 mm off the MOVED chord (raw-geometry
+    # projection would differ): the rest must still fire, on post-move
+    # geometry, and the net ships graph-clean.
+    tree = parse(_NEARMISS_INFLUX_BOARD)
+    m = board_model(tree)
+    assert _net_dangling_ends(m, {"SIG"}, {}) == {"SIG": [(5.0, 0.1)]}
+    out, changed, report = align_copper_joints(tree, None, m, ["SIG"])
+    assert changed == ["SIG"], report.get("rejected")
+    assert report["tip_snaps"] == 1          # the rest fired despite flux
+    assert report["snapped"] == 1            # coalesce moved the trunk start
+    assert report["rejected"] == []
+    m2 = board_model(out)
+    assert _net_dangling_ends(m2, {"SIG"}, {}) == {}
+    assert len(net_copper_islands(m2, "SIG")) == 1
+    assert len(m2.tracks) == 4  # trunk split in two halves + leg + spoke
+    ends = _endpoints(m2)
+    # The driven tip is a real node: three endpoints share its vertex,
+    # within rounding of the post-move projection (~5.0, -0.025).
+    node = min(set(ends), key=lambda p: math.hypot(p[0] - 5.0, p[1] + 0.025))
+    assert math.hypot(node[0] - 5.0, node[1] + 0.025) < 0.01
+    assert ends.count(node) == 3
+    reach = _graph_reach(m2, (5.0, 2.0))
+    assert node in reach
+    assert (10.0, 0.0) in reach and (-0.1, -0.05) in reach
 
 
 def _signoff_strip_tree():

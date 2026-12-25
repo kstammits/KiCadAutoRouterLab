@@ -1630,9 +1630,11 @@ def align_copper_joints(tree, params, model, nets, extra_power=()):
             # contact, yet the span was chained through the tip so no node
             # exists and _net_dangling_ends reads the tip as a stub. Split
             # the span at the tip's projection (copper-identical) and drive
-            # the tip onto it. Spans whose ends are already moving are
-            # skipped (geometry in flux); a sliver guard keeps both halves
-            # real; one rest per span.
+            # the tip onto it. A sliver guard keeps both halves real; one
+            # rest per span. In-flux spans ARE valid targets: the
+            # projection uses the span's post-move ends (see below), and
+            # the rebuild applies moves and splits together, so the driven
+            # tip lands exactly on the shipped chord.
             # Near-joint guard: a tip within the snap band of another
             # same-net endpoint is a sub-grid/joint configuration the
             # coalesce passes own (or deliberately leave) — (3.6) is for
@@ -1647,12 +1649,18 @@ def align_copper_joints(tree, params, model, nets, extra_power=()):
             for j, st in enumerate(split):
                 if j == tip_i or j in rest_splits:
                     continue
-                if (j, 0) in moves or (j, 1) in moves:
-                    continue   # span end in flux: leave this span alone
                 if st.layer != lay:
                     continue
-                ax, ay = st.start
-                bx, by = st.end
+                # Project onto the span's POST-MOVE geometry: the coalesce
+                # and THT-drive sub-passes of this same pass may have moved
+                # the span's ends already (s40: straight_merge built a rest
+                # whose target chord coalesce then nudged 0.14/0.10 mm — a
+                # raw-geometry projection would drive the tip onto a point
+                # off the moved chord, contact inexact, still dangling).
+                sa = moves.get((j, 0), st.start)
+                ea = moves.get((j, 1), st.end)
+                ax, ay = sa[0], sa[1]
+                bx, by = ea[0], ea[1]
                 span2 = (bx - ax) ** 2 + (by - ay) ** 2
                 if span2 < 1e-12:
                     continue

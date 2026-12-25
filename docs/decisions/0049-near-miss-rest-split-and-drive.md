@@ -11,8 +11,10 @@ rounded projection vertex, so the contact ships as a real graph node. The
 rebuild emits the two halves; the move rides the existing per-net delta gate,
 the strict dangling-shrink rule, and the assembled-tree clearance gate.
 Pinned by: `tests/test_copper_integrity.py::test_near_miss_rest_splits_span_and_drives_tip`
+and `tests/test_copper_integrity.py::test_near_miss_rest_targets_influx_span_post_move`
 (behavioral). Product outcome = jitter corpus s40/s48/s61 (joint hygiene
-re-run over the 80 golden-baseline `_after` trees), by hand.
+re-run over the 80 golden-baseline `_after` trees), by hand; full-pipeline
+re-test of the 7 shaper-leak seeds under the amendment (see Amendment).
 Supersedes: nothing. Refines: 0043 — pass (3.5) retargets a free tip onto a
 shared vertex it already overlaps; this extends the same philosophy to the
 case where no vertex is in reach because the contact is with a span's
@@ -78,9 +80,15 @@ prune/flag class, not a snap class, and are deliberately out of scope here.
      same-net endpoint is a sub-grid/joint configuration the coalesce passes
      own (or deliberately leave — a chained cluster, 0039); (3.6) is for true
      rests far from any joint, so it skips those tips.
-   - *In-flux skip:* a span whose ends already carry a move (THT center-drive
-     or sub-grid snap) is never split — its geometry is in flux and belongs to
-     those passes.
+   - *Post-move projection (amendment):* the projection, sliver, and overlap
+     tests all use the span's **post-move** ends (`moves.get((j,0/1), ...)`),
+     and a span whose ends already carry a move (THT center-drive or
+     sub-grid snap from this same pass) **is** a valid rest target. The
+     rebuild applies moves and splits together, so the driven tip lands
+     exactly on the shipped chord. (The original in-flux *skip* is superseded
+     — see the Amendment below: it refused the only eligible target on s40,
+     and a raw-geometry projection would have driven the tip ~0.03 mm off the
+     moved chord — inexact contact, still dangling.)
    - *Sliver guard:* both halves must keep at least 0.05 mm of real length.
    - *One rest per span:* the first (nearest) rest claimed wins; a second tip
      on the same span is left for the census.
@@ -89,9 +97,53 @@ prune/flag class, not a snap class, and are deliberately out of scope here.
    dangling-shrink rule (0043), and the assembled-tree clearance gate. A wedged
    tip fails closed and keeps its input copper.
 
+## Amendment — full-pipeline re-test and the in-flux guard (2026-12-24)
+
+The joint-hygiene re-run over the golden `_after` trees is an end-applied
+proxy: it cannot see that in the real pipeline (3.6) fires **mid-flow** and
+that sign-off strips flagged nets (0047). A full-pipeline re-test of the
+seven shaper-leak seeds (fresh outdir, placement verified byte-identical to
+the additive baseline) produced copper that differs from the proxy:
+
+- **s48/s61 flipped stripped → shipped** (42.3 mm / 13.9 mm of signal copper
+  recovered, zero dangling, DRC unconnected down by 2 each) — the mid-flow
+  repair rides through sign-off exactly as designed.
+- **s33/s43/s46/s65 unchanged** — fail-closed, Mechanism 2, and refit
+  foldback respectively, as pre-registered.
+- **s40 stayed dangling** — the surprise. Stage-snapshot tracing (every
+  `_file_stage_tree` capture of an instrumented re-run) showed: `straight_merge`
+  builds the rest (the merged chord swallows the junction, the incoming
+  fragment's end floats 0.033 mm off its interior); then, inside the *same*
+  `align_copper_joints` call, the sub-grid coalesce nudges the chord's own
+  ends 0.141/0.100 mm — so when (3.6) scans, the only eligible rest target
+  carries moves and the **in-flux skip** refuses it. The skip was also
+  load-bearing even as written: (3.6) projected on the span's *raw* ends, so
+  a fired snap would have driven the tip onto a point ~0.03 mm off the *moved*
+  chord — contact inexact, still dangling.
+
+The amendment replaces the in-flux skip with post-move projection (Decision
+2 above): correctness comes from projecting on the geometry the rebuild
+actually emits, not from refusing the span. s33's path changes from
+"skipped" to "attempted → clearance gate rejects (wedged vs VR−)" — same
+shipped outcome, one gate instead of two. The 23 `joint-projection` and 13
+`no-span-overlap` survivor classes in the corpus census are untouched
+(projections land outside (0,1) or never overlap).
+
+Amendment validation: extended behavioral tier **381/381** (33 min,
+incl. tube111+slow; 380 pre-amendment + the new pin). Instrumented s40
+replay post-amendment: `Net-(D3-Pad2)` ships (failed 3→2), joint-hygiene
+snapshot shows the split-and-drive at (97.139, 67.705), dangling=0; the
+routed snapshot is byte-identical (sha256 `a6357e9a…`) across
+pre-amendment, post, and the original sweep — the amendment acts only in
+the joint passes. (`align_copper_joints` runs twice — the polish-internal
+pass and the joint-hygiene stage — so the polish snapshot shifts as (3.6)
+fires earlier on another net's rest; downstream merges absorb it,
+straight_merged byte-identical.)
+
 ## Consequences
 
-Pinned: fast tier 339 (up from 338 — one behavioral near-miss test).
+Pinned: fast tier 340 (up from 339 — the amendment adds one behavioral
+near-miss test: the in-flux span as rest target, on post-move geometry).
 
 Product measurement (jitter corpus, 80 boards, golden-baseline `_after` trees,
 joint hygiene re-run over every net): **dangling ends 40 → 37**. Pass (3.6)
@@ -100,11 +152,17 @@ that change; nothing regressed and no other net moved.
 
 - **s43/s46 (Mechanism 2) are untouched** by construction: no copper in reach,
   so (3.6) finds no target and the tips stay flagged for the prune/flag fix.
+  *(The rev.-2 census refined the label: same-net copper sits inside the
+  overlap band but the projection lands on an endpoint — a near-coincident
+  joint 0.15–0.25 mm outside the coalesce band. Still not (3.6)'s class;
+  still flagged for the prune/flag spec.)*
 - **s33 fails closed**, as designed. Its spanned track seg73 carries a THT
   landing micro-driven at each end (0.0001/0.0004 mm off center), so seg73 is
   "in flux" and (3.6) skips it; s33 is also the wedged case (0.035 mm from
   VR-), so even an attempted snap would face the clearance gate. The tip keeps
-  its input copper and stays reported.
+  its input copper and stays reported. *(Amendment: the in-flux skip is
+  superseded — s33 now runs "attempted → clearance gate rejects"; same
+  shipped outcome.)*
 
 The remaining 37 dangling ends across the corpus are other classes — Mechanism
 2 fragments/arc spurs, wedged tips, and dangling that is not a rest at all — a
